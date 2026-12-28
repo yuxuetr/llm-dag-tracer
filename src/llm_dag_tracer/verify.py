@@ -8169,6 +8169,41 @@ def _qwen3_next_mtp(cfg: dict, mtp: dict) -> dict | None:
   return {"tensors": count, "elements": elements, "storage_bytes": tensor_bytes([elements], dtype)}
 
 
+def _locked_text_class(
+  cfg: dict, scope: dict, prefix: str, doc: dict, item: dict, task: str | None
+) -> dict | None:
+  """Resolve a declared head independently of the archive's class and architecture list."""
+  from transformers.models.auto import modeling_auto as mappings
+
+  names = scope.get("architectures")
+  if not names:
+    return None
+  if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+    raise ValueError(f"invalid {prefix}/architectures")
+  family = scope.get("model_type")
+  base = mappings.MODEL_MAPPING_NAMES.get(family)
+  causal = mappings.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.get(family)
+  primary = names[0]
+  if primary not in (base, causal, "GPT2LMHeadModel") and not primary.endswith("ForCausalLM"):
+    return None
+  expected = primary
+  source = f"{prefix}/architectures/0"
+  if primary == causal and (
+    task == "embedding"
+    or (
+      item.get("pooling") in ("lasttoken", "cls_token")
+      and all(t["mode"] == "prefill" for t in item["traces"])
+      and task_status(cfg, item, "embedding") == "match"
+    )
+  ):
+    expected, source = base, "derived:AutoModel,pooling"
+  path = f"/components/{doc['components'].index(item)}/resolved_class"
+  row = _row(doc, "resolved_class", path, item.get("resolved_class"), expected, source, "class")
+  if len(set(names)) != 1 or not expected or primary not in (base, causal):
+    row.update(status="unsupported", reason="unresolved_task_class")
+  return row
+
+
 def verify_sources(
   raw: bytes,
   doc: dict,
@@ -8197,6 +8232,10 @@ def verify_sources(
   item = next(c for c in doc["components"] if c["id"] == component)
   if component in ("text", "decoder"):
     scope, prefix = _config_scope(cfg, component)
+    if component == "text" and lock is not None:
+      selected = _locked_text_class(cfg, scope, prefix, doc, item, task)
+      if selected:
+        rows.append(selected)
     key = "tie_word_embeddings"
     expected = scope.get(key)
     path = f"/components/{doc['components'].index(item)}/parameters/{key}"
@@ -8368,6 +8407,7 @@ def evaluate(
       and row["field"]
       in (
         "indexed_cache",
+        "resolved_class",
         "cache_input",
         "cache_output",
         "cache_storage",

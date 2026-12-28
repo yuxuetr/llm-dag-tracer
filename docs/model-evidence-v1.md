@@ -923,6 +923,13 @@ model ID yields `conflicting_repository` and fails source binding even
 without a lock. When tracing a standalone PEFT adapter, the base config's
 revision cannot establish the revision of the adapter repository.
 
+For locked text reports the verifier compares a declared causal or base
+class with the local Transformers mapping and `resolved_class`. Nested
+text declarations take precedence over the parent. A pooled embedding
+uses the corresponding base model. An ambiguous or unsupported causal
+declaration cannot satisfy strict replay. Use `--require-field resolved_class`
+to require proof even when there is no such declaration.
+
 To require a particular text head, add a `task` object to the source lock.
 For example, the BGE-M3 dense embedding control uses
 `{"name":"embedding","resolved_class":"XLMRobertaModel","pooling":"cls_token"}`.

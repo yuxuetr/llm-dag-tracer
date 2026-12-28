@@ -19777,3 +19777,44 @@ passed Pyright, 93 Rust tests and Clippy with warnings denied.
 Standalone Rust passed 22 unit, 27 evidence and two reader tests,
 wasm32 checks and Clippy. Rustfmt and Ruff lint and format checks
 passed.
+
+## P436–P441 archived evidence verification
+
+At `828f8f5` replay the T686 reports with the original config bytes,
+repository, revision and raw digest. Native validation checks the wire
+format. The independent Python verifier must also reject changes that
+preserve wire validity. Run each edit on a fresh copy and check the
+specific field, loss of evidence and restored control. Repeat on both
+T686 installations without fetching weights or enabling remote code.
+
+1. Bind the selected text declaration to the local task mapping. A
+   nested text config controls its own head. Pooling selects the base
+   model only for a prefill embedding task. Keep unknown mappings visible.
+2. For independently locked standalone causal declarations construct
+   the full official model on meta. Derive counts from object identities,
+   including tied names and separate persistent and transient buffers.
+   Compare per-field observations with this inventory. Reuse the same
+   calculations in the live cohort and keep graph-only checks there.
+3. Check disjoint ownership and routed activity separately. Unknown
+   layouts cannot establish ownership or active counts. Require positive
+   proof in strict mode. Keep header byte accounting independent.
+4. Check prompt history independently of cache storage and output shape.
+   Bind sequence and speech classes and ports from the task declaration
+   so a changed class cannot turn off parent verification.
+
+Use the T686 public denominators and the five edits in TODOs.md. Keep
+the two existing width controls. Additional small synthetic examples
+exercise aliases, unsupported layouts, pooled and nested scopes, missing
+observations, one-token prompts and sequence component substitutions.
+No GraphIR or Model Evidence format changes are planned.
+
+### T687 results
+
+At the baseline each build accepted 69 originals and all 294 edits,
+while rejecting 69 hidden-size and 69 prefill-logits edits. After the fix
+both builds accepted the 69 originals, rejected all 69 substitutions
+with `field:resolved_class` and accepted the restored reports. Each
+case ran native validation followed by strict verification with a lock,
+captured identity and both modes required. On each build 549 tests
+passed in test_archive_replay and test_verify. The five new cases
+failed before the change. Ruff and Pyright passed on the changed files.

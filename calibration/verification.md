@@ -17456,3 +17456,21 @@ to this denoiser. No schema changes, pipeline invocation or downloads.
 The numerical comparison addresses a single denoiser invocation.
 Per-row size variations are synthetic controls. These tests do not
 validate pipeline bin selection, a checkpoint or an image.
+
+### T620 results
+
+Run the T619 warning command on `tests/test_diffusers.py`,
+`tests/generation_components.py` and `tests/test_diffusion_numerics.py`
+with `-k 'pixart or release_conditioning or image_diffusion or diffusion_numerics'`.
+Both installations passed 31 selected tests. Ruff and both targeted
+Pyright checks passed. Before the fix, the enabled cases failed at
+the input list and the two disabled cases passed.
+
+For batch two and 8 × 12 latents, the two-layer model has 110,384
+parameters without size inputs and 119,152 with them. The difference
+is two pairs of biased projections, 2 × (257 × 16 + 17 × 16).
+The folded and full graphs agreed with the independently constructed
+meta model and returned [2, 8, 8, 12]. Full FLOPs agreed between exports.
+The effective default at sample size 128 and explicit true at size
+eight exposed both new inputs. The latter was tested in BF16. Explicit
+false at 128 kept three inputs, including the pinned Sigma case.

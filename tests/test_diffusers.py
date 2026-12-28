@@ -30,14 +30,16 @@ from llm_dag_tracer.schema import GraphIR
 from llm_dag_tracer.tracer import _export_program, _extract_graph_ir
 
 
-def _run_prepared(prepared, *, seq_len: int = 8, fold_layers: bool = True) -> GraphIR:
+def _run_prepared(
+  prepared, *, batch_size: int = 1, seq_len: int = 8, fold_layers: bool = True
+) -> GraphIR:
   ep, strategy, warnings = _export_program(prepared)
   return _extract_graph_ir(
     ep,
     prepared,
     mode="prefill",
     granularity="module",
-    batch_size=1,
+    batch_size=batch_size,
     seq_len=seq_len,
     cache_len=0,
     fold_layers=fold_layers,
@@ -187,6 +189,59 @@ def test_sd3_dual_attention_and_final_layer_exact_folding_parity() -> None:
   assert folded_ir.summary.full_param_count == unfolded_ir.summary.full_param_count
   assert folded_ir.summary.full_flops == unfolded_ir.summary.full_flops
   _assert_all_static_shapes(folded_ir)
+
+
+@pytest.mark.parametrize(
+  "size,flag,enabled,dtype",
+  [
+    (128, None, True, "float32"),
+    (8, True, True, "bfloat16"),
+    (128, False, False, "float32"),
+    (8, None, False, "float32"),
+  ],
+)
+def test_pixart_size_conditions(size, flag, enabled, dtype):
+  import torch
+  from diffusion_numerics import CONFIG
+
+  diffusers = pytest.importorskip("diffusers")
+  cfg = dict(CONFIG, sample_size=size, num_attention_heads=6, cross_attention_dim=48)
+  if flag is not None:
+    cfg["use_additional_conditions"] = flag
+  with torch.device("meta"):
+    reference = diffusers.PixArtTransformer2DModel(**cfg).eval()
+    if dtype == "bfloat16":
+      reference.bfloat16()
+    assert reference.use_additional_conditions is enabled
+    shapes = {"hidden_states": [2, 4, 8, 12], "encoder_hidden_states": [2, 5, 24], "timestep": [2]}
+    if enabled:
+      shapes.update(resolution=[2, 2], aspect_ratio=[2, 1])
+    inputs = {k: torch.empty(s, dtype=getattr(torch, dtype)) for k, s in shapes.items()}
+    extra = {k: inputs.pop(k) for k in ("resolution", "aspect_ratio")} if enabled else None
+    output = reference(**inputs, added_cond_kwargs=extra).sample
+  count = sum(p.numel() for p in reference.parameters())
+  graphs = []
+  for fold in (True, False):
+    prepared = prepare_diffusers_config_dict(
+      dict(cfg, _class_name="PixArtTransformer2DModel"),
+      cls_name="Transformer2DModel",
+      batch_size=2,
+      seq_len=5,
+      height=64,
+      width=96,
+      dtype_override=dtype,
+      fold_layers=fold,
+    )
+    assert prepared.input_names == list(shapes)
+    graph = _run_prepared(prepared, batch_size=2, seq_len=5, fold_layers=fold)
+    assert graph.layer_folding.folded is fold
+    assert graph.trace.export_strategy == "export_non_strict"
+    assert {t.name: t.shape for t in graph.inputs} == shapes
+    assert all(t.dtype == dtype for t in graph.inputs)
+    assert graph.outputs[0].shape == list(output.shape) == [2, 8, 8, 12]
+    assert graph.summary.full_param_count == count
+    graphs.append(graph)
+  assert graphs[0].summary.full_flops == graphs[1].summary.traced_flops > 0
 
 
 def test_image_diffusion_unet_dit_vae_controlnet_and_hw_sizing() -> None:

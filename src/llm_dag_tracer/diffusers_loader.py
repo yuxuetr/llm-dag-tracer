@@ -1021,21 +1021,25 @@ def _build_image_dit_wrapper(
     cap_ch = _int_val(cfg_dict.get("caption_channels", cfg_dict.get("cross_attention_dim")), 4096)
     lat_h, lat_w = _resolve_latent_hw(cfg_dict, height=height, width=width, patch_size=patch)
     arg_names = ["hidden_states", "encoder_hidden_states", "timestep"]
-    inputs_pix = (
+    inputs_pix = [
       torch.empty((batch_size, in_ch, lat_h, lat_w), dtype=target_dtype, device="meta"),
       torch.empty((batch_size, seq_len, cap_ch), dtype=target_dtype, device="meta"),
       torch.empty((batch_size,), dtype=target_dtype, device="meta"),
-    )
+    ]
+    # The model resolves an omitted flag from sample_size. Sigma can override it.
+    size_keys = ("resolution", "aspect_ratio") if model.use_additional_conditions else ()
+    if size_keys:
+      arg_names.extend(size_keys)
+      inputs_pix.append(torch.empty((batch_size, 2), dtype=target_dtype, device="meta"))
+      inputs_pix.append(torch.empty((batch_size, 1), dtype=target_dtype, device="meta"))
     return (
       _KwargsForwardWrapper(
         model,
         arg_names,
-        static_kwargs={
-          "return_dict": False,
-          "added_cond_kwargs": {"resolution": None, "aspect_ratio": None},
-        },
+        static_kwargs={"return_dict": False},
+        added_cond_keys=size_keys,
       ),
-      inputs_pix,
+      tuple(inputs_pix),
       arg_names,
       ["sample"],
     )

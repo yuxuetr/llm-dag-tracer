@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P424–P435](#p424--reject-encoder-decode) — **0/12 tasks complete** (T675–T686).
+[P424–P435](#p424--reject-encoder-decode) — **1/12 tasks complete** (T675–T686).
 See the [design and acceptance checks](calibration/verification.md#p424p435-decode-integrity-and-t5-verification).
 
 [P416–P423](#p416--bound-learned-decoder-positions) — **8/8 tasks complete** (T667–T674).
@@ -3678,9 +3678,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P424 — Reject encoder decode
 
-**Progress** — **0/1 engine tasks complete** (T675). **P0**
+**Progress** — **1/1 engine tasks complete** (T675). **P0**
 
-- [ ] **T675** *(TODO)* T674. Reject decode after resolving text and audio encoder aliases. Preserve encoder prefill and supported decoder selection.
+- [x] **T675** *(DONE)* T674. Reject decode after resolving text and audio encoder aliases. Preserve encoder prefill and supported decoder selection. — Both builds passed 15 tests, including seven encoder routes and automatic Whisper decode. [T675](calibration/verification.md#t675-results).
 
 ## P425 — Require cached decoder execution
 

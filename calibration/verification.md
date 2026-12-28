@@ -18028,3 +18028,48 @@ Both installations passed the 208 selected tests with the three
 reviewed Oobleck warnings. All 23 new cases passed separately.
 The 26 diffusion profiles were byte-identical to T629 in each build.
 Ruff and both full Pyright checks passed.
+
+## P380–P386 Generative conditioning and generation checks
+
+At T630 four separate edits to the pinned Stable Audio graph still
+gave `diffusion_conditioning=match` on both installations. Replacing
+either summand of the prefix by the other, bypassing text SiLU or
+taking [0,1024) instead of [1,1025) preserves the shapes. Also,
+both a 64-wide identity and a 64-to-32 text projection exported only
+one of the three official outputs. Time parameters were counted but
+neither time tensor could be followed into the denoiser.
+
+Work in task order with the two offline T626 environments. Keep
+GraphIR v1, the public strict criteria and component boundaries.
+Check one corruption per copy and retain an untouched positive case.
+Missing proof must not pass. Use synthetic CPU tensors only for
+numerics, local configs for real architectures and no remote code.
+
+1. T631. Trace the active prefix back to independent time and global
+   branches, verify Fourier order, the two text projections and the
+   crop between projection and output residual. Exercise full and
+   folded graphs, reordered IDs and T630 captures at both granularities.
+2. T632. Bind the three projected tensors as separate named outputs
+   using the existing multi-output IR. Require the text path to stay
+   first, each time branch to own its output and counts to agree with
+   official meta construction and arithmetic. Check a prior report and
+   new reports with the Rust reader.
+3. T633. Use seeded nonidentical start/end values and text, compute
+   normalized seconds, sinusoidal features and linear products
+   independently. Compare three tensors and the ordered context and
+   global inputs through a denoising step. Exercise both projection
+   modes and live replay. Keep the original T629 measurements separate.
+4. T634. Examine ordered Q/K/V joins, time and text inputs on tiny
+   FLUX, Wan and PixArt graphs. Add targeted negative tests and fix
+   the observed gaps only. Recheck the other diffusion families.
+5. T635. Compare several consecutive flow steps with a manual Euler
+   recurrence, including timestep order and feedback. Check a
+   multi-token cached continuation against full-prefix attention and
+   verify that stale or swapped histories cannot pass.
+6. T636. Rerun the pinned T602 public batches on both builds. Inspect
+   the first failing stage per original release against T558. Record
+   the six outcomes independently of any diagnostic adapters.
+7. T637. Audit full offline Python tests, Rust tests and static checks.
+   Reconcile public releases, synthetic profiles, known conflicts and
+   warning categories separately. Do not infer waveform quality,
+   pretrained values or live publisher status from these tests.

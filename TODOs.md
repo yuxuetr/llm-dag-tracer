@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P380–P386](#p380--verify-stable-audio-conditioning-paths) — **0/7 tasks complete** (T631–T637).
+See the [design and acceptance checks](calibration/verification.md#p380p386-generative-conditioning-and-generation-checks).
+
 [P379](#p379--check-stable-audio-input-dimensions) — **1/1 tasks complete** (T630).
 See the [design and acceptance checks](calibration/verification.md#p379-stable-audio-effective-input-dimensions).
 
@@ -3387,6 +3390,48 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T630). **P1**
 
 - [x] **T630** *(DONE)* T629. Use the effective Stable Audio latent length and conditioning dimensions. Verify the pinned default against full expansion and explicit sizing. — Both builds passed 208 tests and reproduced default and explicit CLI counts. [T630](calibration/verification.md#t630-results).
+
+## P380 — Verify Stable Audio conditioning paths
+
+**Progress** — **0/1 engine tasks complete** (T631). **P0**
+
+- [ ] **T631** *(TODO)* T630. Bind text, global and timestep projections to the active prefix and check the exact output crop in folded and full graphs.
+
+## P381 — Preserve Stable Audio projection outputs
+
+**Progress** — **0/1 engine tasks complete** (T632). **P0**
+
+- [ ] **T632** *(TODO)* T631. Export text and both time embeddings with their official names and shapes. Check equal and unequal widths, counts and reader compatibility.
+
+## P382 — Measure Stable Audio duration conditioning
+
+**Progress** — **0/1 engine tasks complete** (T633). **P1**
+
+- [ ] **T633** *(TODO)* T632. Check raw seconds and text through their projections, both joins and one DiT step against independent arithmetic, including export replay.
+
+## P383 — Challenge diffusion operand order
+
+**Progress** — **0/1 engine tasks complete** (T634). **P1**
+
+- [ ] **T634** *(TODO)* T633. Probe FLUX, Wan and PixArt with shape-preserving edits. Reject confirmed false matches and retain valid and missing-evidence controls.
+
+## P384 — Verify multi-step generation
+
+**Progress** — **0/1 engine tasks complete** (T635). **P1**
+
+- [ ] **T635** *(TODO)* T634. Check a deterministic diffusion schedule and cache handoffs beyond single-token decoding against independent full-history calculations.
+
+## P385 — Reassess strict public blockers
+
+**Progress** — **0/1 engine tasks complete** (T636). **P1**
+
+- [ ] **T636** *(TODO)* T635. Replay the six original releases in both installations and compare failure stages with the pinned baseline. Preserve exclusions and partial evidence.
+
+## P386 — Audit regression and coverage
+
+**Progress** — **0/1 engine tasks complete** (T637). **P2**
+
+- [ ] **T637** *(TODO)* T636. Run offline Python and Rust regression gates, remeasure the numerical and public cohorts and reconcile warnings and exclusions.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

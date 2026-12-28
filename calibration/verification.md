@@ -17942,3 +17942,28 @@ on 90 files and Pyright on `src tests` in both builds passed.
 The full repository and Rust unit suites were outside this selection.
 These numerical inputs explicitly specify audio lengths. The separate
 default-length probe is recorded under P379.
+
+## P379 Stable Audio effective input dimensions
+
+T629 used explicit audio lengths. On the same code, an offline
+check of the pinned Stable Audio Open configuration exposed a
+separate default-path bug. Diffusers accepts `sample_size=1024.0`.
+The tracer's integer-only fallback silently used 64. A strict CLI
+validation passed both that graph and an explicit 1024-frame graph.
+At eight context tokens, full counted FLOPs were 133,710,954,752
+and 2,246,429,065,472 respectively. The same bug affects omitted
+sample size. Also, a synthetic configuration declaring a cross
+projection width of 32 and omitting its input width exposed a
+[16,32] by [768,32] matrix error.
+
+**T630**. Read Stable Audio input dimensions from the instantiated
+component. Accept positive integer-valued sample sizes such as
+1024.0, preserve explicit positive frame overrides and reject
+invalid lengths. Keep generic sizing and other models unchanged.
+Cover effective defaults, distinct context and projection widths,
+malformed declarations and conflicting effective values. Compare
+the pinned default with an explicit 1024-frame trace, a full
+unrolled graph and an independent MAC calculation. Update the two
+matching transformer FLOP expectations at the calibration CLI
+default of 16 context tokens. Distinguish local expectations from
+live mirror measurements.

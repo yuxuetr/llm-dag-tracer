@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P379](#p379--check-stable-audio-input-dimensions) — **0/1 tasks complete** (T630).
+See the [design and acceptance checks](calibration/verification.md#p379-stable-audio-effective-input-dimensions).
+
 [P376–P378](#p376--verify-wan-image-conditioning-paths) — **3/3 tasks complete** (T627–T629).
 See the [design and acceptance checks](calibration/verification.md#p376p378-conditioning-paths-and-numerical-controls).
 
@@ -3378,6 +3381,12 @@ Do not add serving frameworks to the core or execute remote model code.
 **Progress** — **1/1 engine tasks complete** (T629). **P1**
 
 - [x] **T629** *(DONE)* T628. Check a Stable Audio denoising step against FP64, including duration and time conditioning, grouped attention, partial rotary embeddings and live export replay. — Both builds passed 696 tests including nine Stable Audio profiles. [T629](calibration/verification.md#t629-results).
+
+## P379 — Check Stable Audio input dimensions
+
+**Progress** — **0/1 engine tasks complete** (T630). **P1**
+
+- [ ] **T630** *(TODO)* T629. Use the effective Stable Audio latent length and conditioning dimensions. Verify the pinned default against full expansion and explicit sizing.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -17,6 +17,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from llm_dag_tracer import GraphIR, trace_model
+from llm_dag_tracer.causal_inventory import parameter_inventory
 from llm_dag_tracer.semantics import DENSE_DECODER_FAMILIES, _Paths, check_paths
 from llm_dag_tracer.verify import (
   attention_geometry,
@@ -134,8 +135,7 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
 
   require(item, "resolved_class", type(model).__name__)
   params = dict(model.named_parameters())
-  if not params or any(not p.is_meta for p in params.values()):
-    raise ValueError("expected full model on meta")
+  inventory = parameter_inventory(model)
   embedding = model.get_input_embeddings().weight
   routed, routers = set(), set()
   inactive = 0
@@ -179,10 +179,10 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
     routed.update(weights.values())
     inactive += sum(p[top:].numel() for p in weights.values())
 
-  full = sum(p.numel() for p in params.values())
+  full = inventory["unique"]
   counts = item["parameters"]
   require(counts, "unique", full)
-  require(counts, "tie_word_embeddings", embedding is model.get_output_embeddings().weight)
+  require(counts, "tie_word_embeddings", inventory["tie_word_embeddings"])
   require(counts, "active_incl_embedding", full - inactive)
   require(counts, "active_excl_embedding", full - inactive - embedding.numel())
   _check_ownership(model, counts, routed, routers)
@@ -203,18 +203,8 @@ def check_inventory(model, item: dict, graphs: list[GraphIR] | None = None) -> N
   buffers = counts.get("buffers")
   if not isinstance(buffers, dict) or not buffers:
     raise ValueError("missing buffers")
-  persistent = {
-    buf
-    for m in model.modules()
-    for name, buf in m.named_buffers(recurse=False, remove_duplicate=False)
-    if name not in m._non_persistent_buffers_set
-  }
-  for prefix, objects in (
-    ("persistent", persistent),
-    ("non_persistent", set(model.buffers()) - persistent),
-  ):
-    require(buffers, f"{prefix}_elements", sum(b.numel() for b in objects))
-    require(buffers, f"{prefix}_bytes", sum(b.nbytes for b in objects))
+  for key, value in inventory["buffers"].items():
+    require(buffers, key, value)
   if not routed:
     for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size"):
       if item["architecture"].get(key) is not None:

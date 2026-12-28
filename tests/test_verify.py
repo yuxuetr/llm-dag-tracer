@@ -3317,6 +3317,8 @@ def test_storage_mismatch_preserves_declarations_and_mode_overrides(pair, declar
   assert verify.evaluate(result, strict=True, checkpoint="inventory")["failures"] == [
     "checkpoint",
     "checkpoint:inventory",
+    "field:tie_word_embeddings",
+    "field:unique",
   ]
 
 
@@ -3482,6 +3484,8 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
     assert verify.evaluate(report, strict=True, checkpoint="inventory")["failures"] == [
       "checkpoint",
       "checkpoint:inventory",
+      "field:tie_word_embeddings",
+      "field:unique",
     ]
   write_index(mapping, total_size=8)
   write_shard(parts[1], "b", [1, 2])

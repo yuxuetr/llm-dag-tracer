@@ -8201,7 +8201,42 @@ def _locked_text_class(
   row = _row(doc, "resolved_class", path, item.get("resolved_class"), expected, source, "class")
   if len(set(names)) != 1 or not expected or primary not in (base, causal):
     row.update(status="unsupported", reason="unresolved_task_class")
+  else:
+    row["mapping"] = "AutoModelForCausalLM" if expected == causal else "AutoModel"
   return row
+
+
+def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
+  from llm_dag_tracer.causal_inventory import full_model, parameter_inventory
+
+  path = f"/components/{doc['components'].index(item)}/parameters"
+  counts = item.get("parameters") or {}
+  source = "framework:AutoModelForCausalLM"
+  rows = []
+  try:
+    model = full_model(cfg)
+    expected = parameter_inventory(model)
+  except (AttributeError, ImportError, KeyError, RuntimeError, TypeError, ValueError) as error:
+    row = _row(doc, "unique", path + "/unique", counts.get("unique"), None, source, "parameters")
+    row.update(status="unsupported", reason="meta_inventory_unavailable", detail=str(error))
+    return [row]
+  for key, unit in (
+    ("unique", "parameters"),
+    ("tie_word_embeddings", "boolean"),
+    ("aliases", "names"),
+  ):
+    value = counts.get(key)
+    if key == "aliases":
+      if value is None and not expected[key]:
+        continue
+      if value is not None:
+        value = sorted(sorted(group) for group in value)
+    rows.append(_row(doc, key, f"{path}/{key}", value, expected[key], source, unit))
+  buffers = counts.get("buffers") or {}
+  for key, size in expected["buffers"].items():
+    unit = "bytes" if key.endswith("_bytes") else "elements"
+    rows.append(_row(doc, key, f"{path}/buffers/{key}", buffers.get(key), size, source, unit))
+  return rows
 
 
 def verify_sources(
@@ -8236,6 +8271,8 @@ def verify_sources(
       selected = _locked_text_class(cfg, scope, prefix, doc, item, task)
       if selected:
         rows.append(selected)
+        if not prefix and selected.get("mapping") == "AutoModelForCausalLM":
+          rows.extend(_causal_inventory_rows(cfg, doc, item))
     key = "tie_word_embeddings"
     expected = scope.get(key)
     path = f"/components/{doc['components'].index(item)}/parameters/{key}"
@@ -8401,6 +8438,10 @@ def evaluate(
   for row in result["rows"]:
     statuses.setdefault(row["field"], set()).add(row["status"])
     if row["status"] in {"mismatch", "conflict"}:
+      failures.add("field:" + row["field"])
+    if (
+      strict and row.get("source") == "framework:AutoModelForCausalLM" and row["status"] != "match"
+    ):
       failures.add("field:" + row["field"])
     if (
       strict

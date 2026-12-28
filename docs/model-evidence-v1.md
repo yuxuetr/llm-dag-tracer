@@ -930,6 +930,15 @@ uses the corresponding base model. An ambiguous or unsupported causal
 declaration cannot satisfy strict replay. Use `--require-field resolved_class`
 to require proof even when there is no such declaration.
 
+For a locked standalone causal declaration the same command builds
+the full registered model on meta with remote code disabled. Rows
+from `framework:AutoModelForCausalLM` compare unique parameter objects,
+input/output sharing, alias groups and buffer counts and bytes by
+persistence. Strict replay requires these observations, including
+alias names when parameters are shared. A missing local implementation
+is reported as unsupported. A header match still describes only the
+stored inventory. Without a lock this full causal check is skipped.
+
 To require a particular text head, add a `task` object to the source lock.
 For example, the BGE-M3 dense embedding control uses
 `{"name":"embedding","resolved_class":"XLMRobertaModel","pooling":"cls_token"}`.

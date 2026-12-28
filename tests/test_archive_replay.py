@@ -16,6 +16,7 @@ def archive():
   cfg = json.loads((FIXTURES / "qwen3-8b.json").read_bytes())
   root = Path(__file__).parents[1]
   doc = json.loads((root / "examples/qwen3-8b.evidence.json").read_bytes())
+  doc["components"][0]["parameters"]["tie_word_embeddings"] = False
   return cfg, doc
 
 
@@ -81,3 +82,62 @@ def test_base_and_pooled_selections_use_the_correct_local_class(archive, pooled)
   assert replay(cfg, doc)["passed"]
   item["resolved_class"] = "LlamaModel"
   assert replay(cfg, doc)["failures"] == ["field:resolved_class"]
+
+
+@pytest.mark.parametrize("tied", [False, True])
+@pytest.mark.parametrize("folded", [False, True])
+def test_full_meta_counts_distinct_objects_and_buffers(archive, tied, folded):
+  cfg, doc = archive
+  item = doc["components"][0]
+  prompt = text_prefill("logits", [2, 8, cfg["vocab_size"]])
+  item["traces"] = [dict(prompt, cache_len=0, folded=folded)]
+  if not folded:
+    for layer in item["layers"]:
+      layer["representative"] = layer["index"]
+  counts = item["parameters"]
+  if tied:
+    counts["tie_word_embeddings"] = cfg["tie_word_embeddings"] = True
+    counts["aliases"] = [["lm_head.weight", "model.embed_tokens.weight"]]
+    for key in ("unique", "active_excl_embedding", "active_incl_embedding"):
+      counts[key] -= counts["breakdown"]["output_head"]
+    counts["breakdown"]["output_head"] = 0
+  clean = replay(cfg, doc)
+  assert clean["passed"], clean["failures"]
+  assert field(clean, "unique")["expected"] == 8_190_735_360 - tied * 151936 * 4096
+  for key in ("unique", "active_excl_embedding", "active_incl_embedding"):
+    counts[key] += 1024
+  counts["breakdown"]["dense_ffn"] += 1024
+  assert "field:unique" in replay(cfg, doc)["failures"]
+  for key in ("unique", "active_excl_embedding", "active_incl_embedding"):
+    counts[key] -= 1024
+  counts["breakdown"]["dense_ffn"] -= 1024
+  original = counts.pop("unique")
+  assert field(replay(cfg, doc), "unique")["status"] == "unknown"
+  counts["unique"] = original
+  assert replay(cfg, doc) == clean
+
+
+def test_meta_rejects_alias_and_buffer_edits_and_missing_proof(archive):
+  cfg, doc = archive
+  counts = doc["components"][0]["parameters"]
+  counts["aliases"] = [["lm_head.weight", "model.embed_tokens.weight"]]
+  assert replay(cfg, doc)["failures"] == ["field:aliases"]
+  del counts["aliases"]
+  for key in counts["buffers"]:
+    counts["buffers"][key] += 1
+    assert replay(cfg, doc)["failures"] == ["field:" + key]
+    counts["buffers"][key] -= 1
+  doc["evidence"]["/components/0/parameters/unique"] = {"state": "unknown"}
+  assert replay(cfg, doc)["failures"] == ["field:unique"]
+  del doc["evidence"]["/components/0/parameters/unique"]
+  assert replay(cfg, doc)["passed"]
+
+
+def test_declared_model_that_cannot_be_built_has_no_inventory_match(archive):
+  cfg, doc = archive
+  cfg["hidden_act"] = "unavailable_activation"
+  result = replay(cfg, doc)
+  assert "field:unique" in result["failures"]
+  row = field(result, "unique")
+  assert row["status"] == "unsupported" and row["expected"] is None
+  assert row["reason"] == "meta_inventory_unavailable"

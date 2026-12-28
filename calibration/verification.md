@@ -19818,3 +19818,16 @@ case ran native validation followed by strict verification with a lock,
 captured identity and both modes required. On each build 549 tests
 passed in test_archive_replay and test_verify. The five new cases
 failed before the change. Ruff and Pyright passed on the changed files.
+
+### T688 results
+
+Both builds reproduced all full-depth totals and alias groups on 69
+reports, including 28 tied heads and ten alias groups on Zamba.
+All 69 originals and restorations passed per build. Adding 1,024
+to unique, dense FFN and both active counts together failed all 69
+checks with `field:unique`. Run test_archive_replay with test_verify
+and test_generative_cohort selected for locked tasks, shards, storage
+and inventories. Each build passed 53 selected tests and the additional
+unavailable-activation control. Two older synthetic header tests now
+also detect their artificial two- or four-element model counts and
+absent tie observation. Ruff and Pyright passed.

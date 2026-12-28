@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P372–P375](#p372--locate-rwkv-decode-divergence) — **1/4 tasks complete** (T623–T626).
+[P372–P375](#p372--locate-rwkv-decode-divergence) — **2/4 tasks complete** (T623–T626).
 See the [design and acceptance checks](calibration/verification.md#p372p375-recurrent-and-diffusion-numerical-coverage).
 
 [P369–P371](#p369--restore-pixart-size-inputs) — **3/3 tasks complete** (T620–T622).
@@ -3342,9 +3342,9 @@ Do not add serving frameworks to the core or execute remote model code.
 
 ## P373 — Verify FLUX stream numerics
 
-**Progress** — **0/1 engine tasks complete** (T624). **P1**
+**Progress** — **1/1 engine tasks complete** (T624). **P1**
 
-- [ ] **T624** *(TODO)* T623. Recompute text and latent paths through joint and single blocks, including guidance, rotary positions and live export replay.
+- [x] **T624** *(DONE)* T623. Recompute text and latent paths through joint and single blocks, including guidance, rotary positions and live export replay. — Both builds passed 64 tests and four FLUX profiles with 51 tensor comparisons. [T624](calibration/verification.md#t624-results).
 
 ## P374 — Protect Wan image conditioning
 

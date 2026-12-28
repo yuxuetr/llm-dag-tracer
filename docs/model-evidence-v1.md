@@ -978,6 +978,17 @@ It also checks every attention or recurrent label against the official
 block, including prefill-only reports. On label changes `wrong_types`
 maps each affected index to the expected label. Missing module selectors
 leave the comparison unsupported.
+
+When the raw source lacks a supported setting, the locked verifier
+can add a separate row such as `effective.activation`. The original
+declaration row stays unknown. A `resolution` of `framework_default`
+marks defaults checked against the loaded modules, including Phi KV
+heads, OLMoE epsilon, Bamba rotary base and Falcon settings. A value of
+`module` marks an implementation choice such as the LFM2 or RWKV
+activation or OLMo normalization epsilon. These rows require a matching
+Transformers version and a recorded observation in strict replay.
+They cannot satisfy a demand for a missing raw declaration.
+
 A header match still describes only the
 stored inventory. Without a lock this full causal check is skipped.
 

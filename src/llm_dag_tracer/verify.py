@@ -8354,7 +8354,50 @@ def _qwen4_ple_rows(doc: dict, item: dict, scope: dict, index: int) -> list[dict
   return rows
 
 
-def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
+def _effective_causal_rows(model, doc: dict, declarations: list[dict]) -> list[dict]:
+  """Keep the declaration unknown when the local implementation supplies the value."""
+  family = model.config.model_type
+  fields = {
+    "phi": {"num_key_value_heads"},
+    "olmo": {"norm_eps"},
+    "olmoe": {"norm_eps"},
+    "lfm2": {"activation"},
+    "lfm2_moe": {"activation"},
+    "rwkv": {"activation"},
+    "bamba": {"rope_theta"},
+    "falcon": {"activation", "intermediate_size", "max_position_embeddings", "rope_theta"},
+  }.get(family, set())
+  if family == "falcon" and model.config.alibi:
+    fields -= {"max_position_embeddings", "rope_theta"}
+  if family == "bamba" and not any(hasattr(b, "self_attn") for b in model.base_model.layers):
+    return []
+  gaps = [
+    r
+    for r in declarations
+    if r["field"] in fields and r["expected"] is None and r["source"] is None
+  ]
+  if not gaps:
+    return []
+  origin = "module" if family in ("lfm2", "lfm2_moe", "rwkv", "olmo") else "framework_default"
+  try:
+    references = {r["field"]: r for r in compare_framework_fields(model, doc, "text")}
+    reason = "unresolved_framework_field"
+  except (ValueError, AttributeError, TypeError, KeyError) as error:
+    references = {}
+    reason = str(error)
+  rows = []
+  for gap in gaps:
+    key = gap["field"]
+    row = references.get(key)
+    if row is None:
+      row = dict(gap, status="unsupported", reason=reason)
+    rows.append(dict(row, field="effective." + key, resolution=origin))
+  return rows
+
+
+def _causal_inventory_rows(
+  cfg: dict, doc: dict, item: dict, declarations: list[dict]
+) -> list[dict]:
   from llm_dag_tracer.causal_inventory import (
     active_inventory,
     full_model,
@@ -8389,6 +8432,7 @@ def _causal_inventory_rows(cfg: dict, doc: dict, item: dict) -> list[dict]:
     row.update(status="unsupported", reason="meta_inventory_unavailable", detail=str(error))
     return [*rows, row]
   rows.append(_representative_row(model, doc, layers, base + "/layers", folded, source))
+  rows.extend(_effective_causal_rows(model, doc, declarations))
   key = "sparse_ple_params"
   if key in counts or getattr(model.config, "ple_layer_ids", None):
     rows.append(
@@ -8665,7 +8709,7 @@ def verify_sources(
       if selected:
         rows.append(selected)
         if not prefix and selected.get("mapping") == "AutoModelForCausalLM":
-          rows.extend(_causal_inventory_rows(cfg, doc, item))
+          rows.extend(_causal_inventory_rows(cfg, doc, item, rows))
       if (
         family == "qwen4_moe_text"
         and prefix == "/text_config"
@@ -8866,6 +8910,7 @@ def evaluate(
       strict
       and (
         row["field"] in _TRACE_REQUIREMENTS
+        or row["field"].startswith("effective.")
         or row.get("source") in ("framework:AutoModelForCausalLM", "GraphIR")
       )
       and row["status"] != "match"

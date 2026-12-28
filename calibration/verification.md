@@ -20629,3 +20629,31 @@ two distinct shapes and rejects a shared weight. All 713 selected tests
 passed in each environment. After adding an explicit nested-class
 control, all 70 archive tests and both pinned Qwen4 checks passed again.
 Ruff and full Pyright on src and tests passed.
+
+## P460 declared and effective causal fields
+
+At f188974 compare_config left 14 populated scalar or RoPE observations
+unresolved in each T702 group of 69. With the exact framework version,
+compare_framework_fields independently matched 13. All 13 individual
+changes and 13 deletions (including their evidence entries) still
+passed native validation and strict source replay. Keep the raw rows
+unchanged. Supplement only the identified gaps using the same
+full-depth meta model. Separate raw declarations,
+framework defaults and observed implementation choices. Wrong versions
+must not supply default evidence. Recheck all 69 clean reports, every
+edit and deletion, explicit declaration conflicts and unsupported
+nested OLMo 3 RoPE.
+
+### T711 results
+
+Both T703 installations kept all 69 originals passing and retained
+the OLMo 3 nested rope_scaling declaration as unknown. All 13 changes
+and 13 removals now failed on the targeted effective field. The six
+activations belong to four LFM2 variants, RWKV and Falcon. Both OLMo
+and OLMoE supply norm epsilon. Bamba and Falcon supply rotary base.
+Phi supplies KV head count and Falcon supplies FFN width and position
+capacity. The raw declaration rows remain unknown. The LFM2, RWKV
+and OLMo checks derive values from the modules. The other seven check
+framework defaults. Both builds passed 28 focused tests, including
+stale versions, alias conflicts and invalid declarations. Ruff and
+Pyright on changed files passed.

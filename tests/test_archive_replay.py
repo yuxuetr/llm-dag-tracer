@@ -751,6 +751,85 @@ def test_m2m100_position_buffers_follow_the_component_trace_dtype(encoder_dtype)
   }
 
 
+@pytest.mark.parametrize(
+  "family,name,value,origin",
+  [
+    ("phi", "num_key_value_heads", 4, "framework_default"),
+    ("olmoe", "norm_eps", 1e-5, "framework_default"),
+    ("lfm2", "activation", "silu", "module"),
+  ],
+)
+def test_missing_raw_declarations_keep_separate_module_evidence(family, name, value, origin):
+  import transformers
+
+  from llm_dag_tracer.causal_inventory import (
+    active_inventory,
+    full_model,
+    parameter_inventory,
+    parameter_ownership,
+  )
+
+  cls = {"phi": "PhiForCausalLM", "olmoe": "OlmoeForCausalLM", "lfm2": "Lfm2ForCausalLM"}[family]
+  cfg = {
+    "model_type": family,
+    "architectures": [cls],
+    "hidden_size": 32,
+    "num_hidden_layers": 2,
+    "vocab_size": 128,
+    "num_attention_heads": 4,
+    "intermediate_size": 64,
+    "bos_token_id": 1,
+    "eos_token_id": 2,
+    "tie_word_embeddings": False,
+  }
+  labels = ["full_attention"] * 2
+  if family == "olmoe":
+    cfg.update(num_experts=4, num_experts_per_tok=2)
+  if family == "lfm2":
+    labels[0] = "conv"
+    cfg.update(
+      layer_types=labels, num_key_value_heads=2, block_multiple_of=8, block_auto_adjust_ff_dim=False
+    )
+  model = full_model(cfg)
+  groups = parameter_ownership(model)
+  active, geometry = active_inventory(model, groups)
+  item = {
+    "id": "text",
+    "resolved_class": cls,
+    "model_type": family,
+    "architectures": [cls],
+    "architecture": {**cfg, **geometry, name: value},
+    "parameters": {**parameter_inventory(model), **active, "breakdown": groups},
+    "traces": [dict(text_prefill("logits", [1, 8, 128]), folded=False)],
+    "layers": [{"type": kind, "stack": "layers", "index": i} for i, kind in enumerate(labels)],
+  }
+  doc = {
+    "components": [item],
+    "identity": {"config_origin": "declared"},
+    "provenance": {"transformers_version": transformers.__version__},
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+  clean = replay(cfg, doc)
+  assert clean["passed"], clean["failures"]
+  assert field(clean, name)["status"] == "unknown"
+  key = "effective." + name
+  matched = field(clean, key)
+  assert (
+    matched["status"] == "match"
+    and matched["expected"] == value
+    and matched["resolution"] == origin
+  )
+  item["architecture"][name] = "tanh" if name == "activation" else value + 1
+  assert "field:" + key in replay(cfg, doc)["failures"]
+  del item["architecture"][name]
+  assert "field:" + key in replay(cfg, doc)["failures"]
+  item["architecture"][name] = value
+  assert replay(cfg, doc) == clean
+  doc["provenance"]["transformers_version"] = "0.0.1"
+  stale = replay(cfg, doc)
+  assert not stale["passed"] and field(stale, key)["status"] == "unsupported"
+
+
 def test_optional_subtotal_cannot_hide_a_required_bucket(archive):
   cfg, doc = archive
   doc["schema_version"] = "1.12.5"

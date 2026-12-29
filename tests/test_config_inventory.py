@@ -253,11 +253,10 @@ def test_review_limits_decoder_alias_to_its_owner_and_preserves_fresh_matrix():
 
   granite = dict(identity, architecture="GraniteMoeHybridForCausalLM")
   foreign: dict[str, dict] = {k: dict(granite, selectors={}) for k in CONTROLS}
-  assert (
-    reconcile(dict(granite, raw=raw), ["/intermediate_size"], foreign)[0]["scope"] == "unresolved"
-  )
-  foreign["decoders"].update(checks=checks, selectors={"intermediate_size": size})
   with pytest.raises(ValueError, match="wrong decoders selectors"):
+    reconcile(dict(granite, raw=raw), ["/intermediate_size"], foreign)
+  foreign["decoders"].update(checks=checks, selectors={"intermediate_size": size})
+  with pytest.raises(ValueError, match="unproven"):
     reconcile(dict(granite, raw=raw), ["/intermediate_size"], foreign)
 
 
@@ -361,6 +360,83 @@ def test_mamba_review_binds_state_control_to_declared_width():
     assert not supported_scope(
       "decoders", key, row, item, {k: v for k, v in inputs.items() if k != field}
     )
+
+
+def test_granite_controls_are_bound_to_attention_layers_and_routing():
+  from config_inventory import typed
+  from config_review import supported_scope
+  from decoder_fields import selector
+
+  raw = {
+    "num_hidden_layers": 2,
+    "layer_types/0": "mamba",
+    "layer_types/1": "attention",
+    "num_local_experts": 0,
+    "num_experts_per_tok": 0,
+    "shared_intermediate_size": 64,
+    "position_embedding_type": "nope",
+    "normalization_function": "rmsnorm",
+    "intermediate_size": 48,
+    "rope_theta": 10000,
+  }
+  inputs = {"/" + k: typed(v) for k, v in raw.items()}
+  row = {
+    "architecture": "GraniteMoeHybridForCausalLM",
+    "checks": {"layers": {"observed": 2, "status": "verified"}},
+  }
+  rows = {
+    "position_embedding_type": selector(
+      raw, "position_embedding_type", "nope", "inference", [], "rope", [1]
+    ),
+    "normalization_function": selector(
+      raw,
+      "normalization_function",
+      "rmsnorm",
+      "stored_only",
+      "GraniteMoeHybridRMSNorm",
+      "layernorm",
+      "GraniteMoeHybridRMSNorm",
+      consumer="model.norm",
+    ),
+    "rope_theta": selector(
+      raw,
+      "rope_theta",
+      10000,
+      "inactive",
+      "disabled",
+      20000,
+      "disabled",
+      enabled=10000,
+      enabled_control=20000,
+    ),
+    "intermediate_size": selector(
+      raw,
+      "intermediate_size",
+      48,
+      "inactive",
+      64,
+      96,
+      64,
+      enabled=48,
+      enabled_control=96,
+      shared_control=128,
+    ),
+  }
+  for key, item in rows.items():
+    assert supported_scope("decoders", key, row, item, inputs)
+    for detail in set(item) - {"source", "expected", "observed", "status"}:
+      assert not supported_scope(
+        "decoders", key, row, {k: v for k, v in item.items() if k != detail}, inputs
+      )
+  for key, field, bad in (
+    ("position_embedding_type", "/layer_types/0", "attention"),
+    ("position_embedding_type", "/layer_types/0", None),
+    ("rope_theta", "/position_embedding_type", "rope"),
+    ("intermediate_size", "/num_local_experts", False),
+    ("intermediate_size", "/shared_intermediate_size", 48),
+  ):
+    changed = {**inputs, field: typed(bad)}
+    assert not supported_scope("decoders", key, row, rows[key], changed)
 
 
 def test_review_checklist_matches_the_frozen_pointer_set():

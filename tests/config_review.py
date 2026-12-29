@@ -24,7 +24,7 @@ from recurrent_fields import TIME_STEPS, recurrent_fields
 from router_fields import router_fields
 
 from llm_dag_tracer.repo_probe import header_inventory_sha256, read_indexed_safetensors
-from llm_dag_tracer.schema import read_json_unique
+from llm_dag_tracer.schema import granite_routing_disabled, read_json_unique
 from llm_dag_tracer.verify import _same_value
 
 IDENTITY = ("row", "repo", "revision", "sha256", "architecture", "report_sha256", "provenance")
@@ -39,6 +39,12 @@ DECODERS = {
   },
   "Starcoder2ForCausalLM": set(STAR_EXTRAS),
   "MambaForCausalLM": set(MAMBA_EXTRAS),
+  "GraniteMoeHybridForCausalLM": {
+    "normalization_function",
+    "position_embedding_type",
+    "rope_theta",
+    "intermediate_size",
+  },
 }
 CONTROLS = {
   "decoders": DECODERS,
@@ -188,6 +194,57 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     or alternate is None
   ):
     return False
+  if architecture in ("GraniteMoeHybridForCausalLM", "MambaForCausalLM") and not _same_value(
+    observed, inputs.get("/num_hidden_layers", {}).get("value"), ""
+  ):
+    return False
+  if architecture == "GraniteMoeHybridForCausalLM":
+
+    def field(name):
+      return inputs.get("/" + name, {}).get("value")
+
+    if field("position_embedding_type") != "nope":
+      return False
+    if key == "position_embedding_type":
+      kinds = [field(f"layer_types/{i}") for i in range(observed)]
+      owners = [i for i, kind in enumerate(kinds) if kind in ("attention", "full_attention")]
+      return (
+        scope == "inference"
+        and value == "nope"
+        and control == "rope"
+        and effective == []
+        and bool(owners)
+        and all(k in ("mamba", "linear_attention", "attention", "full_attention") for k in kinds)
+        and _same_value(owners, alternate, "")
+      )
+    if key == "normalization_function":
+      return (
+        scope == "stored_only"
+        and value == "rmsnorm"
+        and control == "layernorm"
+        and check.get("consumer") == "model.norm"
+        and effective == alternate == "GraniteMoeHybridRMSNorm"
+      )
+    if not (
+      scope == "inactive"
+      and type(value) is int
+      and value > 0
+      and control == 2 * value
+      and _same_value(value, check.get("enabled"), "")
+      and _same_value(control, check.get("enabled_control"), "")
+      and _same_value(effective, alternate, "")
+    ):
+      return False
+    if key == "rope_theta":
+      return effective == "disabled"
+    routing = {k: field(k) for k in ("num_local_experts", "num_experts_per_tok")}
+    return (
+      granite_routing_disabled("granitemoehybrid", routing)
+      and type(effective) is int
+      and effective > 0
+      and _same_value(field("shared_intermediate_size"), effective, "")
+      and _same_value(2 * effective, check.get("shared_control"), "")
+    )
   extras = LFM2_EXTRAS if liquid else STAR_EXTRAS
   if architecture == "MambaForCausalLM":
     extras = MAMBA_EXTRAS
@@ -197,9 +254,7 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
       "rms_norm": "MambaRMSNorm",
       "fused_add_norm": "separate_add",
     }
-    if not _same_value(
-      observed, inputs.get("/num_hidden_layers", {}).get("value"), ""
-    ) or not _same_value(effective, expected[key], ""):
+    if not _same_value(effective, expected[key], ""):
       return False
   if key in extras:
     if key == "attention_softmax_in_fp32" and effective != {"sdpa": "unknown", "eager": "float32"}:

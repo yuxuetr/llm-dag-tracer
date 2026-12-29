@@ -8,7 +8,7 @@ from torch.overrides import TorchFunctionMode
 
 from llm_dag_tracer import GraphIR, trace_model, verify
 from llm_dag_tracer.causal_inventory import full_model
-from llm_dag_tracer.schema import check_config_scalars
+from llm_dag_tracer.schema import check_config_scalars, granite_routing_disabled
 
 LFM2_EXTRAS = {
   "block_dim": "hidden_size",
@@ -331,11 +331,153 @@ def mamba_consumers(raw, model, graphs):
   }
 
 
+def granite_widths(raw, model):
+  cfg = model.config
+  for key in (
+    "intermediate_size",
+    "shared_intermediate_size",
+    "num_local_experts",
+    "num_experts_per_tok",
+  ):
+    if not verify._same_value(raw.get(key), getattr(cfg, key), ""):
+      raise ValueError(f"wrong /{key}")
+  routed = not granite_routing_disabled(cfg.model_type, raw)
+  if routed and not 0 < cfg.num_experts_per_tok <= cfg.num_local_experts:
+    raise ValueError("invalid Granite routing")
+  layers = model.model.layers
+  for i, layer in enumerate(layers):
+    expected = verify._hybrid_ffn_shapes(cfg, layer.block_type)
+    actual = {
+      k: tuple(p.shape)
+      for k, p in layer.named_parameters(remove_duplicate=False)
+      if k.startswith(("shared_mlp.", "block_sparse_moe."))
+    }
+    if (
+      layer.has_experts is not routed
+      or (layer.block_sparse_moe is not None) != routed
+      or actual != {k: v for group in expected.values() for k, v in group.items()}
+    ):
+      raise ValueError(f"wrong Granite projections at layer {i}")
+  shared = layers[0].shared_mlp.output_linear.weight.shape[1]
+  experts = layers[0].block_sparse_moe.experts.down_proj.shape[-1] if routed else None
+  return shared, experts
+
+
+def granite_fields(raw, model, graphs):
+  cfg = model.config
+  position, norm = "position_embedding_type", "normalization_function"
+  theta, width = "rope_theta", "intermediate_size"
+  check_config_scalars(raw)
+  if raw.get(position) != "nope" or cfg.position_embedding_type != "nope":
+    raise ValueError("expected Granite position_embedding_type=nope")
+  if raw.get(norm) != "rmsnorm" or getattr(cfg, norm, None) != raw[norm]:
+    raise ValueError("wrong /normalization_function")
+  shared, experts = granite_widths(raw, model)
+  if any(g.model.intermediate_size != (experts or shared) for g in graphs):
+    raise ValueError("wrong Granite graph width")
+
+  def profile(data, task, pair):
+    config = task.config
+    base = config.rope_parameters[theta]
+    if not verify._same_value(data.get(theta), base, ""):
+      raise ValueError("wrong /rope_theta")
+    for graph in pair:
+      verify.normalization_paths(task, graph)
+    result = position_fields(data, task, pair)
+    active = data[position] == "rope"
+    if config.position_embedding_type != data[position] or bool(result["grids"]) != active:
+      raise ValueError("wrong Granite rotary selection")
+    owners = result["grids"][0]["layers"] if active else result["unrotated_layers"]
+    if not owners or any(g.model.rope_theta != (base if active else None) for g in pair):
+      raise ValueError("wrong Granite rotary metadata")
+    return owners, type(task.model.norm).__name__, base if active else "disabled"
+
+  def rerun(**edits):
+    data = dict(raw, **edits)
+    task = full_model(data).eval()
+    if getattr(task.config, norm, None) != data[norm]:
+      raise ValueError("wrong /normalization_function control")
+    return profile(data, task, control_graphs(data, graphs))
+
+  owners, observed, disabled = profile(raw, model, graphs)
+  doubled = 2 * raw[theta]
+  rotated, same_norm, enabled = rerun(position_embedding_type="rope")
+  changed, other_norm, enabled_control = rerun(position_embedding_type="rope", rope_theta=doubled)
+  original, retained_norm, unchanged = rerun(rope_theta=doubled)
+  plain, alternate_norm, off = rerun(normalization_function="layernorm")
+  if (
+    not owners == rotated == changed == original == plain
+    or not observed == same_norm == other_norm == retained_norm
+    or off != disabled
+    or enabled == enabled_control
+  ):
+    raise ValueError("inconsistent Granite rotary controls")
+  rows = {
+    position: selector(
+      raw, position, cfg.position_embedding_type, "inference", [], "rope", rotated
+    ),
+    theta: selector(
+      raw,
+      theta,
+      cfg.rope_parameters[theta],
+      "inactive",
+      disabled,
+      doubled,
+      unchanged,
+      enabled=enabled,
+      enabled_control=enabled_control,
+    ),
+    norm: selector(
+      raw,
+      norm,
+      getattr(cfg, norm),
+      "stored_only",
+      observed,
+      "layernorm",
+      alternate_norm,
+      consumer="model.norm",
+    ),
+  }
+  if experts is None:
+
+    def widths(**edits):
+      data = dict(raw, **edits)
+      return granite_widths(data, full_model(data))
+
+    control = raw[width] * 2
+    alternative, _ = widths(intermediate_size=control)
+    shifted, _ = widths(shared_intermediate_size=shared * 2)
+    # Introduce a synthetic bank on both sides so only its width varies.
+    gate = {"num_local_experts": 2, "num_experts_per_tok": 1}
+    _, left = widths(**gate)
+    _, right = widths(**gate, intermediate_size=control)
+    if left == right or shifted == shared:
+      raise ValueError("inconclusive Granite width control")
+    rows[width] = selector(
+      raw,
+      width,
+      cfg.intermediate_size,
+      "inactive",
+      shared,
+      control,
+      alternative,
+      enabled=left,
+      enabled_control=right,
+      shared_control=shifted,
+    )
+  return {
+    "selectors": rows,
+    "checks": {"layers": {"observed": len(model.model.layers), "status": "verified"}},
+  }
+
+
 def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
   if raw["model_type"] != model.config.model_type:
     raise ValueError("wrong decoder family")
+  if raw["model_type"] == "granitemoehybrid":
+    return granite_fields(raw, model, graphs)
   if raw["model_type"] == "lfm2":
     check_config_scalars(raw)
     return lfm2_fields(raw, model, graphs)

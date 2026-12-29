@@ -24709,3 +24709,36 @@ Tests break each request's add, the last block, final norm and state
 width and reject malformed or missing controls. Combining these rows
 with the previous supplemental audits rejected 1,416 single-selector
 changes per build and left 55 original pointers open.
+
+### T790 results
+
+Repeat [T789](#t789-results) with the same inputs. Both builds
+passed 28 tests and the decoder audit now requires 12 releases
+and 62 selectors. Ruff and Pyright passed. Each Granite release
+has 40 original layers, four with attention and 36 with state
+mixers. Both BF16 requests checked 117 normalization sites per
+release (two per block, one gated norm per mixer and a final norm).
+
+On Micro and Tiny, `position_embedding_type=nope` disables rotation.
+Only switching it to `rope` rotates layers 5, 15, 25 and 35
+(zero-based). Doubling rope_theta from 10,000 to 20,000 leaves
+the pinned path disabled. With rotation explicitly enabled, both
+bases passed [independent frequency and key checks](#t776-results)
+at positions 131,070 through 131,073. These probes use four keys.
+No full context allocation or capacity claim follows. Changing
+normalization_function from rmsnorm to layernorm retained RMSNorm.
+Each build exported 16 new graphs for the four changes per release
+on the same prefill and decode profiles.
+
+On Micro the paired graphs use the shared MLP. Doubling
+intermediate_size to 16,384 leaves its width at 8,192. Doubling
+shared_intermediate_size moves it to 16,384. A synthetic two-expert
+top-one bank on the full meta model followed intermediate_size
+through both widths. This control contributes no released experts.
+Tiny already uses 64 routed experts at width 512 and a separate
+1,024-wide shared MLP. Its routed width was already covered.
+
+The seven original pointers yield two inference switches, three
+inactive values and two retained declarations. Tests include a
+different shared and routed width, a damaged final block, wrong
+graph width and foreign LFM2 width evidence.

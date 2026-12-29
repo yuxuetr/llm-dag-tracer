@@ -252,3 +252,85 @@ def test_mamba_controls_require_typed_inputs_and_intact_paths(mamba, monkeypatch
         decoder_fields(*mamba)
   with pytest.raises(ValueError, match="vocab_size"):
     decoder_fields(dict(raw, vocab_size=128), model, graphs)
+
+
+@pytest.fixture(scope="module")
+def granite():
+  return paired(
+    {
+      "model_type": "granitemoehybrid",
+      "architectures": ["GraniteMoeHybridForCausalLM"],
+      "vocab_size": 128,
+      "hidden_size": 32,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "num_hidden_layers": 3,
+      "layer_types": ["mamba", "attention", "mamba"],
+      "intermediate_size": 48,
+      "shared_intermediate_size": 64,
+      "mamba_n_heads": 4,
+      "mamba_d_state": 8,
+      "mamba_chunk_size": 8,
+      "num_local_experts": 0,
+      "num_experts_per_tok": 0,
+      "normalization_function": "rmsnorm",
+      "position_embedding_type": "nope",
+      "max_position_embeddings": 128,
+      "rope_theta": 10000,
+    }
+  )
+
+
+def test_granite_separates_position_selection_from_inactive_base(granite):
+  from decoder_fields import decoder_fields
+
+  raw, model, _ = granite
+  before = model.config.to_dict()
+  rows = decoder_fields(*granite)["selectors"]
+  assert len(rows) == 4
+  position = rows["position_embedding_type"]
+  assert position["scope"] == "inference" and position["control"] == "rope"
+  assert position["effective"] == [] and position["control_effective"] == [1]
+  theta = rows["rope_theta"]
+  assert (
+    theta["scope"] == "inactive" and theta["effective"] == theta["control_effective"] == "disabled"
+  )
+  assert (theta["enabled"], theta["enabled_control"]) == (10000, 20000)
+  norm = rows["normalization_function"]
+  assert norm["scope"] == "stored_only" and norm["effective"] == "GraniteMoeHybridRMSNorm"
+  size = rows["intermediate_size"]
+  assert size["scope"] == "inactive" and size["effective"] == size["control_effective"] == 64
+  assert (size["enabled"], size["enabled_control"], size["shared_control"]) == (48, 96, 128)
+  assert model.config.to_dict() == before and raw["layer_types"][0] == "mamba"
+  routed = dict(raw, num_local_experts=4, num_experts_per_tok=2)
+  assert len(decoder_fields(*paired(routed))["selectors"]) == 3
+
+
+def test_granite_rejects_stale_controls_and_broken_owners(granite):
+  from copy import deepcopy
+
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = granite
+  for key, bad in (
+    ("rope_theta", 20000),
+    ("position_embedding_type", "rope"),
+    ("normalization_function", "other"),
+    ("intermediate_size", 12),
+  ):
+    with pytest.raises(ValueError, match=key):
+      decoder_fields(dict(raw, **{key: bad}), model, graphs)
+  layer = model.model.layers[-1]
+  for site, key, bad, error in (
+    ("model.layers.2.input_layernorm", "variance_epsilon", 0.25, "normalization"),
+    ("model.layers.2.shared_mlp", "output_linear", layer.shared_mlp.input_linear, "projection"),
+    ("model", "rotary_emb", layer.input_layernorm, "rotary"),
+  ):
+    broken = deepcopy(model)
+    setattr(broken.get_submodule(site), key, bad)
+    with pytest.raises(ValueError, match=error):
+      decoder_fields(raw, broken, graphs)
+  stale = deepcopy(graphs)
+  stale[1].model.intermediate_size = 48
+  with pytest.raises(ValueError, match="width"):
+    decoder_fields(raw, model, stale)

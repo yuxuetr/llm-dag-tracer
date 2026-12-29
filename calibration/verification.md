@@ -21787,3 +21787,31 @@ Both installations passed Pyright on src and tests, 93 Rust CLI
 and PyO3 tests and Clippy with warnings denied. Standalone Rust
 passed 22 unit, 27 evidence and two reader tests, host Clippy and
 the wasm32 check. Rustfmt, Ruff lint and formatting passed.
+
+### T727 results
+
+On the two [T726](#t726-results) installations use the original batch
+directories with result.json and reports/, plus the reference reports.
+Run the following from the checkout with HF_HUB_OFFLINE=1. Use the same
+inputs for later matrix checks.
+
+```sh
+python -m pytest -q tests/test_verification_matrix.py
+PYTHONPATH=tests:src python - "$BIN" "$FIRST" "$SECOND" "$REFERENCE" <<'CHECK'
+import sys
+from collections import Counter
+from pathlib import Path
+from verification_matrix import captures
+rows = list(captures(*map(Path, sys.argv[1:])))
+print(Counter((c["cohort"], c["report"]) for c, d in rows))
+print(Counter(c["native"]["stage"] for c, d in rows if "native" in c))
+CHECK
+```
+
+Both builds retained 76 pins including one gated case and 27 references
+with 29 components. Rust validated the 69 public and 27 reference reports.
+Of the six failures, mapping/config/replay counts were 4/1/1 on lock
+and 2/3/1 on source. The fixture runner reserializes the Qwen3 embedding
+config. Verify the pinned bytes before reproducing that transformation.
+Missing files kept their planned slots. Duplicate and foreign results,
+invalid exclusions and wrong reference scopes failed.

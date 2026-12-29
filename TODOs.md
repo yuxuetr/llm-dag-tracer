@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **0/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **1/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4131,9 +4131,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P476 — Fix the model and component denominators
 
-**Progress** — **0/1 engine tasks complete** (T727). **P0**
+**Progress** — **1/1 engine tasks complete** (T727). **P0**
 
-- [ ] **T727** *(TODO)* T726. Enumerate both manifests with [load_pins](tests/generative_cohort.py) before joining reports. Preserve the gated Llama exclusion, all six original task failures with their actual stage per build, and every planned component. Track [reference fixtures](tests/test_upstream.py) separately, including reports with null model IDs. Reject duplicate cases and foreign revisions. Removing a passing report must expose a gap without shrinking the plan.
+- [x] **T727** *(DONE)* T726. Enumerate both manifests with [load_pins](tests/generative_cohort.py) before joining reports. Preserve the gated Llama exclusion, all six original task failures with their actual stage per build, and every planned component. Track [reference fixtures](tests/test_upstream.py) separately, including reports with null model IDs. Reject duplicate cases and foreign revisions. Removing a passing report must expose a gap without shrinking the plan. — Both builds retained all 76 pins and 29 reference components with six native blockers and one exclusion. [T727](calibration/verification.md#t727-results).
 
 ## P477 — Define field identity and evidence decisions
 

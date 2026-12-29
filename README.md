@@ -1173,6 +1173,19 @@ are relative to the matching case in the input matrix. Unmapped entries
 produce exit 1. A link to a derived width or an effective setting
 does not verify the underlying raw inputs individually.
 
+Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
+on the full-depth official meta models.
+
+```sh
+python tests/cache_profiles.py matrix.json "$EXPANSION_CACHE" > cache-profiles.json
+```
+
+Inspect `use_cache.requests` for the omitted, false and true arguments
+with the same mask. A null override means the argument was omitted.
+`sliding_window.observed` follows the layer order. Each entry is a
+window length, null for a full K/V layer or `non_kv` for another layer.
+Keep unsupported mask controls separate from the three main requests.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

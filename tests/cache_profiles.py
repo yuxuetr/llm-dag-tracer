@@ -1,0 +1,215 @@
+"""Observe configuration and request cache behavior on the 69 pinned meta models."""
+
+import argparse
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+
+import torch
+import transformers
+from config_inventory import pinned_cases, read_config
+from generative_cohort import PUBLIC_REQUESTS
+from huggingface_hub.constants import HF_HUB_CACHE
+from matrix_report import trace_dtype, view
+
+from llm_dag_tracer.causal_inventory import full_model
+from llm_dag_tracer.schema import read_json_unique
+from llm_dag_tracer.verify import _same_value
+
+
+def setting(raw: dict, config, name: str) -> dict:
+  field = type(config).__dataclass_fields__.get(name)
+  return {
+    "declared": raw[name],
+    "default": field.default if field else None,
+    "has_default": field is not None,
+    "effective": getattr(config, name, None),
+    "source": f"{type(config).__name__}.{name}",
+  }
+
+
+def window_observation(raw: dict, config, schedule: list[str], cache) -> dict:
+  row = setting(raw, config, "sliding_window")
+  declared = row["declared"]
+  if (declared is not None and (type(declared) is not int or declared <= 0)) or (
+    "use_sliding_window" in raw and type(raw["use_sliding_window"]) is not bool
+  ):
+    raise ValueError("invalid sliding_window declaration or switch")
+  disabled = raw.get("use_sliding_window") is False
+  expected = (0 if config.model_type == "qwen2_moe" else None) if disabled else declared
+  row.update(
+    request={"use_cache": True},
+    use_sliding_window=raw.get("use_sliding_window"),
+    effective_switch=getattr(config, "use_sliding_window", None),
+    expected=expected,
+    observed=None,
+    status="unknown",
+  )
+  layers = getattr(cache, "layers", None)
+  if not layers or len(layers) != len(schedule) or len(layers) != raw["num_hidden_layers"]:
+    return dict(row, reason="missing_cache_layers")
+  observed = []
+  for i, (layer, kind) in enumerate(zip(layers, schedule, strict=True)):
+    if kind in ("linear_attention", "mlp"):
+      if getattr(layer, "keys", None) is not None:
+        return dict(row, status="mismatch", reason="unexpected_keys", layer=i)
+      observed.append("non_kv")
+      continue
+    sliding = getattr(layer, "is_sliding", None)
+    if type(sliding) is not bool or not all(
+      isinstance(getattr(layer, key, None), torch.Tensor) for key in ("keys", "values")
+    ):
+      return dict(row, reason="missing_kv_evidence", layer=i)
+    size = getattr(layer, "sliding_window", None)
+    if (
+      sliding != (kind == "sliding_attention")
+      or (sliding and (type(size) is not int or size <= 0 or size != expected))
+      or (not sliding and size is not None)
+      or layer.keys.shape[-2] != 13
+      or layer.values.shape[-2] != 13
+    ):
+      return dict(row, status="mismatch", reason="wrong_cache_window", layer=i)
+    observed.append(size)
+  row["observed"] = observed
+  active = "sliding_attention" in schedule
+  if (
+    not hasattr(config, "sliding_window")
+    or ("use_sliding_window" in raw and raw["use_sliding_window"] is not row["effective_switch"])
+    or not _same_value(expected, row["effective"], "tokens")
+    or active != bool(expected)
+    or not any(v != "non_kv" for v in observed)
+  ):
+    return dict(row, status="mismatch", reason="wrong_effective_window")
+  return dict(
+    row,
+    status="verified",
+    behavior="active" if active else "disabled" if declared is not None else "no_window",
+  )
+
+
+def cache_settings(raw: dict, model, schedule: list[str]) -> dict:
+  """Compare omission with explicit requests at the same shape, precision and mask."""
+  family = raw["model_type"]
+  setting_row = setting(raw, model.config, "use_cache")
+  declared = raw["use_cache"]
+  if type(declared) is not bool:
+    raise ValueError("use_cache requires a boolean")
+  output_name = "state" if family == "rwkv" else "cache"
+
+  def trial(mask, override):
+    kwargs = {} if override is None else {"use_cache": override}
+    expected = declared if override is None else override
+    result = {"override": override, "expected": expected, "observed": None}
+    try:
+      output = model(input_ids=ids, attention_mask=mask, **kwargs)
+    except RuntimeError as error:
+      if "Tensor.item() cannot be called on meta tensors" not in str(error):
+        raise
+      return dict(result, status="unsupported", reason=str(error)), None
+    if output_name not in vars(output):
+      return dict(result, status="unknown", reason="missing_output_field"), None
+    value = getattr(output, output_name)
+    present = value is not None
+    shape = list(output.logits.shape)
+    valid = present == expected and shape == [1, 13, raw["vocab_size"]]
+    if present:
+      if output_name == "state":
+        valid &= len(value) == 5 and all(
+          list(plane.shape) == [1, raw["hidden_size"], raw["num_hidden_layers"]] for plane in value
+        )
+      else:
+        valid &= len(value.layers) == raw["num_hidden_layers"]
+    return dict(
+      result, observed=present, logits_shape=shape, status="verified" if valid else "mismatch"
+    ), value
+
+  result: dict = {"use_cache": setting_row}
+  with torch.no_grad(), torch.device("meta"):
+    ids = torch.ones((1, 13), dtype=torch.long)
+    # The pinned DeepSeek V3.2 and Mamba implementations reject this mask shape.
+    mask = (
+      None
+      if family in ("deepseek_v32", "mamba", "falcon_mamba")
+      else torch.zeros((1, 1, 13, 13), dtype=model.dtype)
+    )
+    requests = []
+    for override in (None, False, True):
+      check, cache = trial(mask, override)
+      requests.append(check)
+      if override and "sliding_window" in raw:
+        result["sliding_window"] = window_observation(raw, model.config, schedule, cache)
+    if family == "smollm3":
+      result["mask_controls"] = [
+        dict(trial(other, flag)[0], mask=None if other is None else list(other.shape))
+        for other in (None, torch.ones_like(ids))
+        for flag in (None, False, True)
+      ]
+  states = {check["status"] for check in requests}
+  if setting_row["effective"] is not declared:
+    states.add("mismatch")
+  setting_row.update(
+    mask=list(mask.shape) if mask is not None else None,
+    output=output_name,
+    requests=requests,
+    status=next(s for s in ("mismatch", "unknown", "unsupported", "verified") if s in states),
+  )
+  return result
+
+
+def audit(matrix: dict, expansion_cache: Path) -> dict:
+  if matrix["transformers_version"] != transformers.__version__:
+    raise ValueError("wrong Transformers build")
+  cases = pinned_cases(matrix["cases"])
+  report = view(
+    dict(matrix, cases=cases), require_field=["architecture.layer_types", "trace.dtype"]
+  )
+  if report["failures"]:
+    raise ValueError(f"missing schedule or precision: {report['failures']}")
+  rows = []
+  for i, case in enumerate(cases, 1):
+    cache = expansion_cache if case["batch"] == "expansion" else Path(HF_HUB_CACHE)
+    raw = read_config(case, cache)
+    dtype = trace_dtype(case, PUBLIC_REQUESTS[0])
+    if not dtype:
+      raise ValueError("missing prefill dtype")
+    model = full_model(raw).eval().to(dtype=getattr(torch, dtype))
+    schedule = next(
+      row["comparisons"][0]["observed"]
+      for row in case["cells"]
+      if row["group"] == "architecture" and row["field"] == "layer_types"
+    )
+    checks = cache_settings(raw, model, schedule)
+    identity = {
+      k: case[k]
+      for k in ("repo", "revision", "sha256", "architecture", "provenance", "report_sha256")
+    }
+    profile = {
+      "backend": "meta",
+      "mode": "prefill",
+      "batch_size": 1,
+      "seq_len": 13,
+      "cache_len": 0,
+      "dtype": dtype,
+    }
+    rows.append(dict(identity, row=i, component="text", profile=profile, **checks))
+  return {
+    "cases": rows,
+    "counts": {
+      field: dict(Counter(row[field]["status"] for row in rows if field in row))
+      for field in ("use_cache", "sliding_window")
+    },
+  }
+
+
+if __name__ == "__main__":
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument("matrix", type=Path)
+  parser.add_argument("expansion_cache", type=Path)
+  args = parser.parse_args()
+  raw = args.matrix.read_bytes()
+  result = audit(read_json_unique(raw), args.expansion_cache)
+  result["matrix_sha256"] = hashlib.sha256(raw).hexdigest()
+  print(json.dumps(result, allow_nan=False, sort_keys=True))
+  expected = {"use_cache": {"verified": 69}, "sliding_window": {"verified": 34}}
+  raise SystemExit(int(result["counts"] != expected))

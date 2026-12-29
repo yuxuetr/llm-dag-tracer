@@ -23138,3 +23138,39 @@ added unknown keys, 69 dropped task-array entries and a deleted child
 in each of 20 nonempty top-level objects. Restoring all 69 in-memory
 copies reproduced the original inventories. The cache reader separately
 rejected changed bytes, including a removed nested field.
+
+### T761 results
+
+Use the [cache command](../README.md#per-release-field-verification)
+with the T757 inputs and both offline builds. The full-depth official
+models use the prefill graph's dtype, evaluation mode, meta token IDs of
+shape [1,13] and no supplied history. All 69 constructors default to
+`use_cache=True`. The 68 true declarations and one false declaration
+match their effective configs. All **207/207** main requests per build
+returned the expected logits shape and cache presence. RWKV uses five
+state planes. Check the output field itself before crediting absence.
+
+For 63 releases compare omission, false and true with the same explicit
+zero 4-D mask [1,1,13,13]. A preliminary 4-D probe hit an indexed mask
+expansion on row 15 and recurrent broadcast errors on rows 61–64 and
+66. Use no mask for the three main requests on those six releases.
+On row 19 SmolLM3-3B the three 4-D outputs had no cache, no cache and
+a cache respectively. Of six additional controls only unmasked explicit
+true succeeded. Both remaining unmasked calls and all three 2-D calls
+needed `Tensor.item()` on meta. These five controls stay unsupported.
+
+With cache explicitly enabled the 34 window declarations resolve to
+six active, nine disabled and 19 explicit nulls. Of 1,488 positions,
+198 use sliding K/V, 1,175 use full K/V and 115 carry other layer types.
+On row 48 Qwen2.5-7B-Instruct the constructor default is 4,096, the
+file declares 131,072 and the false switch yields null. All 28 cache
+layers are full. On row 41 Qwen2-MoE the false switch yields integer
+zero. Neither setting implies an eviction at 13 tokens. Row 69 has
+no native window default. Keep absent defaults distinct from null.
+
+Both builds agreed on all settings, requests, per-layer observations and
+mask controls. These additions leave T757 and T760 unchanged. No trained
+logits, long-context behavior or device memory were measured here.
+Run `python -m pytest -q tests/test_cache_profiles.py tests/test_config_inventory.py tests/test_verification_matrix.py`.
+Both builds passed 69 tests, including missing output, flipped switches,
+invalid types and exchanged layer schedules. Pyright and Ruff passed.

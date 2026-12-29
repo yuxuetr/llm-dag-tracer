@@ -71,7 +71,9 @@ def test_review_requires_localized_typed_evidence_and_same_build():
       "scope": "inactive",
     },
   }
-  cache = dict(identity, selectors=selectors)
+  cache = dict(
+    identity, selectors=selectors, sliding_window={"behavior": "disabled", "status": "verified"}
+  )
   reports: dict = {
     "storage": dict(identity, selectors={}),
     "recurrent": dict(identity, selectors={}),
@@ -115,6 +117,7 @@ def test_review_requires_localized_typed_evidence_and_same_build():
   raw["/" + block] = {"type": "int", "value": 128, "coverage": "uncovered"}
   raw["/" + activation] = {"type": "str", "value": "dynamic", "coverage": "uncovered"}
   storage = reports["storage"]["selectors"]
+  reports["storage"].update(header_sha256="1" * 64, index_sha256="2" * 64, pairs=8)
   storage[block] = {
     "source": "/" + block,
     "expected": 128,
@@ -137,6 +140,61 @@ def test_review_requires_localized_typed_evidence_and_same_build():
   }
   with pytest.raises(ValueError, match="wrong storage selectors"):
     reconcile(base, list(raw), reports)
+
+
+@pytest.mark.parametrize(
+  ("name", "key", "value", "scope", "evidence"),
+  [
+    ("routers", "output_router_logits", False, "inactive", {"returned": {"disabled": [0, 0]}}),
+    ("routers", "moe_layer_freq", 1, "stored_only", {}),
+    ("positions", "no_rope_layer_interval", 4, "overridden", {}),
+    ("recurrent", "mamba_chunk_size", 8, "prefill", {}),
+    (
+      "recurrent",
+      "d_inner",
+      160,
+      "stored_only",
+      {"effective": 2048, "matches_effective": False, "canonical": "intermediate_size"},
+    ),
+    (
+      "recurrent",
+      "time_step_floor",
+      0.0001,
+      "initialization",
+      {"samples": 8, "clamped": 0, "control_clamped": 8},
+    ),
+  ],
+)
+def test_review_does_not_promote_limited_evidence(name, key, value, scope, evidence):
+  from config_inventory import typed
+  from config_review import CONTROLS, IDENTITY, reconcile
+
+  identity = {k: "test" for k in IDENTITY}
+  path = "/" + key
+  raw = {path: dict(typed(value), coverage="uncovered")}
+  base = dict(identity, raw=raw)
+  reports: dict[str, dict] = {k: dict(identity, selectors={}) for k in CONTROLS}
+  if key == "output_router_logits":
+    reports[name]["excluded"] = "no expert router"
+  selector = dict(
+    evidence, source=path, expected=value, observed=value, status="verified", scope=scope
+  )
+  reports[name]["selectors"][key] = selector
+  clean = reconcile(base, [path], reports)
+  assert clean[0]["scope"] == scope
+  selector["scope"] = "inference"
+  with pytest.raises(ValueError, match=key):
+    reconcile(base, [path], reports)
+  selector["scope"] = scope
+  for field, original in evidence.items():
+    del selector[field]
+    with pytest.raises(ValueError, match=key):
+      reconcile(base, [path], reports)
+    selector[field] = original
+  assert reconcile(base, [path], reports) == clean
+  raw[path]["type"] = "str"
+  with pytest.raises(ValueError, match=key):
+    reconcile(base, [path], reports)
 
 
 def test_review_checklist_matches_the_frozen_pointer_set():

@@ -24370,3 +24370,115 @@ The synthetic negative control ignoring that floor failed on all
 four families. Tests check restoration of the CPU generator, reference
 config and meta parameters. These observations do not inspect learned
 biases or establish a runtime clamp.
+
+### T783 results
+
+Use the existing [T773 captures](#t773-results) and interpreter pair.
+The locked build imports Transformers 5.26.0 and source imports
+5.28.0.dev0 from commit `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Both use Torch 2.15.0. Rebuild offline from the original pinned
+configs, header archives and paired graphs.
+
+```sh
+rc=0
+python tests/config_review.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" > review.json || rc=$?
+test "$rc" -eq 1 && test -s review.json
+python - <<'PY'
+import json
+from collections import Counter
+doc = json.load(open("review.json"))
+rows = [(c["repo"], x) for c in doc["cases"] for x in c["items"]]
+assert len(rows) == len({(repo, x["source"]) for repo, x in rows}) == 291
+assert Counter(x["scope"] for _, x in rows) == doc["counts"]
+pending = [repo for repo, x in rows if x["scope"] == "unresolved"]
+assert len(pending) == 110 and len(set(pending)) == 36
+for repo, x in rows:
+  if x.get("evidence", {}).get("matches_effective") is False:
+    print(repo, x["source"], x["value"], x["evidence"]["effective"])
+PY
+```
+
+An exit of 1 with the complete JSON preserves the outstanding inputs.
+Compare every original (repo, pointer, revision, config digest,
+type, value) with [T778](#t778-results). The 109 previously
+classified inputs retained their audit and scope. Per build the
+remaining set changed as follows.
+
+| Compared scope | T778 | Added | T783 |
+| --- | ---: | ---: | ---: |
+| Inference | 70 | 11 | 81 |
+| Prefill only | 0 | 4 | 4 |
+| Physical storage | 0 | 15 | 15 |
+| Synthetic initialization | 0 | 21 | 21 |
+| Inactive | 24 | 1 | 25 |
+| Stored only | 14 | 15 | 29 |
+| Overridden | 1 | 5 | 6 |
+| Unresolved | 182 | −72 | 110 |
+
+The [router returns](#t779-results) and [prefill chunks](#t781-results)
+add 15 exercised inputs to the previous 2,009 linked declarations.
+That gives **2,024/2,234 (90.60%)** under the previous counting rule.
+Separately, including [header-only links](#t780-results) gives
+**2,039/2,234 (91.27%)**. Neither measure includes [synthetic
+initializers](#t782-results), four earlier inactive links, or the
+60 inactive, stored or overridden settings here. Keep the 292
+exclusions and 681 omitted defaults separate. A link covers the
+observed use only.
+
+In each build, remove each of the 181 classified selectors in turn,
+substitute its source, set expected or observed to null, change its
+status to unknown or swap its scope to inference (initialization for
+inference inputs). All 1,086 edits failed reconciliation and each
+original passed after restoration. The new tests also remove supporting
+measurements and change the raw type. Scope is checked against the
+specific evidence, including the count of returned gates per path
+and the synthetic clamp control.
+A further 168 counterexamples per build replaced provenance on 61
+rows with selectors or removed a required detail. These comprised
+nine header fields, 12 return counts, 51 legacy dimension observations,
+21 sample counts and 14 clamp observations. All failed and the
+restored reports matched. The 291 typed review items, including
+their details, matched across builds. Both CSV projections matched
+byte for byte. The JSON SHA-256 digests were
+`9627febdb602cc720043a165dde3391cb79e1310889cabe4cf0fd9b69bb6c84a`
+(locked) and
+`06c0f199d861763623c6d1bda915e5a190543bd3f084a80c26eebf5e0702d21e`
+(source).
+
+The 72 newly classified inputs span 23 releases. The 110 unresolved
+inputs span 36. Rows 21, 37, 38, 41, 52, 53, 56, 57, 58 and 66 have
+no further unresolved inputs in this checklist. This does not settle
+their open matrix cells.
+
+Run the targeted regression suite with the following selection.
+
+```sh
+python -m pytest -q tests/test_recurrent_fields.py tests/test_sharded_headers.py \
+  tests/test_config.py tests/test_verify.py tests/test_cache_profiles.py \
+  tests/test_position_fields.py tests/test_router_fields.py tests/test_config_inventory.py \
+  tests/test_attention_fields.py tests/test_generative_cohort.py \
+  -k '(not test_generative_cohort and not test_sharded_headers) or deepseek_fp8_release or smollm3 or mixed_mask_selectors or qwen_and_llama_mask_dispatch or single_position_window'
+```
+
+Both builds passed 928 tests with 321 deselected. This run did not
+repeat the full Python or Rust suites. The last full runs are recorded
+at [T773](#t773-results). Both environments passed
+`ruff check src tests`, `ruff format --check src tests` (101 files)
+and `pyright --pythonpath "$VIRTUAL_ENV/bin/python" src tests`.
+
+Repeat the [matrix command](../README.md#per-release-field-verification)
+with `--controls --patched-numerics` on the original T773 captures,
+then run `python tests/matrix_report.py matrix.json --cohort public`.
+Use `cmp` on both outputs against their respective T773 baselines.
+Both matrices and both public summaries matched byte for byte.
+The original 5,995 native cells, 476 open cells, six blocked native
+models and gated exclusion retain their verdicts. No new weights
+or remote implementations were used.
+
+For the next pass prioritize the 29 LFM2 fields on rows 26–28.
+Row 27 has both block_ff_dim and intermediate_size at 10,752.
+Vary each independently, then test the adjustment switch against
+the two neighboring releases. Next check the 11 StarCoder2 inputs
+on rows 06–08, including the FP32 softmax switches, against live
+normalization and attention. Keep the 11 pretraining_tp values and
+four remaining FP8 settings unresolved without specific evidence.

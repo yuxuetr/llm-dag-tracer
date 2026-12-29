@@ -148,6 +148,58 @@ def checklist() -> dict:
   return read_json_unique(path.read_bytes())
 
 
+def supported_scope(name: str, key: str, row: dict, check: dict) -> bool:
+  """Limit credit to the observation available for this pinned review input."""
+  scope = check.get("scope")
+  if name == "storage":
+    return (
+      scope == "storage"
+      and all(row.get(k) for k in ("header_sha256", "index_sha256"))
+      and type(row.get("pairs")) is int
+      and row["pairs"] > 0
+    )
+  if key in TIME_STEPS:
+    n = check.get("samples")
+    if scope != "initialization" or type(n) is not int or n <= 0:
+      return False
+    return key != "time_step_floor" or (
+      type(check.get("clamped")) is int
+      and 0 <= check["clamped"] < n
+      and _same_value(n, check.get("control_clamped"), "")
+    )
+  if key == "output_router_logits":
+    counts = {"disabled": [0, 0]}
+    if row.get("excluded") == "no expert router":
+      expected = "inactive"
+    else:
+      routed = row.get("checks", {}).get("sparse_layers", {})
+      if routed.get("status") != "verified" or not routed.get("observed"):
+        return False
+      counts["enabled"] = [len(routed["observed"])] * 2
+      expected = "inference"
+    return scope == expected and _same_value(counts, check.get("returned"), "")
+  if name == "cache":
+    window = row.get("sliding_window", {})
+    if key == "use_sliding_window" and window.get("behavior") == "disabled":
+      return scope == "inference" and window.get("status") == "verified"
+    return scope in ("inactive", "stored_only")
+  if key in ("mamba_chunk_size", "chunk_size"):
+    return scope == "prefill"
+  if name == "recurrent":
+    if key not in ("residual_in_fp32", "time_step_rank", "mamba_dt_rank") and (
+      not check.get("canonical")
+      or check.get("effective") is None
+      or type(check.get("matches_effective")) is not bool
+    ):
+      return False
+    return scope == ("overridden" if key == "expand" else "stored_only")
+  if key == "no_rope_layer_interval":
+    return scope == "overridden"
+  if key in ("attn_rotary_emb", "moe_layer_freq"):
+    return scope == "stored_only"
+  return scope == "inference"
+
+
 def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
   repo = base["repo"]
   if len(set(pointers)) != len(pointers) or reports.keys() != CONTROLS.keys():
@@ -163,7 +215,11 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
   result = []
   for path in pointers:
     raw = base["raw"].get(path)
-    if not raw or raw["coverage"] != "uncovered":
+    if (
+      not raw
+      or raw["coverage"] != "uncovered"
+      or raw["type"] != config_inventory.typed(raw["value"])["type"]
+    ):
       raise ValueError(f"{repo}: changed review input {path}")
     item = {
       "source": path,
@@ -180,14 +236,7 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
         item["audit"] is not None
         or check.get("source") != path
         or check.get("status") != "verified"
-        or check.get("scope")
-        not in (
-          ("storage",)
-          if name == "storage"
-          else ("initialization",)
-          if path[1:] in TIME_STEPS
-          else ("inference", "prefill", "inactive", "stored_only", "overridden")
-        )
+        or not supported_scope(name, path[1:], report, check)
         or any(
           k not in check or not _same_value(raw["value"], check[k], "")
           for k in ("expected", "observed")
@@ -195,6 +244,15 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
       ):
         raise ValueError(f"{repo}: unproven {name} selector {path}")
       item.update(scope=check["scope"], audit=name)
+      details = {
+        k: v
+        for k, v in check.items()
+        if k not in ("source", "expected", "observed", "status", "scope")
+      }
+      if name == "storage":
+        details = {k: report[k] for k in ("header_sha256", "index_sha256", "pairs")}
+      if details:
+        item["evidence"] = details
     result.append(item)
   return result
 

@@ -2,8 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **0/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **1/19 tasks complete** (T739–T757).
 Track the [538 open checks on 69 pinned models](#per-model-worklist).
+Next is [T740, RWKV cached batches](#p489--recheck-rwkv-cached-batches).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4372,9 +4373,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P488 — Reconcile the 69 releases before changing verdicts
 
-**Progress** — **0/1 engine tasks complete** (T739). **P0**
+**Progress** — **1/1 engine tasks complete** (T739). **P0**
 
-- [ ] **T739** *(TODO)* T738. Expand this worklist against both pinned matrices. Check each full key, profile, status and reason exactly once, verify capture digests and recount the recorded products from the graph nodes. A dropped decode, duplicate row or swapped verdict with unchanged totals must fail. Record the initial partition and a reproducible key check.
+- [x] **T739** *(DONE)* T738. Expand this worklist against both pinned matrices. Check each full key, profile, status and reason exactly once, verify capture digests and recount the recorded products from the graph nodes. A dropped decode, duplicate row or swapped verdict with unchanged totals must fail. Record the initial partition and a reproducible key check. — Both builds reproduced the same 538 keys and rejected all three edits. All 138 paths per build matched the recorded subtotals. No field verdict changed. [T739](calibration/verification.md#t739-results).
 
 ## P489 — Recheck RWKV cached batches
 

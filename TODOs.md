@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **7/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **8/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4173,9 +4173,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P483 — Preserve evidence for all six unresolved tasks
 
-**Progress** — **0/1 engine tasks complete** (T734). **P0**
+**Progress** — **1/1 engine tasks complete** (T734). **P0**
 
-- [ ] **T734** *(TODO)* T733. Attach [T719–T724](calibration/verification.md#t719-results) evidence by exact release and checked field. Cover V4.1 Flash parent and kernel gaps, OCR and Unlimited SVG vision and continuation, OpenELM layer and cache schedules, xLSTM CPU versus Triton and Phi MoE class and position conflicts. Reject OCR/SVG cross-use and fallback promotion. All six must retain their native blockers while independent matches remain visible.
+- [x] **T734** *(DONE)* T733. Attach [T719–T724](calibration/verification.md#t719-results) evidence by exact release and checked field. Cover V4.1 Flash parent and kernel gaps, OCR and Unlimited SVG vision and continuation, OpenELM layer and cache schedules, xLSTM CPU versus Triton and Phi MoE class and position conflicts. Reject OCR/SVG cross-use and fallback promotion. All six must retain their native blockers while independent matches remain visible. — Six native blockers remain. Both builds separated local checks, unexecuted kernels and nine Phi differences. [T734](calibration/verification.md#t734-results).
 
 ## P484 — Bind numerical results to tested profiles
 

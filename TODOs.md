@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **4/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **5/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4155,9 +4155,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P480 — Reconcile checkpoint fields independently
 
-**Progress** — **0/1 engine tasks complete** (T731). **P0**
+**Progress** — **1/1 engine tasks complete** (T731). **P0**
 
-- [ ] **T731** *(TODO)* T730. Join [checkpoint_cohort](tests/checkpoint_cohort.py) by exact release and digest. Separate shapes, storage dtype, tensor ranges, shard ownership and declared index bytes. Localize the R1, V3 and V3.2 size conflicts and SmolLM-135M dtype conflict. Preserve distinct reasons for missing RWKV, Nemotron Mini and dots.llm1.base evidence. A valid shape must survive a dtype-only conflict.
+- [x] **T731** *(DONE)* T730. Join [checkpoint_cohort](tests/checkpoint_cohort.py) by exact release and digest. Separate shapes, storage dtype, tensor ranges, shard ownership and declared index bytes. Localize the R1, V3 and V3.2 size conflicts and SmolLM-135M dtype conflict. Preserve distinct reasons for missing RWKV, Nemotron Mini and dots.llm1.base evidence. A valid shape must survive a dtype-only conflict. — Both builds reproduced 62 agreements, three size conflicts, one dtype mismatch and three unavailable archives. [T731](calibration/verification.md#t731-results).
 
 ## P481 — Qualify graph paths and cache fields
 

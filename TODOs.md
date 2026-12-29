@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P541–P545](#p541p545-design-and-acceptance) — **3/5 tasks complete** (T792–T796).
+[P541–P545](#p541p545-design-and-acceptance) — **4/5 tasks complete** (T792–T796).
 Check generation, attention placement and mixer settings for Bamba,
 Nemotron H and Zamba across 12 declarations.
 
@@ -4890,9 +4890,9 @@ or cache tests fail after an upstream change.
 
 ## P544 — Check hybrid mixer controls
 
-**Progress** — **0/1 engine tasks complete** (T795). **P1**
+**Progress** — **1/1 engine tasks complete** (T795). **P1**
 
-- [ ] **T795** *(TODO)* T794. Change the two convolution activations and three kernel flags independently on both paths. Distinguish Nemotron H query groups and RMS epsilon from the actual projections and normalization. Keep unobserved accelerator behavior unknown.
+- [x] **T795** *(DONE)* T794. Change the two convolution activations and three kernel flags independently on both paths. Distinguish Nemotron H query groups and RMS epsilon from the actual projections and normalization. Keep unobserved accelerator behavior unknown. — Two inference links and five retained inputs. 36 remain unresolved. [T795](calibration/verification.md#t795-results).
 
 ## P545 — Replay and reconcile hybrid evidence
 

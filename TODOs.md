@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **23/24 tasks complete** (T703–T726).
-Continue with [the final audit](#p475--audit-generative-verification-in-both-environments).
+[P452–P475](#p452p475-design-and-acceptance) — **24/24 tasks complete** (T703–T726).
+See the [final audit and unresolved native cases](calibration/verification.md#t726-results).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4056,9 +4056,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P475 — Audit generative verification in both environments
 
-**Progress** — **0/1 engine tasks complete** (T726). **P1**
+**Progress** — **1/1 engine tasks complete** (T726). **P1**
 
-- [ ] **T726** *(TODO)* T725. Repeat T702, all new corruptions and restorations, numerical matrices and six exact-task probes. Audit 69/75 public coverage, 32 conformance reports, old and future readers, Python and Rust regression and the 19 reviewed warnings. Explain every delta.
+- [x] **T726** *(DONE)* T725. Repeat T702, all new corruptions and restorations, numerical matrices and six exact-task probes. Audit 69/75 public coverage, 32 conformance reports, old and future readers, Python and Rust regression and the 19 reviewed warnings. Explain every delta. — Each build passed 3,549 Python and 93 Rust tests with 19 unchanged warnings. All 32 conformance reports matched and strict coverage remains 69/75. [T726](calibration/verification.md#t726-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

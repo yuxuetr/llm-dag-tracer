@@ -11,7 +11,12 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from llm_dag_tracer import GraphIR, verify
-from llm_dag_tracer.schema import OpNode, read_json_unique, tensor_bytes
+from llm_dag_tracer.schema import (
+  OpNode,
+  match_folded_layer_namespace,
+  read_json_unique,
+  tensor_bytes,
+)
 from llm_dag_tracer.semantics import _Paths
 
 
@@ -332,6 +337,149 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
       raise ValueError(error)
     totals[op] += measured
   return dict(totals)
+
+
+def _full_products(model, graph: GraphIR) -> dict[str, int]:
+  """Execute the full official stack. Do not charge history generation to decode."""
+  from copy import deepcopy
+
+  import torch
+  from torch._export.utils import _compiling_state_context
+  from torch.utils.flop_counter import FlopCounterMode
+
+  batch, length = graph.trace.batch_size, graph.trace.seq_len
+  decode = graph.trace.mode == "decode"
+  with torch.device("meta"), torch.no_grad():
+    model = deepcopy(model).requires_grad_(False).eval().to(dtype=getattr(torch, graph.model.dtype))
+    if graph.model.num_experts:
+      model.config._experts_implementation = "batched_mm"
+    ids = torch.ones((batch, length), dtype=torch.long)
+    kwargs = {"attention_mask": torch.ones_like(ids)}
+    if decode:
+      history = graph.trace.cache_len
+      initial = model(input_ids=torch.ones((batch, history), dtype=torch.long), use_cache=True)
+      if hasattr(initial, "state"):
+        kwargs = {"state": initial.state}
+      else:
+        kwargs = {"cache": initial.cache, "position_ids": torch.full_like(ids, history)}
+        if model.config.model_type not in ("mamba", "falcon_mamba"):
+          kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
+    # Qwen3-Next uses two triangular solves in eager mode, but products during export.
+    with _compiling_state_context(), FlopCounterMode(display=False) as counter:
+      output = model(input_ids=ids, use_cache=decode, **kwargs)
+    if output.logits.shape != (batch, length, model.config.vocab_size):
+      raise ValueError("wrong full-depth output")
+  return {
+    name.removeprefix(type(model).__name__ + "."): sum(counts.values())
+    for name, counts in counter.get_flop_counts().items()
+  }
+
+
+def _product_role(path: str, layer_type: str | None) -> str:
+  parts = path.split(".")
+  if "experts" in parts:
+    return "routed"
+  if parts[-1] in ("gate", "router"):
+    return "router"
+  if any(p.startswith("shared_expert") or p == "shared_mlp" for p in parts):
+    return "shared"
+  if "mlp" in parts or "feed_forward" in parts or layer_type == "mlp":
+    return "dense"
+  if (
+    "self_attn" in parts
+    or "self_attention" in parts
+    or (parts[0] == "mixer" and layer_type == "full_attention")
+  ):
+    return "attention"
+  if parts[0] in ("mamba", "mamba_decoder", "mixer", "conv", "linear_attn", "attention"):
+    return "recurrent"
+  if layer_type == "hybrid" and path == "linear":
+    return "hybrid_projection"
+  raise ValueError(f"unknown product owner {path}")
+
+
+def expanded_products(model, graph: GraphIR) -> dict[str, int]:
+  """Match full-depth module counters to each original call, even for shared weights."""
+  stack = verify.layer_structure(model, graph)["stack"]
+  kinds = [
+    verify.framework_layer_type(block, i) for i, block in enumerate(model.get_submodule(stack))
+  ]
+  modules = dict(model.named_modules(remove_duplicate=False))
+  origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
+  paths = _Paths(graph)
+  expected: Counter[str] = Counter()
+  roles: Counter[str] = Counter()
+  lookups = heads = 0
+  for node in graph.nodes:
+    if node.kind != "op":
+      continue
+    if node.op in ("nn.Embedding", "aten.embedding.default"):
+      if node.flops or node.repeat_count != 1:
+        raise ValueError("expected token lookup once")
+      lookups += 1
+    if not node.flops:
+      continue
+    layer = match_folded_layer_namespace(node.namespace)
+    if not layer:
+      if node.namespace or node.label not in ("head", "lm_head") or node.repeat_count != 1:
+        raise ValueError(f"expected output head once at {node.id}")
+      heads += 1
+      expected[node.label] += node.flops
+      roles["output_head"] += node.flops
+      continue
+    idx, prefix, _ = layer
+    indices = origins.get(idx, [])
+    if (
+      not indices
+      or prefix.replace("/", ".") != f"{stack}.{idx}"
+      or node.repeat_count != len(indices)
+    ):
+      raise ValueError(f"wrong repeat or owner at {node.id}")
+    owner = node.namespace.replace("/", ".")
+    if node.op == "nn.Linear":
+      owner += "." + node.label
+    if node.op in ("nn.Linear", "aten.linear.default"):
+      source = paths.by_weight.get(owner + ".weight")
+      if source is not node and not (
+        source is not None
+        and (
+          source.op == "aten.to.dtype"
+          or (graph.model.model_type == "rwkv" and source.op == "aten.div_.Tensor")
+        )
+        and paths.links.get((node.id, 1)) is source
+      ):
+        raise ValueError(f"wrong projection owner {owner} at {node.id}")
+      if len(node.inputs) == 3 and paths.by_weight.get(owner + ".bias") is not node:
+        raise ValueError(f"wrong bias owner {owner} at {node.id}")
+    if (
+      graph.model.model_type == "falcon"
+      and node.op == "aten.matmul.default"
+      and paths.falcon_linear(owner) is not node
+    ):
+      raise ValueError(f"wrong Falcon projection owner {owner} at {node.id}")
+    suffix = owner.removeprefix(f"{stack}.{idx}.")
+    for i in indices:
+      name = f"{stack}.{i}.{suffix}"
+      if name not in modules or (
+        node.op == "nn.Linear"
+        and len(node.inputs) != 2 + int(getattr(modules[name], "bias", None) is not None)
+      ):
+        raise ValueError(f"wrong projection owner {name} at {node.id}")
+      roles[_product_role(suffix, kinds[i])] += node.flops
+      # PyTorch reports inclusive counters. Only sum leaf products into roles.
+      while name != stack:
+        expected[name] += node.flops
+        name = name.rpartition(".")[0]
+  if lookups != 1 or heads != 1:
+    raise ValueError("expected token lookup and output head exactly once")
+  verify.output_projection(model, graph)
+  actual = _full_products(model, graph)
+  for name, amount in expected.items():
+    if actual.get(name) != amount:
+      raise ValueError(f"wrong full-depth FLOPs at {name}: {amount} vs {actual.get(name)}")
+  if actual.get("Global") != roles.total() or roles.total() != graph.summary.full_flops:
+    raise ValueError("wrong full-depth product total")
+  return dict(roles)
 
 
 def check_router_work(model, graph: GraphIR) -> None:

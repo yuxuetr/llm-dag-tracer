@@ -14,11 +14,11 @@ from evidence_mutations import (
   SEMANTIC_FIELDS,
   framework_model,
 )
-from generative_cohort import check_cache_step, load_pins
+from generative_cohort import check_cache_step, expert_activity, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
 from operator_gaps import audit as operator_audit
-from operator_gaps import check_router_work, traced_products
+from operator_gaps import check_router_work, expanded_products, traced_products
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
@@ -884,7 +884,7 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
         )
 
 
-def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False):
+def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False, model=None):
   component = graph.model.component
   (i,) = [i for i, c in enumerate(doc["components"]) if c["id"] == component]
   traces = doc["components"][i]["traces"]
@@ -902,15 +902,20 @@ def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False):
       doc, field, path + field, trace.get("compute", {}).get(field), expected, "GraphIR", unit
     )
     result = cell(doc, component, "compute", [row], profile=scope)
-    if replay_products and field == "traced_flops" and expected is not None:
+    if (replay_products or model is not None) and field == "traced_flops" and expected is not None:
       products = traced_products(graph)
       if sum(products.values()) != expected:
         raise ValueError(f"inconsistent product replay for {component}/{graph.trace.mode}")
       result["product_flops"] = products
+    if model is not None and field == "full_flops" and expected is not None:
+      result["expanded_product_flops"] = expanded_products(model, graph)
     if field.endswith("_flops") and coverage != "complete" and result["status"] == "verified":
       result.update(status="partial", reason="recorded_products_only")
     yield result
   counts = operator_audit([("graph", graph)])
+  if model is not None and counts["recorded_expert_bmm"]:
+    (bank,) = counts["recorded_expert_bmm"].values()
+    expert_activity(model, graph, products=bank)
   opaque = [r for r in counts["operators"] if r["category"] == "opaque"]
   yield {
     "component": component,
@@ -958,7 +963,7 @@ def operator_references(binary: Path, root: Path):
     yield case, read_capture(case, binary, folder / (name + ".json"))
 
 
-def compute_report(case: dict, doc: dict, binary: Path, graphs: Path):
+def compute_report(case: dict, doc: dict, binary: Path, graphs: Path, config: dict | None = None):
   directory = graphs / case["report_sha256"]
   blobs = graph_bytes(directory)
   paths = [directory / f"{i}.json" for i in range(len(blobs))]
@@ -966,9 +971,14 @@ def compute_report(case: dict, doc: dict, binary: Path, graphs: Path):
   if hashlib.sha256(exported).hexdigest() != case["report_sha256"]:
     raise ValueError(f"wrong graph export for {case['name']}")
   case["operator_inputs"] = [hashlib.sha256(data).hexdigest() for data in blobs]
+  model = None
+  if case["cohort"] == "public":
+    if config is None:
+      raise ValueError("missing full-depth configuration")
+    model = full_model(config)
   for data in blobs:
     graph = GraphIR.model_validate_json(data)
-    case["cells"].extend(compute_cells(doc, graph, replay_products=case["cohort"] == "public"))
+    case["cells"].extend(compute_cells(doc, graph, model=model))
 
 
 def build(
@@ -1036,7 +1046,7 @@ def build(
     complete_inventory(case)
     checkpoint(case, doc, binary, paired)
     if graphs:
-      compute_report(case, doc, binary, graphs)
+      compute_report(case, doc, binary, graphs, config)
   if graphs:
     for case, doc in operator_references(binary, reference):
       case["cells"] = []

@@ -615,6 +615,101 @@ def test_traced_products_are_replayed_independently(capture):  # noqa: F811
   assert recount() == clean
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_products_bind_owners_and_once_only_calls(capture, mode):  # noqa: F811
+  raw, doc, _, graphs = capture
+  model = matrix.full_model(json.loads(raw))
+  graph = matrix.GraphIR.model_validate_json(graphs[mode])
+
+  def recount():
+    return next(
+      r for r in matrix.compute_cells(doc, graph, model=model) if r["field"] == "full_flops"
+    )
+
+  clean = recount()
+  length, keys = (4, 4) if mode == "prefill" else (1, 6)
+  assert clean["status"] == "partial"
+  assert clean["expanded_product_flops"] == {
+    "attention": 2 * 2 * length * (32 * (32 + 16 + 16 + 32) + 2 * keys * 32),
+    "dense": 2 * 2 * length * 3 * 32 * 64,
+    "output_head": 2 * length * 32 * 128,
+  }
+  assert sum(clean["expanded_product_flops"].values()) == graph.summary.full_flops
+  q, o = [next(n for n in graph.nodes if n.label == name) for name in ("q_proj", "o_proj")]
+  q.inputs[1], o.inputs[1] = o.inputs[1], q.inputs[1]
+  assert matrix.arithmetic.graph_totals(graph)["full_flops"] == graph.summary.full_flops
+  with pytest.raises(ValueError, match="owner"):
+    recount()
+  q.inputs[1], o.inputs[1] = o.inputs[1], q.inputs[1]
+  k, v = [next(n for n in graph.nodes if n.label == name) for name in ("k_proj", "v_proj")]
+  k.inputs[2], v.inputs[2] = v.inputs[2], k.inputs[2]
+  with pytest.raises(ValueError, match="owner"):
+    recount()
+  k.inputs[2], v.inputs[2] = v.inputs[2], k.inputs[2]
+  for op in ("nn.Embedding", "nn.Linear"):
+    duplicate = deepcopy(next(n for n in graph.nodes if n.op == op and n.repeat_count == 1))
+    duplicate.id += "_extra"
+    graph.nodes.append(duplicate)
+    graph.summary.num_ops += 1
+    with pytest.raises(ValueError, match="once"):
+      matrix.expanded_products(model, graph)
+    graph.summary.num_ops -= 1
+    graph.nodes.pop()
+  # Changing a late original block leaves the folded report and all parameter shapes intact.
+  import torch
+
+  projection = model.model.layers[1].self_attn.o_proj
+  projection.forward = torch.nn.Identity().forward
+  with pytest.raises(ValueError, match=r"layers\.1"):
+    recount()
+  del projection.forward
+  assert recount() == clean
+
+
+def test_full_products_bind_routed_schedule_and_tied_head():
+  cfg = {
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "model_type": "qwen3_moe",
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_experts": 4,
+    "num_experts_per_tok": 2,
+    "moe_intermediate_size": 16,
+    "mlp_only_layers": [0, 2],
+    "vocab_size": 128,
+    "tie_word_embeddings": True,
+  }
+  from llm_dag_tracer import trace_model
+
+  model = matrix.full_model(cfg)
+  graph = trace_model(cfg, seq_len=4, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  assert clean["routed"] == 2 * 4 * 2 * 2 * 3 * 32 * 16
+  assert clean["router"] == 2 * 4 * 2 * 32 * 4
+  assert clean["output_head"] == 2 * 4 * 32 * 128
+  a, b = [n for n in graph.nodes if n.label == "q_proj"]
+  assert a.flops == b.flops
+  a.repeat_count, b.repeat_count = 1, 3
+  with pytest.raises(ValueError, match="repeat"):
+    matrix.expanded_products(model, graph)
+  a.repeat_count = b.repeat_count = 2
+  gate = next(n for n in graph.nodes if n.op == "aten.linear.default")
+  original = gate.inputs[1].weight_id
+  gate.inputs[1].weight_id = None
+  with pytest.raises(ValueError, match="owner"):
+    matrix.expanded_products(model, graph)
+  gate.inputs[1].weight_id = original
+  x, y = (g.original_layer_indices for g in graph.layer_folding.mappings)
+  x[-1], y[-1] = y[-1], x[-1]
+  with pytest.raises(ValueError, match=r"layers\.2"):
+    matrix.expanded_products(model, graph)
+  x[-1], y[-1] = y[-1], x[-1]
+  assert matrix.expanded_products(model, graph) == clean
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 

@@ -22750,3 +22750,48 @@ matched the meta counters. Both builds passed 686 tests and full
 Pyright. Ruff passed. 476 original checks remain open, including the
 138 partial traced totals. The full-depth expansion and explicit scalar
 checks have separate scopes.
+
+### T754 results
+
+On row 01, two equal-sized projection matrices can trade weight IDs
+without changing either aggregate FLOP count. A second independent
+calculation now runs every original layer with PyTorch's FLOP counter
+on the official meta model. Compare each projection, router, expert
+bank, block and global subtotal, validating parameter aliases and the
+layer schedule first. Count token lookup and the output head once even
+when tied. Zamba's shared transformer executes at every hybrid layer.
+
+Use the T753 inputs and run `compute_report` with the bound config for
+each public capture. Match the export implementation (`batched_mm` for
+MoE) and use PyTorch's export context for the measured forward. Build
+the 13-token history outside the counter. On row 58 prefill, eager
+triangular solves would omit 2,415,919,104 recorded product FLOPs from
+the comparison. The export path multiplies the explicit inverse by
+two right-hand sides in each of 36 recurrent blocks. These counts
+describe exported products. The eager solver cost remains unmeasured.
+
+| Full-depth product FLOPs across rows 01–69 | Prefill | Decode |
+| --- | ---: | ---: |
+| Attention | 2,394,633,674,752 | 407,138,236,160 |
+| Recurrent and short convolution | 776,172,238,848 | 57,784,938,496 |
+| Dense feed-forward | 5,137,579,638,784 | 642,197,454,848 |
+| Router | 9,660,006,400 | 1,207,500,800 |
+| Routed experts | 2,698,229,317,632 | 337,278,664,704 |
+| Shared MLPs and shared expert gates | 259,059,351,552 | 32,382,418,944 |
+| Zamba hybrid projection | 2,866,020,352 | 358,252,544 |
+| Output head | 402,207,240,192 | 50,275,905,024 |
+| Total | 11,680,407,488,512 | 1,528,623,371,520 |
+
+Each build matched 48,466 expanded products over 5,540 block executions
+on 138 paths. Removing or incrementing a repeat, cloning the embedding
+or head and compensating equal products across different representatives
+where available failed all 584 controls per build. The restored inputs
+reproduced the clean matrices. `matrix_delta` found exactly 138 new
+`expanded_product_flops` breakdowns against T753. All verdicts agree.
+The routed work also matched the independent full-bank inventory. Unique
+expert visits remain bounded, with no observed expert IDs on meta.
+
+Add `tests/test_generative_cohort.py` to the T753 command. Both builds
+passed 925 tests and full Pyright. Ruff passed. The controls include
+a missing late-layer projection and same-shape weight and bias swaps.
+All 138 full totals remain partial, with 476 open checks per build.

@@ -24944,3 +24944,99 @@ test_config_inventory, test_recurrent_fields and test_generative_cohort
 run `-k 'mixer or test_recurrent_fields or hybrid_attention or zamba or hybrid_cache_owners or grouped_arithmetic'`.
 Both builds passed 43 tests (249 deselected), Ruff and Pyright.
 Reconciliation rejected 1,530 edits and left 36 inputs unresolved.
+
+### T796 results
+
+Use the [T791 offline replay](#t791-results) with the same T773
+inputs, controls, patched numerics and graph directories on Python
+3.12.9, PyTorch 2.15.0 and Transformers 5.26.0 or 5.28.0.dev0
+(810061e9e7a4f93ba6278e33b05e996a84d1a4e8). Both full matrices match
+T791 byte for byte. Both public summaries match T773. Repeat the
+[review command](../README.md#per-release-field-verification)
+against both matrices from each environment. Save the two outputs
+as original.json and replay.json respectively. The command writes
+the report and exits 1 while inputs remain unresolved. Check the
+matrix digest, 291 distinct repository and pointer pairs and the
+updated counts below.
+
+```sh
+python - "$BASE" matrix.json original.json replay.json <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+reports = []
+for matrix, review in zip(sys.argv[1:3], sys.argv[3:], strict=True):
+  report = json.loads(Path(review).read_bytes())
+  assert report.pop("matrix_sha256") == hashlib.sha256(Path(matrix).read_bytes()).hexdigest()
+  items = {(c["repo"], i["source"]): i for c in report["cases"] for i in c["items"]}
+  assert len(items) == sum(report["counts"].values()) == 291
+  pending = [r for (r, _), i in items.items() if i["scope"] == "unresolved"]
+  assert len(pending) == 36 and len(set(pending)) == 21
+  reports.append(report)
+assert reports[0] == reports[1]
+PY
+```
+
+The 243 earlier classifications are unchanged. The two builds agree
+on all typed observations. Only rows 20, 40 and 69 changed.
+
+| Scope | T791 | Change | T796 |
+| --- | ---: | ---: | ---: |
+| Inference | 87 | +2 | 89 |
+| Prefill only | 4 | 0 | 4 |
+| Prepared generation | 0 | +3 | 3 |
+| Storage | 15 | 0 | 15 |
+| Synthetic initialization | 21 | 0 | 21 |
+| Inactive | 30 | 0 | 30 |
+| Stored only | 79 | +5 | 84 |
+| Overridden | 7 | +2 | 9 |
+| Unresolved | 48 | −12 | 36 |
+
+The previous definition yields 1,939 baseline links plus 89 inference
+and four prefill links, **2,032/2,234 (90.96%)**. Including the three
+prepared generation observations raises that to **2,035/2,234
+(91.09%)**. Adding the 15 storage links gives **2,050/2,234 (91.76%)**.
+These counts measure declarations with a verified link. The 476
+open native cells, six blocked releases and gated exclusion are
+unchanged. This review adds no numeric or accelerator claims.
+
+Using the [T791 mutations](#t791-results), each build rejected
+1,530 selector edits, 483 missing details or foreign identities,
+245 type-preserving changes to decoder controls or observations and
+2,484 graph or request edits. This totals 4,742. Include the competing
+caller count, ordinary forward lengths and K/V lengths among the
+edited and omitted details. Restore and retest the original after each
+series. SHA-256 digests of the reviews using T773 input are
+`b799ade45a67f8df6f169c485e2b9af3a928a2be30b5708baacea6fe03d6dece`
+(locked) and
+`a64d4d478110c0cdabda60c5416c2929bb3ad5b1e9707a1fe03e6e5fb9a01535`
+(source).
+
+Repeat the T791 regression selection with test_semantics and the
+additional generative cohort filters hybrid_attention, zamba,
+hybrid_cache_owners, grouped_arithmetic and recurrent_normalization_parameters.
+Both environments passed 1,585 tests with 297 deselected. Pyright
+passed on src and tests in both builds. Ruff lint and formatting
+passed on 103 files. The
+full Python and Rust suites were last run at [T773](#t773-results).
+No weights were downloaded and no remote code ran.
+
+#### Remaining priorities
+
+1. Falcon-40B (65). Both builds ran B1 prefill 8 and decode 1 after
+   13 with the original settings. Disabling only parallel_attn keeps
+   new_decoder_architecture enabled and two parallel norms selected
+   but creates no ln_attn. The official forward raises AttributeError.
+   With the old architecture, both parallel settings ran. QKV rows
+   fell from 9,216 to 8,320 and cached heads from eight to one.
+   Check this incompatible combination first, then bind the four
+   switches to projections, position bias, normalization and residuals.
+2. DeepSeek V2 Lite (13). The official CPU router with a synthetic
+   unit input on channel zero and first-column logits i/100 for
+   expert i, except 1 for expert zero, chose {0, 59, …, 63} under
+   greedy routing. With two groups, group_limited_greedy retaining
+   one group picked {0, 27, …, 31}. Keeping both restored the first
+   selection. Verify all routed blocks and both paths before assigning
+   either grouping input credit.
+3. Check the remaining 12 local attention, head and activation
+   settings. Keep 11 pretraining_tp, three ep_size and four FP8
+   runtime or encoding claims open until independently observable.

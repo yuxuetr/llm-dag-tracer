@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **13/16 tasks complete** (T758–T773).
-The P0 and P1 checks and computation subtotals are complete.
-Next cross-check fused and conditional work. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **14/16 tasks complete** (T758–T773).
+The P0 and P1 checks and fused work controls are complete.
+Next check invariants across request profiles. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4608,9 +4608,9 @@ in [verification.md](calibration/verification.md).
 
 ## P520 — Cross-check fused and conditional work
 
-**Progress** — **0/1 engine tasks complete** (T771). **P2**
+**Progress** — **1/1 engine tasks complete** (T771). **P2**
 
-- [ ] **T771** *(TODO)* T770. Compare independent formulas and small CPU references for fused attention, normalization, activation, Softplus thresholds and row 15's mask, selection, search and indexed operations. Separate mathematical reference work, observed backend operations and logical data movement. Require backend and input evidence for actual kernel counts. Exercise both branches, equality, masked inputs and missing operands. Keep unresolved costs unknown.
+- [x] **T771** *(DONE)* T770. Compare independent formulas and small CPU references for fused attention, normalization, activation, Softplus thresholds and row 15's mask, selection, search and indexed operations. Separate mathematical reference work, observed backend operations and logical data movement. Require backend and input evidence for actual kernel counts. Exercise both branches, equality, masked inputs and missing operands. Keep unresolved costs unknown. — Removed input evidence withheld all 1,416 site counts per build. Clean profiles matched T770. Separate CPU controls establish reference formulas and logical volumes only. [T771](calibration/verification.md#t771-results).
 
 ## P521 — Check invariants across request profiles
 

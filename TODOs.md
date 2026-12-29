@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P537–P540](#p537p540-design-and-acceptance) — **0/4 tasks complete** (T788–T791).
+[P537–P540](#p537p540-design-and-acceptance) — **1/4 tasks complete** (T788–T791).
 
 [P533–P536](#p533p536-design-and-acceptance) — **4/4 tasks complete** (T784–T787).
 [T787 results](calibration/verification.md#t787-results) — 40 declarations classified
@@ -4821,9 +4821,9 @@ allowlist when an official implementation consumes another mode.
 
 ## P537 — Reject ambiguous Granite Hybrid position settings
 
-**Progress** — **0/1 engine tasks complete** (T788). **P0**
+**Progress** — **1/1 engine tasks complete** (T788). **P0**
 
-- [ ] **T788** *(TODO)* T787. Reject misspellings and wrong types in loading and comparison including nested text. Preserve omitted, null, rope and the pinned nope mode and leave other families alone.
+- [x] **T788** *(DONE)* T787. Reject misspellings and wrong types in loading and comparison including nested text. Preserve omitted, null, rope and the pinned nope mode and leave other families alone. — Both builds passed 79 tests including nested inputs and constructed configs. [T788](calibration/verification.md#t788-results).
 
 ## P538 — Test Mamba declarations against live consumers
 

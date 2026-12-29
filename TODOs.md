@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P546–P549](#p546p549-design-and-acceptance) — **0/4 tasks complete** (T797–T800).
+[P546–P549](#p546p549-design-and-acceptance) — **1/4 tasks complete** (T797–T800).
 
 [P541–P545](#p541p545-design-and-acceptance) — **5/5 tasks complete** (T792–T796).
 [T796 results](calibration/verification.md#t796-results) — 12 inputs classified on Bamba,
@@ -4927,9 +4927,9 @@ tests, offline regressions and replay with both Transformers builds.
 
 ## P546 — Validate Falcon decoder layouts
 
-**Progress** — **0/1 engine tasks complete** (T797). **P0**
+**Progress** — **1/1 engine tasks complete** (T797). **P0**
 
-- [ ] **T797** *(TODO)* T796. Check the constructor and forward truth table on both builds. Reject incompatible norm layouts, wrong scalar types and missing branches before tracing, including nested, comparison and object inputs. Retain working legacy layouts.
+- [x] **T797** *(DONE)* T796. Check the constructor and forward truth table on both builds. Reject incompatible norm layouts, wrong scalar types and missing branches before tracing, including nested, comparison and object inputs. Retain working legacy layouts. — Six failing layouts rejected. 340 tests passed per build. [T797](calibration/verification.md#t797-results).
 
 ## P547 — Verify Falcon-40B attention and residual controls
 

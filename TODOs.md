@@ -3,6 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P541–P545](#p541p545-design-and-acceptance) — **0/5 tasks complete** (T792–T796).
+Check generation, attention placement and mixer settings for Bamba,
+Nemotron H and Zamba across 12 declarations.
+
 [P537–P540](#p537p540-design-and-acceptance) — **4/4 tasks complete** (T788–T791).
 [T791 results](calibration/verification.md#t791-results) — 22 declarations classified
 across six releases, including two Granite inference switches. The
@@ -4845,6 +4849,56 @@ allowlist when an official implementation consumes another mode.
 **Progress** — **1/1 engine tasks complete** (T791). **P1**
 
 - [x] **T791** *(DONE)* T789–T790. Bind typed controls and observed values to the original families and raw declarations. Reject missing, stale and promoted evidence. Replay the 291 pointers and both matrices on locked and source builds, then publish counts and remaining priorities. — Each build rejected 4,564 edits. 48 pointers remain across 24 releases. [T791](calibration/verification.md#t791-results).
+
+## P541–P545 design and acceptance
+
+[T791](calibration/verification.md#t791-results) leaves 48 inputs on 24 releases.
+Start with 12 on rows 20, 40 and 69. In both current builds a negative
+num_logits_to_keep passes loading and comparison. A value of -1 slices
+eight positions to seven and a single position to zero. The pinned raw
+prefill graphs have eight logits positions, while generation preparation
+requests only one. Equal config values also obscure which Zamba schedule
+and Nemotron H grouping and norm settings drive the model.
+
+Use the existing scalar checks and offline decoder audit. Separate
+generation-only observations from the ordinary forward graphs. Vary
+one field at a time on official full-depth meta models. Test original
+owners, changed paths and missing evidence, with explicit controls
+where a setting is masked. Keep the 291-pointer checklist, both request
+profiles and all native matrix denominators. Do not infer device kernel
+selection, scores or distributed behavior. No protocol change, downloaded
+weights or remote code. Revisit the generation checks if the head shape
+or cache tests fail after an upstream change.
+
+## P541 — Validate hybrid generation counts
+
+**Progress** — **0/1 engine tasks complete** (T792). **P0**
+
+- [ ] **T792** *(TODO)* T791. Reject negative and mistyped counts on the three hybrid families in raw, nested, comparison and object paths. Preserve zero, omission and Bamba's nullable configuration contract.
+
+## P542 — Measure generation head slicing
+
+**Progress** — **0/1 engine tasks complete** (T793). **P0**
+
+- [ ] **T793** *(TODO)* T792. Bind each num_logits_to_keep to generation preparation, live head input and output, returned logits and actual K/V growth. Compare 1 versus 2 with a competing caller value on prefill 8 and decode 1 after 13. Keep forward shapes separate.
+
+## P543 — Resolve Zamba attention placement
+
+**Progress** — **0/1 engine tasks complete** (T794). **P0**
+
+- [ ] **T794** *(TODO)* T793. Test period and offset with the explicit block list and after removing it. Check original attention owners against an independent schedule and reject missing, stale or reordered evidence.
+
+## P544 — Check hybrid mixer controls
+
+**Progress** — **0/1 engine tasks complete** (T795). **P1**
+
+- [ ] **T795** *(TODO)* T794. Change the two convolution activations and three kernel flags independently on both paths. Distinguish Nemotron H query groups and RMS epsilon from the actual projections and normalization. Keep unobserved accelerator behavior unknown.
+
+## P545 — Replay and reconcile hybrid evidence
+
+**Progress** — **0/1 engine tasks complete** (T796). **P1**
+
+- [ ] **T796** *(TODO)* T793–T795. Challenge controls and graph identities, replay the original and regenerated matrices on both builds, publish counts by scope and prioritize remaining fields. Next candidates are Falcon-40B attention and residual switches, then DeepSeek V2 Lite greedy versus grouped routing.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -104,3 +104,47 @@ def test_cell_keeps_alias_conflicts():
   )
   assert conflict["status"] == "conflict"
   assert len(conflict["comparisons"][0]["declarations"]) == 2
+
+
+def test_configuration_matrix():
+  from pathlib import Path
+
+  import transformers
+  from test_upstream import public_config
+
+  doc = json.loads((Path(__file__).parents[1] / "examples/qwen3-8b.evidence.json").read_bytes())
+  doc["provenance"]["transformers_version"] = transformers.__version__
+  cfg = public_config("qwen3-8b")
+
+  def fields():
+    return {c["field"]: c for c in matrix.architecture(cfg, doc, 0)}
+
+  before = fields()
+  assert len(before) == 18 and before["hidden_size"]["status"] == "verified"
+  assert before["num_experts"]["status"] == "not_applicable"
+  arch = doc["components"][0]["architecture"]
+  width = arch["hidden_size"]
+  for bad, expected in ((width + 1, "mismatch"), (None, "unknown")):
+    arch["hidden_size"] = bad
+    after = fields()
+    assert after["hidden_size"]["status"] == expected
+    assert [key for key in before if before[key] != after[key]] == ["hidden_size"]
+  arch["hidden_size"] = width
+  assert fields() == before
+  gaps = list(matrix.missing_architecture("text"))
+  assert len(gaps) == 18 and {c["status"] for c in gaps} == {"unknown"}
+
+
+def test_context_cannot_come_from_tokenizer():
+  from test_upstream import public_config
+
+  path = "/components/0/architecture/max_position_embeddings"
+  arch = {"max_position_embeddings": 2048}
+  doc = {
+    "components": [{"id": "text", "model_type": "bloom", "architecture": arch}],
+    "evidence": {
+      path: {"state": "known", "sources": [{"kind": "config", "locator": "model_max_length"}]}
+    },
+  }
+  with pytest.raises(ValueError, match="context"):
+    list(matrix.architecture(public_config("bloom-560m"), doc, 0))

@@ -282,13 +282,12 @@ def inactive_gap(family: str, field: str) -> str | None:
   return _HYBRID_INACTIVE.get(f"{family}/{field}")
 
 
-def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
+def framework_model(scope: dict, component: str):
   """Use a fresh official backbone for fields lacking an independent raw comparison."""
   import torch
   from transformers import AutoModel
   from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
-  component = doc["components"][index]["id"]
   if scope["model_type"] in _TEXT_TOWERS and component == "text":
     # Legacy VL puts text fields at the root. Omni must select the thinker, never the talker.
     text, path = _config_scope(scope, component)
@@ -302,6 +301,13 @@ def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
     cfg = CONFIG_MAPPING[scope["model_type"]].from_dict(deepcopy(scope))
     with torch.device("meta"):
       model = AutoModel.from_config(cfg, trust_remote_code=False)
+
+  return model
+
+
+def measure_framework(scope: dict, doc: dict, index: int, fields: list[str]):
+  component = doc["components"][index]["id"]
+  model = framework_model(scope, component)
 
   def compare(data):
     return {r["field"]: r for r in compare_framework_fields(model, data, component)}

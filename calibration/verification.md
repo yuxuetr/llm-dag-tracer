@@ -21846,3 +21846,24 @@ Do not combine distinct phases or builds into the same claim.
 | Arithmetic, activation bytes and coverage | Per-operator recount with the original counting convention |
 | Weight inventory, dtype and physical bytes | Pinned headers and shard ranges, separate from the native trace |
 | Numerical behavior | Independent execution under recorded conditions |
+
+### T729 results
+
+Use the T727 directories and the isolated [T636](#t636-results)
+expansion cache. Run the original two evidence_mutations commands in
+[T726](#t726-results) alongside the new audit.
+
+```sh
+HF_HUB_OFFLINE=1 PYTHONPATH=tests:src python tests/verification_matrix.py \
+  "$BIN" "$FIRST" "$SECOND" "$REFERENCE" "$EXPANSION_CACHE" > matrix.json
+```
+
+Both builds emitted 103 cases and retained 18 architecture positions
+per planned component. Restrict the historical comparison to present
+reports and the 17 fields other than rope_scaling. There were 1,061
+verified directly and 158 verified with an independent module comparison
+that retained the unknown declaration. Four disabled router fields and
+436 module checks proved inactivity. The remaining five public and two
+reference context limits stayed unknown. Removing a width affected one
+cell. Substituting a tokenizer maximum for the unknown BLOOM limit
+failed. Both old scorecards matched T726 byte for byte per build.

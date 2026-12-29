@@ -1,15 +1,33 @@
 """Offline field audit of the two generative batches and pinned reference fixtures."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
 
 from checkpoint_cohort import check_capture, validated
+from evidence_mutations import (
+  _TEXT_TOWERS,
+  _UNKNOWN_CONTEXT,
+  FIELDS,
+  SEMANTIC_FIELDS,
+  framework_model,
+)
 from generative_cohort import load_pins
+from huggingface_hub.constants import HF_HUB_CACHE
 from test_upstream import FIXTURES, SOURCES
 
 from llm_dag_tracer.schema import read_json_unique
-from llm_dag_tracer.verify import _field_evidence, bind_config
+from llm_dag_tracer.verify import (
+  _DECLARATIONS,
+  _config_scope,
+  _field_evidence,
+  _row,
+  bind_config,
+  bind_source,
+  compare_config,
+  compare_framework_fields,
+)
 
 
 def public_cases(pins: list[dict], rows: list[dict]) -> list[dict]:
@@ -98,7 +116,10 @@ def captures(binary: Path, first: Path, second: Path, reference: Path):
   for expansion, directory in enumerate((first, second)):
     pins = load_pins(expansion=bool(expansion))
     rows = read_json_unique((directory / "result.json").read_bytes())["rows"]
-    batches.append((directory / "reports", public_cases(pins, rows)))
+    cases = public_cases(pins, rows)
+    for case in cases:
+      case["batch"] = "expansion" if expansion else "primary"
+    batches.append((directory / "reports", cases))
   load_pins([pin for _, cases in batches for pin in cases])
   for root, cases in [*batches, (reference, references())]:
     extra = {p.stem for p in root.glob("*.json")} - {c["name"] for c in cases}
@@ -168,3 +189,107 @@ def cell(
     "status": status,
     "comparisons": comparisons,
   }
+
+
+ARCHITECTURE = (*FIELDS, *SEMANTIC_FIELDS, "rope_scaling")
+
+
+def missing_architecture(component: str):
+  units = {
+    "layer_types": "schedule",
+    "rope_theta": "base",
+    "rope_scaling": "settings",
+    "num_shared_experts": "experts",
+  }
+  for field in ARCHITECTURE:
+    yield {
+      "group": "architecture",
+      "component": component,
+      "field": field,
+      "unit": units.get(field, _DECLARATIONS.get(field, ("channels",))[0]),
+      "profile": {},
+      "status": "unknown",
+      "reason": "missing_report",
+      "comparisons": [],
+    }
+
+
+def architecture(config: dict, doc: dict, index: int):
+  item = doc["components"][index]
+  component = item["id"]
+  declared = compare_config(config, doc, component)
+  limit = "max_position_embeddings"
+  if config["model_type"] in _UNKNOWN_CONTEXT and config.get(limit) is None:
+    row = next(r for r in declared if r["field"] == limit)
+    if item.get("architecture", {}).get(limit, False) is not None or doc["evidence"].get(
+      row["pointer"]
+    ) != {"state": "unknown", "reason": "unavailable_metadata"}:
+      raise ValueError("unproven context limit")
+  scope, _ = _config_scope(config, component)
+  model = framework_model(config if config["model_type"] in _TEXT_TOWERS else scope, component)
+  supplemental = {r["field"]: r for r in compare_framework_fields(model, doc, component)}
+  for field in ARCHITECTURE:
+    raw = [r for r in declared if r["field"] == field]
+    if not raw:
+      # Optional expert widths and counts have no declaration row on dense stacks.
+      raw = [
+        _row(
+          doc,
+          field,
+          f"/components/{index}/architecture/{field}",
+          item.get("architecture", {}).get(field),
+          None,
+          None,
+          "experts" if field == "num_shared_experts" else "channels",
+        )
+      ]
+    if (
+      len(raw) == 1
+      and raw[0]["status"] == "unknown"
+      and raw[0]["expected"] is None
+      and field in supplemental
+    ):
+      result = cell(doc, component, "architecture", [supplemental[field]])
+      result["declaration"] = raw[0]
+    else:
+      result = cell(doc, component, "architecture", raw)
+    yield result
+
+
+def build(binary: Path, first: Path, second: Path, reference: Path, expansion_cache: Path) -> dict:
+  import transformers
+
+  cases = []
+  for case, doc in captures(binary, first, second, reference):
+    cases.append(case)
+    if doc is None:
+      case["cells"] = [
+        cell for component in case["components"] for cell in missing_architecture(component)
+      ]
+      continue
+    if case["provenance"]["transformers_version"] != transformers.__version__:
+      raise ValueError(f"wrong build for {case['repo']}")
+    if case["cohort"] == "reference":
+      raw = reference_input(case)
+      config = read_json_unique(raw)
+    else:
+      cache = expansion_cache if case["batch"] == "expansion" else Path(HF_HUB_CACHE)
+      raw = (
+        cache / f"models--{case['name']}" / "snapshots" / case["revision"] / "config.json"
+      ).read_bytes()
+      lock = {"model_id": case["repo"], "revision": case["revision"], "raw_sha256": case["sha256"]}
+      config, identity = bind_source(raw, doc, lock)
+      if identity != "captured":
+        raise ValueError("expected captured identity")
+    case["input_sha256"] = hashlib.sha256(raw).hexdigest()
+    case["cells"] = [
+      c for i in range(len(case["components"])) for c in architecture(config, doc, i)
+    ]
+  return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
+
+
+if __name__ == "__main__":
+  parser = argparse.ArgumentParser(description=__doc__)
+  for key in ("binary", "first", "second", "reference", "expansion_cache"):
+    parser.add_argument(key, type=Path)
+  print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True, allow_nan=False))

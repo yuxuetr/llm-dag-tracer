@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P541–P545](#p541p545-design-and-acceptance) — **1/5 tasks complete** (T792–T796).
+[P541–P545](#p541p545-design-and-acceptance) — **2/5 tasks complete** (T792–T796).
 Check generation, attention placement and mixer settings for Bamba,
 Nemotron H and Zamba across 12 declarations.
 
@@ -4878,9 +4878,9 @@ or cache tests fail after an upstream change.
 
 ## P542 — Measure generation head slicing
 
-**Progress** — **0/1 engine tasks complete** (T793). **P0**
+**Progress** — **1/1 engine tasks complete** (T793). **P0**
 
-- [ ] **T793** *(TODO)* T792. Bind each num_logits_to_keep to generation preparation, live head input and output, returned logits and actual K/V growth. Compare 1 versus 2 with a competing caller value on prefill 8 and decode 1 after 13. Keep forward shapes separate.
+- [x] **T793** *(DONE)* T792. Bind each num_logits_to_keep to generation preparation, live head input and output, returned logits and actual K/V growth. Compare 1 versus 2 with a competing caller value on prefill 8 and decode 1 after 13. Keep forward shapes separate. — Three generation-only links. Both builds rejected 1,476 edits. [T793](calibration/verification.md#t793-results).
 
 ## P543 — Resolve Zamba attention placement
 

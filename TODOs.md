@@ -3,7 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P537–P540](#p537p540-design-and-acceptance) — **3/4 tasks complete** (T788–T791).
+[P537–P540](#p537p540-design-and-acceptance) — **4/4 tasks complete** (T788–T791).
+[T791 results](calibration/verification.md#t791-results) — 22 declarations classified
+across six releases, including two Granite inference switches. The
+remaining 48 span 24 releases. The 476 open matrix cells are unchanged.
 
 [P533–P536](#p533p536-design-and-acceptance) — **4/4 tasks complete** (T784–T787).
 [T787 results](calibration/verification.md#t787-results) — 40 declarations classified
@@ -4839,9 +4842,9 @@ allowlist when an official implementation consumes another mode.
 
 ## P540 — Reconcile the hybrid and recurrent observations
 
-**Progress** — **0/1 engine tasks complete** (T791). **P1**
+**Progress** — **1/1 engine tasks complete** (T791). **P1**
 
-- [ ] **T791** *(TODO)* T789–T790. Bind typed controls and observed values to the original families and raw declarations. Reject missing, stale and promoted evidence. Replay the 291 pointers and both matrices on locked and source builds, then publish counts and remaining priorities.
+- [x] **T791** *(DONE)* T789–T790. Bind typed controls and observed values to the original families and raw declarations. Reject missing, stale and promoted evidence. Replay the 291 pointers and both matrices on locked and source builds, then publish counts and remaining priorities. — Each build rejected 4,564 edits. 48 pointers remain across 24 releases. [T791](calibration/verification.md#t791-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

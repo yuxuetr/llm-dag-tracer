@@ -1187,7 +1187,7 @@ are relative to the matching case in the input matrix. Unmapped entries
 produce exit 1. A link to a derived width or an effective setting
 does not verify the underlying raw inputs individually.
 
-Replay the [291 declarations from the T773 review](calibration/verification.md#t787-results)
+Replay the [291 declarations from the T773 review](calibration/verification.md#t791-results)
 with the pinned configurations, graph directory and checked-in header archives.
 
 ```sh
@@ -1199,7 +1199,10 @@ repositories and JSON pointers. Each run reads the values from the pinned
 config bytes and repeats the observations. Inspect `cases[].items[]`
 for each typed declaration, its audit and any supporting `evidence`.
 The command writes the report and exits 1 while any pointer remains
-`unresolved`. Missing or inconsistent required evidence aborts the run.
+`unresolved`. The decoder, position, router and recurrent checks must
+agree with the text component, both graph digests and both request
+profiles, including precision. Missing or inconsistent required
+evidence aborts the run.
 
 | Scope | What the observation supports |
 | --- | --- |
@@ -1214,12 +1217,15 @@ For example, the stored FP8 scale tensors cannot establish runtime
 activation scaling. Filter the remaining inputs with
 `jq -r '.cases[] | .repo as $r | .items[] | select(.scope=="unresolved") | [$r,.source,.type,(.value|tojson)] | @tsv' review.json`.
 
-To inspect only the [LFM2](calibration/verification.md#t785-results)
-and [StarCoder2](calibration/verification.md#t786-results) controls, run
+To inspect the [LFM2](calibration/verification.md#t785-results),
+[StarCoder2](calibration/verification.md#t786-results),
+[Mamba](calibration/verification.md#t789-results) and
+[Granite Hybrid](calibration/verification.md#t790-results) controls, run
 
 ```sh
 python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --decoders > decoders.json
 jq '.cases[] | select(.row==27) | .selectors | {intermediate_size,block_auto_adjust_ff_dim,tie_embedding}' decoders.json
+jq '.cases[] | select(.row==24 or .row==61) | {repo,selectors}' decoders.json
 ```
 
 Each selector pairs the declared value and its observed effect
@@ -1231,6 +1237,15 @@ observation (`control_effective`). On LFM2-2.6B, doubling only
 and LFM2-MoE. The review counts this pointer once on both original
 and regenerated matrices. StarCoder2-7B exposes the eager softmax
 dtype. Internal SDPA precision stays unknown.
+
+On Granite Hybrid, `position_embedding_type` accepts the framework
+default (omitted or null), `"nope"` and `"rope"`. Other values fail
+validation. Micro and Tiny use `"nope"`. Their `rope_theta` settings
+affect the synthetic rotation controls only. On Micro, the shared
+projection follows `shared_intermediate_size` with routing disabled.
+The Mamba releases keep 50,280 rows even when the control sets the
+padding multiple to 16. The presence of `fused_add_norm` cannot
+establish device kernel fusion.
 
 Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
 on the full-depth official meta models.

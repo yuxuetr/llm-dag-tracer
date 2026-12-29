@@ -19,6 +19,8 @@ from decoder_fields import (
   decoder_fields,
   expected_width,
 )
+from generative_cohort import PUBLIC_REQUESTS
+from matrix_report import trace_dtype
 from position_fields import position_fields
 from recurrent_fields import TIME_STEPS, recurrent_fields
 from router_fields import router_fields
@@ -28,6 +30,12 @@ from llm_dag_tracer.schema import granite_routing_disabled, read_json_unique
 from llm_dag_tracer.verify import _same_value
 
 IDENTITY = ("row", "repo", "revision", "sha256", "architecture", "report_sha256", "provenance")
+PAIRED = {
+  "decoders": decoder_fields,
+  "positions": position_fields,
+  "routers": router_fields,
+  "recurrent": recurrent_fields,
+}
 DECODERS = {
   "Lfm2ForCausalLM": {
     *LFM2_EXTRAS,
@@ -372,6 +380,13 @@ def supported_scope(name: str, key: str, row: dict, check: dict, inputs: dict) -
   return scope == "inference"
 
 
+def graph_context(case: dict) -> dict:
+  profiles = [dict(request, dtype=trace_dtype(case, request)) for request in PUBLIC_REQUESTS]
+  if any(not p["dtype"] or not case["graph_sha256"].get(p["mode"]) for p in profiles):
+    raise ValueError(f"{case['repo']}: missing graph or precision")
+  return {"component": "text", "graph_sha256": case["graph_sha256"], "profiles": profiles}
+
+
 def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
   repo = base["repo"]
   if len(set(pointers)) != len(pointers) or reports.keys() != CONTROLS.keys():
@@ -380,6 +395,11 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
     row = reports[name]
     if any(not _same_value(base[k], row.get(k), "") for k in IDENTITY):
       raise ValueError(f"{repo}: different {name} source")
+    if name in PAIRED and any(
+      not base.get(k) or not _same_value(base[k], row.get(k), "")
+      for k in ("component", "graph_sha256", "profiles")
+    ):
+      raise ValueError(f"{repo}: different {name} graph or request")
     if name == "decoders":
       keys = DECODERS.get(base["architecture"], set())
     expected = {p[1:] for p in pointers if p[1:] in keys or p[1:].split("/")[0] in keys}
@@ -445,25 +465,25 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
 def review(matrix: dict, cache: Path, graphs: Path) -> dict:
   work = checklist()
   inventory = config_inventory.audit(matrix, cache)
+  pinned = config_inventory.pinned_cases(matrix["cases"])
   # Recompute from pinned inputs so an old supplemental verdict cannot supply credit.
   runs = {
     "storage": {
-      "cases": [
-        {**case, "row": i, **storage_fields(case)}
-        for i, case in enumerate(config_inventory.pinned_cases(matrix["cases"]), 1)
-      ]
+      "cases": [{**case, "row": i, **storage_fields(case)} for i, case in enumerate(pinned, 1)]
     },
     "cache": cache_profiles.audit(matrix, cache),
-    "decoders": attention_fields.audit(matrix, cache, graphs, inspect=decoder_fields),
-    "positions": attention_fields.audit(matrix, cache, graphs, inspect=position_fields),
-    "routers": attention_fields.audit(matrix, cache, graphs, inspect=router_fields),
-    "recurrent": attention_fields.audit(matrix, cache, graphs, inspect=recurrent_fields),
+    **{
+      name: attention_fields.audit(matrix, cache, graphs, inspect=inspect)
+      for name, inspect in PAIRED.items()
+    },
   }
   cases = []
   counts = Counter()
-  for base, *rows in zip(inventory["cases"], *(r["cases"] for r in runs.values()), strict=True):
+  for case, base, *rows in zip(
+    pinned, inventory["cases"], *(r["cases"] for r in runs.values()), strict=True
+  ):
     paths = work.pop(base["repo"], [])
-    items = reconcile(base, paths, dict(zip(runs, rows, strict=True)))
+    items = reconcile({**base, **graph_context(case)}, paths, dict(zip(runs, rows, strict=True)))
     if items:
       counts.update(item["scope"] for item in items)
       cases.append({**{k: base[k] for k in IDENTITY}, "items": items})

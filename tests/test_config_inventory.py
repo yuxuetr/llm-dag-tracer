@@ -35,12 +35,23 @@ def test_storage_review_rejects_a_different_pin():
     storage_fields({"repo": "deepseek-ai/DeepSeek-R1", "revision": "0" * 40, "sha256": "a" * 64})
 
 
+def graph_context():
+  from generative_cohort import PUBLIC_REQUESTS
+
+  return {
+    "component": "text",
+    "profiles": [dict(request, dtype="float32") for request in PUBLIC_REQUESTS],
+    "graph_sha256": {"prefill": "a" * 64, "decode": "b" * 64},
+  }
+
+
 def test_review_requires_localized_typed_evidence_and_same_build():
   from copy import deepcopy
 
   from config_review import reconcile
 
   identity = {
+    **graph_context(),
     "row": 1,
     "repo": "test/model",
     "revision": "a" * 40,
@@ -84,6 +95,18 @@ def test_review_requires_localized_typed_evidence_and_same_build():
   }
   clean = reconcile(base, list(raw), reports)
   assert [item["scope"] for item in clean] == ["inference", "inactive", "unresolved"]
+  for name in ("decoders", "routers", "positions", "recurrent"):
+    for edit in (
+      {"component": "audio"},
+      {"profiles": None},
+      {"profiles": identity["profiles"][::-1]},
+      {"profiles": [identity["profiles"][0], dict(identity["profiles"][1], seq_len=True)]},
+      {"profiles": [dict(identity["profiles"][0], dtype="float16"), identity["profiles"][1]]},
+      {"graph_sha256": {"prefill": "a" * 64}},
+      {"graph_sha256": dict(identity["graph_sha256"], decode="c" * 64)},
+    ):
+      with pytest.raises(ValueError, match=name):
+        reconcile(base, list(raw), {**reports, name: {**reports[name], **edit}})
   assert clean[0]["source"] == "/use_sliding_window" and clean[0]["value"] is False
   assert clean[-1]["audit"] is None
   for key, value in [
@@ -171,6 +194,7 @@ def test_review_does_not_promote_limited_evidence(name, key, value, scope, evide
   from config_review import CONTROLS, IDENTITY, reconcile
 
   identity = {k: "test" for k in IDENTITY}
+  identity.update(graph_context())
   path = "/" + key
   raw = {path: dict(typed(value), coverage="uncovered")}
   base = dict(identity, raw=raw)
@@ -204,6 +228,7 @@ def test_review_limits_decoder_alias_to_its_owner_and_preserves_fresh_matrix():
   from decoder_fields import selector
 
   identity = {k: "test" for k in IDENTITY}
+  identity.update(graph_context())
   identity["architecture"] = "Lfm2ForCausalLM"
   config = {"tie_embedding": True, "intermediate_size": 50}
   raw: dict[str, dict] = {"/" + k: dict(typed(v), coverage="uncovered") for k, v in config.items()}
@@ -266,6 +291,7 @@ def test_review_recomputes_decoder_controls_from_typed_inputs():
   from decoder_fields import selector
 
   identity = {k: "test" for k in IDENTITY}
+  identity.update(graph_context())
   identity["architecture"] = "Lfm2ForCausalLM"
   cfg = {
     "num_heads": 4,

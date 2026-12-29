@@ -24742,3 +24742,96 @@ The seven original pointers yield two inference switches, three
 inactive values and two retained declarations. Tests include a
 different shared and routed width, a damaged final block, wrong
 graph width and foreign LFM2 width evidence.
+
+### T791 results
+
+Repeat the [T787 matrix replay](#t787-results) offline with
+`--controls --patched-numerics` and the original T773 captures.
+Python 3.12.9, PyTorch 2.15.0 and Transformers 5.26.0 or
+5.28.0.dev0 (810061e9) were used. The full matrices match the
+corresponding T787 SHA-256 digests and both public summaries match
+T773 byte for byte. For each build, run the review twice with
+`BASE` pointing to the T773 matrix.
+
+```sh
+for input in "$BASE" matrix.json; do
+  rc=0
+  python tests/config_review.py "$input" "$EXPANSION_CACHE" "$GRAPHS" > review.json || rc=$?
+  test "$rc" -eq 1 && test -s review.json || exit 1
+  python - "$input" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+report = json.load(open("review.json"))
+assert report["matrix_sha256"] == hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+items = {(c["repo"], i["source"]): i for c in report["cases"] for i in c["items"]}
+assert len(items) == sum(report["counts"].values()) == 291
+pending = [repo for (repo, _), i in items.items() if i["scope"] == "unresolved"]
+assert len(pending) == 48 and len(set(pending)) == 24
+PY
+done
+```
+
+The command still exits 1 for unresolved inputs. The two reviews
+within a build differed only in the matrix digest. All 291 typed
+items and their supporting observations agreed across builds.
+The original 221 classifications remain intact. All new evidence
+comes from rows 24–25 and 61–64.
+
+| Scope | T787 | Change | T791 |
+| --- | ---: | ---: | ---: |
+| Inference | 85 | +2 | 87 |
+| Prefill only | 4 | 0 | 4 |
+| Storage | 15 | 0 | 15 |
+| Synthetic initialization | 21 | 0 | 21 |
+| Inactive | 27 | +3 | 30 |
+| Stored only | 62 | +17 | 79 |
+| Overridden | 7 | 0 | 7 |
+| Unresolved | 70 | −22 | 48 |
+
+The two Granite switches bring the baseline plus inference and
+prefill links to 1,939 + 87 + 4 = **2,030/2,234 (90.87%)**.
+Including storage yields **2,045/2,234 (91.54%)**. These counts
+describe links to input declarations. The 476 open native matrix
+cells, six blocked releases and gated exclusion remain unchanged.
+
+Previously a different prefill digest or a boolean decode cache
+length passed the standalone reconciliation on row 24. Reconstruct
+profiles from the public requests and the verified matrix precision
+cells. Bind each paired audit to those profiles, the text component
+and the two original graph hashes. The prior graph reader continues
+to check the graph bytes themselves.
+
+| Negative control, one edit at a time | Rejected per build |
+| --- | ---: |
+| Six edits per classified input as in T787 | 1,458 |
+| Missing supporting details or foreign identities | 426 |
+| Type-preserving edits to decoder inputs or observations | 196 |
+| Component, hash or profile drift on four audits × 69 rows × nine edits | 2,484 |
+| Total | 4,564 |
+
+For the final group, substitute audio, remove both hashes, use the
+decode digest for prefill, replace the decode digest, swap request
+order, set batch to true, change history to 12, substitute float64
+or remove the profiles. Restore and recheck each original row.
+The T773-input review digests are
+`e6290e1f405deb7e2b68cb1b4fd0d5d012c785a721ccb2e7c0221bbda23cf689`
+(locked) and
+`aaa320d9d3327cac68f8fe39133727cccc86e8dde928e1df6c7bb73645759f36`
+(source).
+
+Repeat the [T787 regression selection](#t787-results) with
+`tests/test_verification_matrix.py` added. Both builds passed
+1,016 tests with 321 deselected. Ruff formatting and lint passed on 103 files
+and Pyright passed on `src tests` in both environments. The full
+Python and Rust suites were last run at [T773](#t773-results).
+No weights were downloaded and no remote code ran.
+
+Next, prioritize num_logits_to_keep on Bamba, Nemotron H and Zamba.
+On both builds, passing eight token IDs and logits_to_keep=5 into
+prepare_inputs_for_generation returned the config value 1, then 2
+when changed. Verify actual head input and output lengths for prefill
+and cached decode before assigning credit. Then test the explicit
+Zamba schedule against its period and offset defaults, Falcon's
+attention and residual switches and DeepSeek V2 Lite's greedy
+versus grouped routing. Keep distributed execution and FP8 runtime
+claims open until independently observed.

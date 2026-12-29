@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **8/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **9/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4179,9 +4179,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P484 — Bind numerical results to tested profiles
 
-**Progress** — **0/1 engine tasks complete** (T735). **P1**
+**Progress** — **1/1 engine tasks complete** (T735). **P1**
 
-- [ ] **T735** *(TODO)* T734. Record reference, seed, precision, tolerance, actual error and tested steps when available. Keep synthetic family controls, release-specific probes, patched copies and native runs in separate groups. Reconcile T725 and separately replay T714–T724 controls. Show RWKV batch, Qwen2.5-VL version and Bamba implicit versus explicit position differences. Reject transferring synthetic success to trained logits.
+- [x] **T735** *(DONE)* T734. Record reference, seed, precision, tolerance, actual error and tested steps when available. Keep synthetic family controls, release-specific probes, patched copies and native runs in separate groups. Reconcile T725 and separately replay T714–T724 controls. Show RWKV batch, Qwen2.5-VL version and Bamba implicit versus explicit position differences. Reject transferring synthetic success to trained logits. — Both builds reproduced T725 and passed 866 separate controls each. Implicit Bamba calls still conflict. [T735](calibration/verification.md#t735-results).
 
 ## P485 — Expose reproducible model and field views
 

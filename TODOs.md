@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **6/16 tasks complete** (T758–T773).
-The six P0 checks are complete. Next check attention geometry and
-per-family inference settings on the 69 pinned releases. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **7/16 tasks complete** (T758–T773).
+The six P0 checks and attention fields are complete. Next check
+expert routing and scaling on the 18 routed releases. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4566,9 +4566,9 @@ in [verification.md](calibration/verification.md).
 
 ## P513 — Verify dense, grouped and latent attention settings
 
-**Progress** — **0/1 engine tasks complete** (T764). **P1**
+**Progress** — **1/1 engine tasks complete** (T764). **P1**
 
-- [ ] **T764** *(TODO)* T761, T763. Expose individual checks for attention and MLP biases, Q/K normalization, GQA head grouping and applicable Granite attention, embedding, residual and logits scales. For rows 09 and 12–15 check Q/KV ranks and rotary, non-rotary and value widths against projections, cache and graph consumers. Check row 15's index heads, width and selection budget. Reject compensating width swaps that preserve total dimensions.
+- [x] **T764** *(DONE)* T761, T763. Expose individual checks for attention and MLP biases, Q/K normalization, GQA head grouping and applicable Granite attention, embedding, residual and logits scales. For rows 09 and 12–15 check Q/KV ranks and rotary, non-rotary and value widths against projections, cache and graph consumers. Check row 15's index heads, width and selection budget. Reject compensating width swaps that preserve total dimensions. — Both builds verified 308 checks covering 99 distinct raw fields by release, 63 group ratios and 142 implementation checks. All 17 edits detected. Row 15's full selection budget remains unexercised. [T764](calibration/verification.md#t764-results).
 
 ## P514 — Verify expert routing and scaling per layer
 

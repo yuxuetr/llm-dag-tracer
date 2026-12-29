@@ -3,10 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **5/16 tasks complete** (T758–T773).
-Field queries, the raw config inventory, cache switches and sliding
-window measurements are complete. Next check batched continuation on
-the 69 pinned releases. Keep additions separate from the 476 open at T757.
+[P507–P522](#p507p522-design-and-acceptance) — **6/16 tasks complete** (T758–T773).
+The six P0 checks are complete. Next check attention geometry and
+per-family inference settings on the 69 pinned releases. Keep new
+fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
@@ -4560,9 +4560,9 @@ in [verification.md](calibration/verification.md).
 
 ## P512 — Verify batched and consecutive decode
 
-**Progress** — **0/1 engine tasks complete** (T763). **P0**
+**Progress** — **1/1 engine tasks complete** (T763). **P0**
 
-- [ ] **T763** *(TODO)* T762. For rows 01–69 plan batches 1, 2 and 3 with two prefix lengths and at least two successive decode steps. Check logits shapes, cache owners, positions, dtypes and growth after each handoff. Record unsupported combinations. Use small CPU controls for row permutations, padding and isolated full-prefix comparisons. Preserve both row 60 mismatches until native continuation and state agree. Test dropped state and a reused stale cache.
+- [x] **T763** *(DONE)* T762. For rows 01–69 plan batches 1, 2 and 3 with two prefix lengths and at least two successive decode steps. Check logits shapes, cache owners, positions, dtypes and growth after each handoff. Record unsupported combinations. Use small CPU controls for row permutations, padding and isolated full-prefix comparisons. Preserve both row 60 mismatches until native continuation and state agree. Test dropped state and a reused stale cache. — Both builds reproduced 320 verified, 90 partial and four RWKV mismatches across 414 profiles. All 1,242 state sizes matched per build. Both T757 RWKV mismatches remain open. [T763](calibration/verification.md#t763-results).
 
 ## P513 — Verify dense, grouped and latent attention settings
 

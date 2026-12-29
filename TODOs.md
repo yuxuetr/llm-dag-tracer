@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **14/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **15/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T753, traced products](#p502--recompute-traced-products).
+Next is [T754, full-depth expansion](#p503--check-expansion-against-full-depth).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4457,9 +4457,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P502 — Recompute traced products
 
-**Progress** — **0/1 engine tasks complete** (T753). **P1**
+**Progress** — **1/1 engine tasks complete** (T753). **P1**
 
-- [ ] **T753** *(TODO)* T739. For all 138 profiles independently derive product counts from operand axes and operator semantics, then compare [graph_totals](src/llm_dag_tracer/arithmetic.py), the original report and the matrix. Use CPU counters for representative shapes and test a silent zero, bad contraction and missing operator. Preserve the v1 two-FLOPs-per-MAC convention and explicit coverage limits.
+- [x] **T753** *(DONE)* T739. For all 138 profiles independently derive product counts from operand axes and operator semantics, then compare [graph_totals](src/llm_dag_tracer/arithmetic.py), the original report and the matrix. Use CPU counters for representative shapes and test a silent zero, bad contraction and missing operator. Preserve the v1 two-FLOPs-per-MAC convention and explicit coverage limits. — All 4,095 traced products per build matched PyTorch on 138 profiles. Each build rejected or withheld credit for 414 mutations. Subtotals remain partial and 476 checks remain open. [T753](calibration/verification.md#t753-results).
 
 ## P503 — Check expansion against full depth
 

@@ -3,9 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P541–P545](#p541p545-design-and-acceptance) — **4/5 tasks complete** (T792–T796).
-Check generation, attention placement and mixer settings for Bamba,
-Nemotron H and Zamba across 12 declarations.
+[P541–P545](#p541p545-design-and-acceptance) — **5/5 tasks complete** (T792–T796).
+[T796 results](calibration/verification.md#t796-results) — 12 inputs classified on Bamba,
+Nemotron H and Zamba. 36 remain across 21 releases. The next priorities
+are [Falcon-40B and DeepSeek V2 Lite](calibration/verification.md#remaining-priorities).
 
 [P537–P540](#p537p540-design-and-acceptance) — **4/4 tasks complete** (T788–T791).
 [T791 results](calibration/verification.md#t791-results) — 22 declarations classified
@@ -4896,9 +4897,9 @@ or cache tests fail after an upstream change.
 
 ## P545 — Replay and reconcile hybrid evidence
 
-**Progress** — **0/1 engine tasks complete** (T796). **P1**
+**Progress** — **1/1 engine tasks complete** (T796). **P1**
 
-- [ ] **T796** *(TODO)* T793–T795. Challenge controls and graph identities, replay the original and regenerated matrices on both builds, publish counts by scope and prioritize remaining fields. Next candidates are Falcon-40B attention and residual switches, then DeepSeek V2 Lite greedy versus grouped routing.
+- [x] **T796** *(DONE)* T793–T795. Challenge controls and graph identities, replay the original and regenerated matrices on both builds, publish counts by scope and prioritize remaining fields. Next candidates are Falcon-40B attention and residual switches, then DeepSeek V2 Lite greedy versus grouped routing. — All 291 items agree. Both builds rejected 4,742 edits. 36 inputs remain across 21 releases. [T796](calibration/verification.md#t796-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

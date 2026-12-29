@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P528–P532](#p528p532-design-and-acceptance) — **3/5 tasks complete** (T779–T783).
+[P528–P532](#p528p532-design-and-acceptance) — **4/5 tasks complete** (T779–T783).
 
 [P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
 [T778 results](calibration/verification.md#t778-results) — Of the original
@@ -4735,9 +4735,9 @@ Reconsider legacy parallelism only with a demonstrated dependency.
 
 ## P531 — Exercise the official time-step initializers
 
-**Progress** — **0/1 engine tasks complete** (T782). **P1**
+**Progress** — **1/1 engine tasks complete** (T782). **P1**
 
-- [ ] **T782** *(TODO)* T781. Replay 21 bounds or floors on isolated synthetic mixers using pinned settings. Compare recovered steps to the independent distribution and exercise the clamp with a changed floor. Preserve RNG and model state. Never use this as learned-weight or inference evidence.
+- [x] **T782** *(DONE)* T781. Replay 21 bounds or floors on isolated synthetic mixers using pinned settings. Compare recovered steps to the independent distribution and exercise the clamp with a changed floor. Preserve RNG and model state. Never use this as learned-weight or inference evidence. — 21 settings reproduced over 30,080 synthetic values per run on each build. Only the floor control clamped them. [T782](calibration/verification.md#t782-results).
 
 ## P532 — Reconcile evidence scopes and remaining gaps
 

@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **4/19 tasks complete** (T739–T757).
-Track the [538 open checks on 69 pinned models](#per-model-worklist).
-Next is [T743, OLMo 3 YaRN](#p492--bind-olmo-3-yarn-to-its-declared-layers).
+[P488–P506](#p488p506-design-and-acceptance) — **5/19 tasks complete** (T739–T757).
+Track the [538 original checks on 69 pinned models](#per-model-worklist). **537 remain open** per build.
+Next is [T744, explicit null RoPE](#p493--check-explicit-null-rotary-declarations).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4397,9 +4397,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P492 — Bind OLMo 3 YaRN to its declared layers
 
-**Progress** — **0/1 engine tasks complete** (T743). **P0**
+**Progress** — **1/1 engine tasks complete** (T743). **P0**
 
-- [ ] **T743** *(TODO)* T739. Row 04, one unknown. Reproduce `missing_rope_setting` in [_rope_rows](src/llm_dag_tracer/verify.py). Follow the pinned Olmo3Config conversion of flat `rope_scaling` into `full_attention`. Compare all six keys, theta and the 8 full versus 24 sliding layers against both graphs. Swap groups, remove one key, alter the factor and test conflicting aliases. Keep sliding defaults and row 03 independent. Avoid a generic nested fallback.
+- [x] **T743** *(DONE)* T739. Row 04, one unknown. Reproduce `missing_rope_setting` in [_rope_rows](src/llm_dag_tracer/verify.py). Follow the pinned Olmo3Config conversion of flat `rope_scaling` into `full_attention`. Compare all six keys, theta and the 8 full versus 24 sliding layers against both graphs. Swap groups, remove one key, alter the factor and test conflicting aliases. Keep sliding defaults and row 03 independent. Avoid a generic nested fallback. — Both full matrices changed only row 04 from unknown to verified. Native passes now have 5,146 verified, 312 inactive and 537 open cells. [T743](calibration/verification.md#t743-results).
 
 ## P493 — Check explicit null rotary declarations
 

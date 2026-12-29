@@ -2376,6 +2376,70 @@ def test_nested_rope_comparison_separates_booleans_from_numbers(pair):
     assert fields(pair)["rope_scaling"]["status"] == "mismatch"
 
 
+def test_olmo3_flat_yarn_belongs_to_full_attention_only():
+  from copy import deepcopy
+
+  from transformers import Olmo3Config
+
+  yarn = {
+    "rope_type": "yarn",
+    "factor": 8.0,
+    "beta_fast": 32,
+    "beta_slow": 1,
+    "original_max_position_embeddings": 8192,
+    "attention_factor": 1.2079441541679836,
+  }
+  cfg = {
+    "model_type": "olmo3",
+    "rope_scaling": yarn,
+    "rope_theta": 500000,
+    "max_position_embeddings": 65536,
+  }
+  tables = Olmo3Config.from_dict(deepcopy(cfg)).to_dict()["rope_parameters"]
+  assert isinstance(tables, dict)
+  assert tables["full_attention"] == dict(yarn, rope_theta=500000)
+  assert tables["sliding_attention"]["rope_type"] == "default"
+  arch = {"rope_scaling": tables, "rope_theta": 500000}
+  path = "/components/0/architecture/rope_scaling"
+  doc = {
+    "components": [{"id": "text", "model_type": "olmo3", "architecture": arch}],
+    "evidence": {path: {"state": "known", "sources": [{"kind": "config"}]}},
+  }
+
+  def scaling(**edit):
+    return fields(({**cfg, **edit}, doc))["rope_scaling"]
+
+  good = scaling()
+  assert good["status"] == "match"
+  assert good["source"] == "/rope_scaling" and good["pointer"] == path + "/full_attention"
+  assert good["expected"] == good["observed"] == yarn
+  assert scaling(model_type="olmo2")["status"] == "unknown"
+  full = tables["full_attention"]
+  for key, value in yarn.items():
+    del full[key]
+    assert scaling()["status"] == "unknown"
+    full[key] = "default" if key == "rope_type" else value + 1
+    assert scaling()["status"] == "mismatch"
+    full[key] = value
+  tables["full_attention"], tables["sliding_attention"] = tables["sliding_attention"], full
+  assert scaling()["status"] == "mismatch"
+  tables["sliding_attention"], tables["full_attention"] = tables["full_attention"], full
+  assert scaling(rope_parameters={"full_attention": {"factor": 4}})["status"] == "conflict"
+  assert scaling(rope_parameters={"full_attention": {"type": "linear"}})["status"] == "conflict"
+  assert scaling(rope_scaling={**yarn, "type": "linear"})["status"] == "conflict"
+  full["type"] = "linear"
+  assert scaling()["status"] == "mismatch"
+  del full["type"]
+  tables["full_attention"] = "yarn"
+  assert scaling()["status"] == "mismatch"
+  tables["full_attention"] = full
+  assert scaling(rope_parameters={"sliding_attention": {"factor": 4}})["status"] == "match"
+  doc["evidence"][path + "/full_attention"] = {"state": "unknown", "reason": "missing"}
+  assert scaling()["status"] == "unknown"
+  del doc["evidence"][path + "/full_attention"]
+  assert scaling() == good
+
+
 def test_longrope_scale_swap_and_omission(pair):
   cfg, doc = pair
   path = "/components/0/architecture/rope_scaling"

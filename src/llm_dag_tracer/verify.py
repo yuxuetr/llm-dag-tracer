@@ -2826,24 +2826,53 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
     )
 
   rows = [theta]
-  actual = arch.get("rope_scaling")
   for location, data in settings or [(None, {})]:
-    exp, obs = project(data, actual or {})
+    actual = arch.get("rope_scaling")
+    pointer = path + "/rope_scaling"
+    # Olmo3Config merges the legacy declaration into the full-attention
+    # table only. It can overwrite an explicit value in that table.
+    conflict = False
+    if (
+      scope.get("model_type") == "olmo3"
+      and location == prefix + "/rope_scaling"
+      and not any(k in data for k in groups)
+    ):
+      pointer += "/full_attention"
+      if isinstance(actual, dict):
+        actual = actual.get("full_attention")
+      aliases = (scope.get("rope_parameters") or {}).get("full_attention") or {}
+      kinds = [d[k] for d in (data, aliases) for k in ("type", "rope_type") if d.get(k) is not None]
+      conflict = any(kind != kinds[0] for kind in kinds) or any(
+        aliases[k] != v for k, v in data.items() if v is not None and aliases.get(k) is not None
+      )
+    exp, obs = project(data, actual if isinstance(actual, dict) else {})
     scaling = _row(
       doc,
       "rope_scaling",
-      path + "/rope_scaling",
+      pointer,
       obs if actual is not None and obs else None,
       exp or None,
       location,
       "settings",
     )
-    if scaling["status"] in {"match", "mismatch"}:
+    if conflict:
+      scaling.update(
+        status="conflict",
+        reason="conflicting_aliases",
+        declarations={prefix + "/rope_parameters": scope.get("rope_parameters"), location: data},
+      )
+    elif scaling["status"] in {"match", "mismatch"}:
       # Python dictionary equality treats True as 1, including inside arrays.
       try:
+        if not isinstance(actual, dict) or (
+          actual.get("type") is not None
+          and actual.get("rope_type") is not None
+          and actual["type"] != actual["rope_type"]
+        ):
+          raise ValueError("invalid rotary settings or aliases")
         check_config_scalars({"rope_scaling": obs})
       except ValueError:
-        scaling.update(status="mismatch", reason="invalid_rope_setting")
+        scaling.update(status="mismatch", reason="invalid_rope_setting", observed=actual)
       else:
         if scaling["status"] == "mismatch" and agrees_where_present(exp, obs):
           scaling.update(status="unknown", reason="missing_rope_setting")

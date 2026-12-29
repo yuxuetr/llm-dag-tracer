@@ -22341,3 +22341,32 @@ digest. Removing the final shard failed and restoring it passed.
 Replaying `checkpoint` for rows 09, 13, 14 and 15 and replacing their
 archive cells in each complete T738 matrix produced zero changes with
 `matrix_delta`. All three conflicts remain. V2-Lite retained five matches.
+
+### T743 results
+
+Row 04 returned `unknown / missing_rope_setting` at `26ce660`. Both
+installed versions of Olmo3Config merge the legacy `rope_scaling`
+into `rope_parameters.full_attention`. Keep the original declaration
+pointer and compare it with the full-attention child of the report.
+A conflicting nested declaration must survive the framework's merge.
+
+```sh
+python tests/check_warnings.py -q tests/test_verify.py tests/test_verification_matrix.py \
+  tests/test_checkpoint_cohort.py tests/test_sharded_headers.py
+python -m pytest -q tests/test_verify.py -k "rope or olmo3_flat"
+```
+
+Both installations passed 732 tests in the four modules. A subsequent
+negative control found that contradictory observed `type` and
+`rope_type` could pass. After correcting that check, the 14 targeted
+tests and Pyright passed per build. Replaying `compare_config` on
+all 69 raw captures changed just the OLMo 3 scaling comparison.
+Missing keys and missing child evidence remained unknown. Altered keys,
+malformed settings and swapped tables failed. Row 03 stayed unknown.
+
+Rechecked `attention_geometry` with the original full model and both
+T738 graphs. The factor 8, original length 8192, beta values 32 and 1,
+attention factor 1.2079441541679836 and YaRN selector belong to eight
+full-attention layers. The 24 sliding layers retain the default grid.
+Changing either base from 500000 to 500001 failed on each path.
+Restoration passed. The 17-field historical audit excludes this field.

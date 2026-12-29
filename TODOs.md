@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P523–P527](#p523p527-design-and-acceptance) — **2/5 tasks complete** (T774–T778).
+[P523–P527](#p523p527-design-and-acceptance) — **3/5 tasks complete** (T774–T778).
 Validate the inputs to window, rotation and expert schedules on both builds.
 
 [P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
@@ -4671,9 +4671,9 @@ verdicts only with new evidence on the affected profiles.
 
 ## P525 — Bind rotation settings to both paths
 
-**Progress** — **0/1 engine tasks complete** (T776). **P1**
+**Progress** — **1/1 engine tasks complete** (T776). **P1**
 
-- [ ] **T776** *(TODO)* T774. Check each of row 19's 36 rotation flags against its original module and folded prefill and decode owners. Separate the fallback interval. Bind declared partial widths and original context settings only where supported by the official grids, transitions and paired paths. Require exact layer diagnostics for late changes and missing selectors.
+- [x] **T776** *(DONE)* T774. Check each of row 19's 36 rotation flags against its original module and folded prefill and decode owners. Separate the fallback interval. Bind declared partial widths and original context settings only where supported by the official grids, transitions and paired paths. Require exact layer diagnostics for late changes and missing selectors. — Both builds bound 43 inference inputs, one overridden interval and one stored width. All 45 edits failed at the affected input. [T776](calibration/verification.md#t776-results).
 
 ## P526 — Check expert placement inputs by family
 

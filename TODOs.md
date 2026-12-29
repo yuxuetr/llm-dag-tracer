@@ -3,7 +3,11 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P528–P532](#p528p532-design-and-acceptance) — **4/5 tasks complete** (T779–T783).
+[P528–P532](#p528p532-design-and-acceptance) — **5/5 tasks complete** (T779–T783).
+[T783 results](calibration/verification.md#t783-results) — 72 more declarations classified
+across 23 releases. Of 291 inputs, 110 remain unresolved across 36 releases.
+Only 15 new links concern exercised decisions, including four for prefill.
+See the [scope definitions](README.md#per-release-field-verification).
 
 [P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
 [T778 results](calibration/verification.md#t778-results) — Of the original
@@ -4741,9 +4745,9 @@ Reconsider legacy parallelism only with a demonstrated dependency.
 
 ## P532 — Reconcile evidence scopes and remaining gaps
 
-**Progress** — **0/1 engine tasks complete** (T783). **P2**
+**Progress** — **1/1 engine tasks complete** (T783). **P2**
 
-- [ ] **T783** *(TODO)* T779–T782. Rebuild the 291-pointer review on both builds. Fail on unsupported promotion, dropped or stale evidence. Report inference, storage, initialization and remaining unknowns separately. Compare with T778 and replay the original matrix. Document commands, limitations and next priorities.
+- [x] **T783** *(DONE)* T779–T782. Rebuild the 291-pointer review on both builds. Fail on unsupported promotion, dropped or stale evidence. Report inference, storage, initialization and remaining unknowns separately. Compare with T778 and replay the original matrix. Document commands, limitations and next priorities. — Both builds rejected 1,254 edits each and matched T773 byte for byte. The remaining 110 inputs span 36 releases. [T783](calibration/verification.md#t783-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

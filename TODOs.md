@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **5/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **6/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4161,9 +4161,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P481 — Qualify graph paths and cache fields
 
-**Progress** — **0/1 engine tasks complete** (T732). **P0**
+**Progress** — **1/1 engine tasks complete** (T732). **P0**
 
-- [ ] **T732** *(TODO)* T731. Bind the 69 original graph pairs by exact bytes. Verify ordered I/O, shapes, dtypes, attention or recurrent paths, router policy, cache layout, per-layer growth and fixed state. Reproduce batch one with eight prompt tokens and one decode token at history 13. Reject swapped modes, altered history and missing ports. Preserve the single-row RWKV pass alongside failures at batches two and three.
+- [x] **T732** *(DONE)* T731. Bind the 69 original graph pairs by exact bytes. Verify ordered I/O, shapes, dtypes, attention or recurrent paths, router policy, cache layout, per-layer growth and fixed state. Reproduce batch one with eight prompt tokens and one decode token at history 13. Reject swapped modes, altered history and missing ports. Preserve the single-row RWKV pass alongside failures at batches two and three. — Both builds checked 138 traces and 2,770 cache rates. RWKV retained two separate batch failures. [T732](calibration/verification.md#t732-results).
 
 ## P482 — Separate measured and partial computation
 

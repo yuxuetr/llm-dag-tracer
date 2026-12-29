@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **9/16 tasks complete** (T758–T773).
-The six P0 checks and field audits through recurrent state are complete.
-Next check rotary behavior and context limits. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **10/16 tasks complete** (T758–T773).
+The six P0 checks and field audits through positional behavior are complete.
+Next check quantization and physical storage. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4584,9 +4584,9 @@ in [verification.md](calibration/verification.md).
 
 ## P516 — Check positional behavior at effective limits
 
-**Progress** — **0/1 engine tasks complete** (T767). **P1**
+**Progress** — **1/1 engine tasks complete** (T767). **P1**
 
-- [ ] **T767** *(TODO)* T761–T766. Check per-layer RoPE bases, partial widths, scaling factors, original limits and unrotated layers. Probe positions around each supported transition and cached continuation with small independent rotation references. Distinguish configured context, generation defaults, tested positions and window size. For rows 61–64 and 66 retain unknown limits without a bound declaration or proven inactivity. Reject tokenizer sentinels and lengths inferred from successful requests.
+- [x] **T767** *(DONE)* T761–T766. Check per-layer RoPE bases, partial widths, scaling factors, original limits and unrotated layers. Probe positions around each supported transition and cached continuation with small independent rotation references. Distinguish configured context, generation defaults, tested positions and window size. For rows 61–64 and 66 retain unknown limits without a bound declaration or proven inactivity. Reject tokenizer sentinels and lengths inferred from successful requests. — Both builds checked 60 rotary grids at 272 positions and verified 64/69 context values. Row 33 rebuilds at length 4,097. The five missing limits remain unknown. All 14 boundary edits detected. [T767](calibration/verification.md#t767-results).
 
 ## P517 — Reconcile quantization and physical storage
 

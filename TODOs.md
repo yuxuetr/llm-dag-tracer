@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **2/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **3/19 tasks complete** (T739–T757).
 Track the [538 open checks on 69 pinned models](#per-model-worklist).
-Next is [T741, SmolLM storage precision](#p490--check-smollm-storage-precision-per-tensor).
+Next is [T742, DeepSeek index sizes](#p491--reconcile-deepseek-index-sizes-independently).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4385,9 +4385,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P490 — Check SmolLM storage precision per tensor
 
-**Progress** — **0/1 engine tasks complete** (T741). **P0**
+**Progress** — **1/1 engine tasks complete** (T741). **P0**
 
-- [ ] **T741** *(TODO)* T739. Row 16, one mismatch. In [pair_checkpoint](tests/checkpoint_cohort.py) trace all 272 names, shapes, offsets and FP32 byte widths back to the original single-file header. Distinguish the BF16 configuration from actual storage and runtime dtype. Change one late tensor and remove the declaration separately. Preserve shape and byte verdicts. Require publisher evidence to reinterpret the declaration.
+- [x] **T741** *(DONE)* T739. Row 16, one mismatch. In [pair_checkpoint](tests/checkpoint_cohort.py) trace all 272 names, shapes, offsets and FP32 byte widths back to the original single-file header. Distinguish the BF16 configuration from actual storage and runtime dtype. Change one late tensor and remove the declaration separately. Preserve shape and byte verdicts. Require publisher evidence to reinterpret the declaration. — All 272 ranges matched FP32 storage. The BF16 mismatch remains. Both builds detected a changed last tensor and kept all 66 archived verdict sets. [T741](calibration/verification.md#t741-results).
 
 ## P491 — Reconcile DeepSeek index sizes independently
 

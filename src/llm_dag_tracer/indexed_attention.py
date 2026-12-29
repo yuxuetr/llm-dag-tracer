@@ -10,6 +10,45 @@ from .semantics import _Paths
 _END = str(2**63 - 1)
 
 
+def check_kernel_owners(graph, paths: _Paths, *, nested_selector: bool) -> None:
+  """Bind DeepSeek V3.2 selections and cache writes to their actual module and depth."""
+  expected = {}
+  for group in graph.layer_folding.mappings:
+    owner = f"model/layers.{group.traced_layer_idx}/self_attn/indexer"
+    selector = owner + "/selector" if nested_selector else owner
+    repeat = len(group.original_layer_indices)
+    if not repeat or repeat != group.repeat_count:
+      raise ValueError(f"wrong indexer depth at {owner}")
+    expected[selector, "aten.topk.default"] = repeat
+    expected[selector, "aten.searchsorted.Tensor"] = repeat
+    if graph.trace.mode == "decode":
+      expected[owner, "aten.index_put_.default"] = repeat
+
+  kernels = set()
+  for node in graph.nodes:
+    if node.op not in ("aten.topk.default", "aten.searchsorted.Tensor", "aten.index_put_.default"):
+      continue
+    # Expert routing uses its own top-k calls outside indexed attention.
+    if node.op == "aten.topk.default" and node.namespace.endswith("/mlp/gate"):
+      continue
+    repeat = expected.pop((node.namespace, node.op), None)
+    if (
+      repeat is None
+      or node.repeat_count != repeat
+      or node.kind != "op"
+      or node.id in paths.broken
+      or node.id in kernels
+    ):
+      raise ValueError(f"wrong indexer kernel at {node.namespace}/{node.id}")
+    kernels.add(node.id)
+  if expected:
+    raise ValueError(f"missing indexer kernels {sorted(expected)}")
+  for node in graph.nodes:
+    for port, tensor in enumerate(node.inputs):
+      if tensor.source_node_id in kernels and (node.id, port) not in paths.links:
+        raise ValueError(f"missing indexer consumer edge at {node.id}/{port}")
+
+
 def _inputs(
   nodes: dict[str, OpNode], edge: TensorSpec, op: str, *, port: int = 0, **attrs: str
 ) -> list[TensorSpec]:

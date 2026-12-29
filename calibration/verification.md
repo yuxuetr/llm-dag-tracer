@@ -22653,3 +22653,49 @@ The Dots control also rejected a missing final router. Both builds passed
 details on 36 opaque cells, including the two mixed cases covered by T752.
 Logical input and result bytes do not measure transfers. Comparisons and
 internal FLOPs stay unknown. 476 original checks remain open.
+
+### T752 results
+
+Row 15 has two representatives for 3 dense and 58 routed layers. The
+locked implementation owns top-k and searchsorted under `indexer`. The
+source build moves both to `indexer/selector`. Both update the cache
+under `indexer`. Appending an arbitrary submodule to any of the ten
+indexer sites used to pass attention geometry. Follow the full model's
+projection owner, require each call once per original layer and bind its
+consumer edges. Keep the three routing selections per sparse layer
+separate from the attention budget.
+
+| Mode | Top-k candidates | Selected pairs | Boundaries | Search queries | Indexed elements |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 245,184 | 16,896 | 549 | 999,424 | No write |
+| Decode | 31,014 | 2,478 | 915 | 124,928 | 7,808 |
+
+Top-k counts above include routing. The indexer selects at most the
+available 8 or 14 keys. It pads the rank lookup to 2,048 slots per
+query, giving 61 × 2,048 × sequence length searches. The cumulative
+table has one extra boundary per layer. Decode writes one 128-wide row
+to each layer. These counts cannot establish internal kernel FLOPs.
+
+Run the T751 tests with `tests/test_verify.py` added and extend the
+filter with `or deepseek_v32 or mla`. Both builds passed 138 tests and
+full Pyright. CPU controls enumerate all 256 prefill and 16,384 decode
+binary masks and check physical columns, repeated boundaries, invalid
+indices, collisions and reuse of a padded cache slot. On the actual
+graphs, mutate each kernel owner and repeat count, duplicate the node,
+then remove each consumer edge separately. All 18 prefill and 28 decode
+mutations failed per build. Restored profiles passed. The two opaque
+cells gained per-site search and write details against T751. Across all
+36 profiles there are 64 top-k, four searchsorted and two indexed-write
+nodes per build before expansion.
+
+Repeat the [T747 replay](#t747-results) with the original T738 inputs.
+Against T747, `matrix_delta` found exactly three added `archive_gap`
+records and 37 changes confined to `sites`. These cover the 36 public
+profiles and the independent Qwen4-35B-A3B prefill reference. The
+incremental replays including that reference matched the complete
+outputs. All 136 differences between builds preserve verdicts. The
+locked and source SHA-256 digests, respectively, are
+`083ccf1f90930f97cc34044413347f59e70dcc3ca8c231005fdb205adb8b80ea`
+and `400408dfc98810b679ac0692c45136adec0d983700caccd6ea3c2a3d870c937e`.
+476 original checks remain open on the 69 native passes, with another
+520 on the six native blockers.

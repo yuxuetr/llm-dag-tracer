@@ -558,7 +558,7 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
           links = _Paths(graph)
         measured = row.setdefault("expanded_work", {"flops": None})
         units = _kernel_work(node, links, path)
-        if node.op == "aten.topk.default":
+        if node.op != "aten.baddbmm.default":
           row.setdefault("calls", []).append(
             dict(path=path, id=node.id, namespace=node.namespace, repeat_count=repeat, **units)
           )

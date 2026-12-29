@@ -3806,6 +3806,54 @@ def test_indexed_scoring_operands(mode):
     verify.attention_geometry(model, graph)
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_indexed_kernel_owners_and_consumers(mode):
+  import torch
+  from operator_gaps import audit
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = indexed_config(index_topk=9)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=6, cache_len=5, enrich=False)
+  assert verify.attention_geometry(model, graph) == "mla"
+  kinds = {"aten.topk.default", "aten.searchsorted.Tensor", "aten.index_put_.default"}
+  kernels = [n for n in graph.nodes if n.op in kinds]
+  assert len(kernels) == (3 if mode == "decode" else 2)
+  for node in kernels:
+    assert node.repeat_count == 2
+    owner = node.namespace
+    node.namespace += "/other"
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    node.namespace = owner
+    node.repeat_count = 1
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    node.repeat_count = 2
+    edge = next(e for e in graph.edges if e.src_node == node.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    graph.edges.append(edge)
+    duplicate = node.model_copy(update={"id": "duplicate"})
+    graph.nodes.append(duplicate)
+    with pytest.raises(ValueError, match="indexer"):
+      verify.attention_geometry(model, graph)
+    graph.nodes.pop()
+  assert verify.attention_geometry(model, graph) == "mla"
+  work = {r["op"]: r for r in audit([("indexer", graph)])["operators"] if r["op"] in kinds}
+  assert all(r["expanded_work"]["flops"] is None for r in work.values())
+  assert {r["calls"][0]["id"] for r in work.values()} == {n.id for n in kernels}
+  lookup = work["aten.searchsorted.Tensor"]["expanded_work"]
+  assert lookup["boundaries"] == 2 * 7
+  assert lookup["queries"] == 2 * 9 * graph.trace.seq_len
+  if mode == "decode":
+    assert work["aten.index_put_.default"]["expanded_work"]["indexed_elements"] == 2 * 8
+
+
 @pytest.mark.parametrize("batch", [1, 2])
 def test_indexed_cache_write_operands(batch):
   import torch
@@ -4210,6 +4258,30 @@ def test_indexed_binary_masks_against_physical_tokens(keys, length):
     assert torch.equal(indices, torch.tensor(expected_indices).reshape(len(masks), length, budget))
     mask = build_selection_mask(indices, keys)
     assert torch.equal(mask, torch.tensor(expected_mask).reshape(len(masks), length, keys))
+
+
+def test_indexed_repeated_boundaries_and_overwritten_padding():
+  import torch
+  from transformers.cache_utils import DynamicCompressedLayer
+  from transformers.masking_utils import build_selection_mask
+  from transformers.models.deepseek_v32.modeling_deepseek_v32 import select_indexer_tokens
+
+  # A padding step reserves the next slot. The next valid key must replace it.
+  cache = DynamicCompressedLayer()
+  counts = torch.tensor([[0, 1, 1, 2], [0, 1, 1, 2]])
+  for step, values in enumerate(([1, 2], [0, 0], [3, 4]), 1):
+    actual = cache.update_compressed_states(
+      torch.tensor(values, dtype=torch.float32).view(2, 1, 1), counts[:, : step + 1], 1
+    )
+    assert actual[:, 0, 0].tolist() == [1, 2]
+    if step == 3:
+      assert actual.squeeze(-1).tolist() == [[1, 3, 0], [2, 4, 0]]
+  # Right insertion skips the repeated count and maps rank 1 to physical column 2.
+  scores = torch.tensor([[[1.0, 3.0, 9.0]], [[5.0, 4.0, 9.0]]])
+  selected = select_indexer_tokens(scores, counts, 5)
+  assert selected.tolist() == [[[2, 0, -1, -1, -1]], [[0, 2, -1, -1, -1]]]
+  repeated = torch.cat([selected, selected[..., :1], torch.full_like(selected[..., :1], 3)], -1)
+  assert build_selection_mask(repeated, 3).tolist() == [[[True, False, True]]] * 2
 
 
 def test_indexed_scores_against_scalar_reference():

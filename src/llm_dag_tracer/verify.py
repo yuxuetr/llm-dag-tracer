@@ -4635,6 +4635,10 @@ def _check_sdpa_sources(
   scopes = {}
   origins = {}
   paths = _Paths(graph)
+  if cfg.model_type == "deepseek_v32":
+    indexed_attention.check_kernel_owners(
+      graph, paths, nested_selector="indexer.selector.weights_proj.weight" in shapes
+    )
   falcon = cfg.model_type == "falcon"
   stack = "transformer/h" if falcon else "model/layers"
   module = attention_module(cfg.model_type)

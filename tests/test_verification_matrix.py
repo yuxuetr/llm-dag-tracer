@@ -355,11 +355,14 @@ def test_trace_fields_keep_modes_separate(capture):  # noqa: F811
     fields()
 
 
-def test_explicit_null_needs_both_rotary_paths(capture):  # noqa: F811
+@pytest.mark.parametrize("input_kind", ["null", "omitted"])
+def test_default_scaling_needs_both_rotary_paths(capture, input_kind):  # noqa: F811
   raw, doc, _, graphs = capture
   item = doc["components"][0]
   graph = matrix.GraphIR.model_validate_json(graphs["decode"])
-  cfg = dict(json.loads(raw), rope_scaling=None, rope_theta=graph.model.rope_theta)
+  cfg = dict(json.loads(raw), rope_theta=graph.model.rope_theta)
+  if input_kind == "null":
+    cfg["rope_scaling"] = None
   item["architecture"]["rope_theta"] = graph.model.rope_theta
   item["architecture"]["head_dim"] = graph.model.head_dim
   runtime = list(matrix.runtime_cells(cfg, doc, graphs))
@@ -371,7 +374,7 @@ def test_explicit_null_needs_both_rotary_paths(capture):  # noqa: F811
   assert scaling([])["status"] == "unknown"
   good = scaling(runtime)
   assert good["status"] == "verified" and good["scope"] == "effective"
-  assert good["declaration"]["status"] == "unknown" and good["input"] == "null"
+  assert good["declaration"]["status"] == "unknown" and good["input"] == input_kind
   assert good["comparisons"][0]["observed"] == {"rope_type": "default", "rotary_width": 8}
   assert scaling([r for r in runtime if r["profile"]["mode"] == "prefill"])["status"] == "unknown"
   wrong = deepcopy(runtime)
@@ -381,6 +384,12 @@ def test_explicit_null_needs_both_rotary_paths(capture):  # noqa: F811
   doc["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
   assert scaling(runtime)["status"] == "unknown"
   del doc["evidence"][path]
+  assert graph.model.rope_theta is not None
+  for base in (None, graph.model.rope_theta + 1):
+    changed = graph.model_copy(deep=True)
+    changed.model.rope_theta = base
+    with pytest.raises(ValueError, match="rotary"):
+      list(matrix.runtime_cells(cfg, doc, dict(graphs, decode=changed.model_dump_json().encode())))
   graph.model.rope_scaling = {
     "rope_type": "linear",
     "factor": 2,

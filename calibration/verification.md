@@ -22390,3 +22390,19 @@ base. Both are inactive. Each cell retains the missing declaration under
 `declaration`, the explicit `null` input and both measured profiles.
 Only the effective behavior receives credit. 512 original checks remain
 open per build.
+
+### T745 results
+
+Run `python -m pytest -q tests/test_verification_matrix.py` and replay
+rows 06–08, 11, 26–29, 34–38, 41–48 and 65 from T738. Each installation
+passed 28 tests and Pyright. Exactly 22 effective scaling cells changed
+from unknown to verified against T744. These inputs omit the key.
+A separate `rope_parameters` declaration cannot use this fallback.
+
+The three StarCoder2 bases are 100000, 999999.4420358813 and 1000000.
+Falcon omits the base. Its framework default of 10000 agrees with the
+graph and CPU reference. On each of the eight paths, call
+`attention_geometry(full_model(config), graph)`, then independently
+remove the base, add one to it or inject linear scaling by two.
+All 24 mutations failed per build. Restored graphs passed.
+490 original checks remain open per build.

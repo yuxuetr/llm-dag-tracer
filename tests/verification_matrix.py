@@ -246,8 +246,8 @@ def effective_rotary(config, item, model, runtime, fields):
   """Keep the absent declaration separate from what the paired paths actually use."""
   original = fields["rope_scaling"]
   if (
-    config.get("rope_scaling", False) is not None
-    or config.get("rope_parameters") is not None
+    config.get("rope_scaling") is not None
+    or "rope_parameters" in config
     or original["status"] != "unknown"
     or original["comparisons"][0]["reason"] != "missing_declaration"
     or item["architecture"].get("rope_scaling") is not None
@@ -312,7 +312,7 @@ def effective_rotary(config, item, model, runtime, fields):
     )
   return dict(
     result,
-    input="null",
+    input="null" if "rope_scaling" in config else "omitted",
     scope="effective",
     declaration=original["comparisons"][0],
     profiles=profiles,

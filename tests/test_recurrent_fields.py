@@ -22,6 +22,43 @@ def states(request):
   return raw, full_model(raw).eval(), graphs
 
 
+def test_mamba_legacy_width_and_depth_are_not_dependencies():
+  from recurrent_fields import recurrent_fields
+
+  cfg = tiny_config("mamba")
+  raw = dict(
+    cfg.to_dict(),
+    architectures=["MambaForCausalLM"],
+    n_layer=2,
+    d_model=48,
+    d_inner=16,
+    dt_rank="auto",
+  )
+  graphs = [
+    trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
+    trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  model = full_model(raw).eval()
+  fields = recurrent_fields(raw, model, graphs)["selectors"]
+  assert fields["expand"]["scope"] == "overridden"
+  for key, live in (("d_model", 32), ("n_layer", 2), ("dt_rank", 2), ("d_inner", 64)):
+    assert fields[key]["scope"] == "stored_only"
+    assert fields[key]["effective"] == live
+    assert fields[key]["matches_effective"] == (key in ("n_layer", "dt_rank"))
+    changed = recurrent_fields(dict(raw, **{key: 3}), model, graphs)["selectors"]
+    assert changed[key]["status"] == "mismatch"
+    assert changed["expand"] == fields["expand"]
+  changed = recurrent_fields(dict(raw, intermediate_size=65), model, graphs)
+  assert changed["selectors"]["expand"]["status"] != "verified"
+  for value in (True, None, "32", 0):
+    with pytest.raises(ValueError, match="d_model"):
+      recurrent_fields(dict(raw, d_model=value), model, graphs)
+  implicit = {k: v for k, v in raw.items() if k != "intermediate_size"}
+  active = recurrent_fields(implicit, full_model(implicit).eval(), graphs)["selectors"]["expand"]
+  assert active["scope"] == "inference" and active["status"] == "verified"
+  assert recurrent_fields(raw, model, graphs)["selectors"] == fields
+
+
 def check_bound_scan_chunk(states, monkeypatch):
   raw, model, (prefill, decode) = states
   assert verify.recurrent_geometry(model, prefill) is None
@@ -52,6 +89,9 @@ def test_fixed_state_fields(states, monkeypatch):
   family = raw["model_type"]
   if family in ("bamba", "granitemoehybrid", "nemotron_h"):
     check_bound_scan_chunk(states, monkeypatch)
+    chunk = "chunk_size" if family == "nemotron_h" else "mamba_chunk_size"
+    assert clean["selectors"][chunk] == checks[chunk]
+    assert checks[chunk]["scope"] == "prefill"
   field, changed, size = {
     "bamba": ("mamba_chunk_size", 4, 2 * (160 * 4 + 8 * 16 * 8) * 4),
     "granitemoehybrid": ("mamba_conv_bias", 1, 2 * (160 * 4 + 8 * 16 * 8) * 4),
@@ -63,6 +103,8 @@ def test_fixed_state_fields(states, monkeypatch):
   }[family]
   assert checks["fixed_state_bytes"]["expected"] == size
   if family == "falcon_mamba":
+    assert clean["selectors"]["expand"]["effective"] == 64
+    assert clean["selectors"]["expand"]["matches_effective"] is False
     assert checks["expand"]["scope"] == "overridden"
     assert checks["expand"]["observed"] == 16
     assert checks["intermediate_size"]["observed"] == 64

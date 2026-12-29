@@ -24314,3 +24314,36 @@ in place. The three dynamic activation schemes and row 15's ue8m0
 scale encoding stay open. F32 header types cannot establish scale
 values. No runtime quantization, token acceptance or learned-weight
 claim follows from this check.
+
+### T781 results
+
+On the [T773 inputs](#t773-results) run
+
+```sh
+python -m pytest -q tests/test_recurrent_fields.py tests/test_config_inventory.py
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --recurrent > recurrent.json
+```
+
+Both builds passed 17 tests, Ruff and Pyright. The original 143
+checks held. Four new links concern the prefill chunk only (rows
+20, 24, 25 and 40). Decode uses a single update. The other 20
+declarations split into 15 stored settings and five expansion
+factors overridden by explicit intermediate sizes. For each of the
+20, rebuild `full_model` changing only that setting (flip a boolean,
+replace auto with 3, increment an integer). Compare the complete
+named parameter shapes before, after and on restoration. All 20
+maps were unchanged on each build. This tests module dimensions
+only. It cannot rule out all other uses of a setting.
+
+Three retained values disagree with the corresponding live width.
+
+| Row | Input | Live observation |
+| --- | --- | --- |
+| 63 | d_inner = 160 | intermediate_size = 2,048 |
+| 64 | d_model = 2,048 | hidden_size = 1,536 |
+| 66 | expand = 16 at hidden_size = 4,096 | intermediate_size = 8,192 |
+
+These discrepancies are visible as `matches_effective: false`.
+No inference credit is given for them or for coincident legacy
+values. The synthetic case without intermediate_size checks the
+exact multiplier and rejects a stale explicit width.

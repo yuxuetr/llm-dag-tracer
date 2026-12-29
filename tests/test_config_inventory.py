@@ -74,6 +74,7 @@ def test_review_requires_localized_typed_evidence_and_same_build():
   cache = dict(identity, selectors=selectors)
   reports: dict = {
     "storage": dict(identity, selectors={}),
+    "recurrent": dict(identity, selectors={}),
     "cache": cache,
     "positions": dict(identity, selectors={}),
     "routers": dict(identity, selectors={}),

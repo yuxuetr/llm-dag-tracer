@@ -12,6 +12,7 @@ import cache_profiles
 import config_inventory
 from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
 from position_fields import position_fields
+from recurrent_fields import recurrent_fields
 from router_fields import router_fields
 
 from llm_dag_tracer.repo_probe import header_inventory_sha256, read_indexed_safetensors
@@ -20,6 +21,21 @@ from llm_dag_tracer.verify import _same_value
 
 IDENTITY = ("row", "repo", "revision", "sha256", "architecture", "report_sha256", "provenance")
 CONTROLS = {
+  "recurrent": {
+    "expand",
+    "d_inner",
+    "d_model",
+    "n_layer",
+    "dt_rank",
+    "chunk_size",
+    "mamba_chunk_size",
+    "time_step_rank",
+    "residual_in_fp32",
+    "mamba_dt_rank",
+    "mamba_num_groups",
+    "mamba_state_dim",
+    "mamba_proj_bias",
+  },
   "storage": {
     "num_nextn_predict_layers",
     "quantization_config/quant_method",
@@ -167,7 +183,7 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
         not in (
           ("storage",)
           if name == "storage"
-          else ("inference", "inactive", "stored_only", "overridden")
+          else ("inference", "prefill", "inactive", "stored_only", "overridden")
         )
         or any(
           k not in check or not _same_value(raw["value"], check[k], "")
@@ -194,6 +210,7 @@ def review(matrix: dict, cache: Path, graphs: Path) -> dict:
     "cache": cache_profiles.audit(matrix, cache),
     "positions": attention_fields.audit(matrix, cache, graphs, inspect=position_fields),
     "routers": attention_fields.audit(matrix, cache, graphs, inspect=router_fields),
+    "recurrent": attention_fields.audit(matrix, cache, graphs, inspect=recurrent_fields),
   }
   cases = []
   counts = Counter()

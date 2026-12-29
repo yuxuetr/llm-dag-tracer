@@ -1,5 +1,6 @@
 """Compare recurrent settings with every original mixer and the two live state paths."""
 
+from copy import deepcopy
 from math import prod
 
 from generative_cohort import check_cache_step
@@ -26,13 +27,14 @@ def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       t.name.startswith(("past_conv_", "past_recurrent_")) for t in decode.inputs
     ):
       raise ValueError("unrecognized fixed states")
-    return {"excluded": "no fixed state", "checks": {}}
+    return {"excluded": "no fixed state", "checks": {}, "selectors": {}}
 
   verify.recurrent_geometry(model, prefill)
   # Rechecks decode edges and matches ports to real meta tensors before and after the update.
   live = check_cache_step(model, decode)
   layers = model.get_submodule(stack)
   checks = {}
+  selectors = {}
 
   def compare(key, expected, observed, source, *, scope="inference", missing=False):
     match = verify._same_value(expected, observed, "")
@@ -93,6 +95,43 @@ def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       raise ValueError("mixed recurrent projection bias")
     return m.in_proj.bias is not None
 
+  def legacy(key, canonical, effective):
+    if key not in raw:
+      return
+    value = raw[key]
+    # Equal values alone cannot distinguish a working alias from a retained extra.
+    if key == "mamba_proj_bias" and type(value) is bool:
+      changed = not value
+    elif key == "dt_rank" and value == "auto":
+      changed = 3
+    elif key != "mamba_proj_bias" and type(value) is int and value > 0:
+      changed = value + 1
+    else:
+      raise ValueError(f"invalid {key}")
+    alternative = type(cfg).from_dict(deepcopy({**raw, key: changed}))
+    observed = getattr(cfg, key, None)
+    proposed = value
+    if key == "expand":
+      proposed = value * cfg.hidden_size
+    if key == "dt_rank" and value == "auto":
+      proposed = (cfg.hidden_size + 15) // 16
+    matched = (
+      verify._same_value(value, observed, "")
+      and verify._same_value(changed, getattr(alternative, key, None), "")
+      and verify._same_value(effective, getattr(alternative, canonical), "")
+      and verify._same_value(effective, getattr(cfg, canonical), "")
+    )
+    selectors[key] = {
+      "source": "/" + key,
+      "expected": value,
+      "observed": observed,
+      "scope": "overridden" if key == "expand" else "stored_only",
+      "canonical": canonical,
+      "effective": effective,
+      "matches_effective": verify._same_value(proposed, effective, ""),
+      "status": "verified" if matched else "mismatch",
+    }
+
   if family == "rwkv":
     declared("attention_hidden_size", lambda m: m.time_decay.numel())
     declared("rescale_every", lambda m: cfg.rescale_every)
@@ -126,11 +165,20 @@ def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
     if selective:
       declared("time_step_rank", lambda m: m.dt_proj.weight.shape[-1])
       declared("residual_in_fp32", lambda m: layers[m.layer_idx].residual_in_fp32)
+      legacy("n_layer", "num_hidden_layers", len(layers))
+      legacy("d_model", "hidden_size", modules[0].in_proj.weight.shape[1])
+      legacy("dt_rank", "time_step_rank", checks["time_step_rank"]["observed"])
+      width = modules[0].out_proj.weight.shape[1]
+      legacy("d_inner", "intermediate_size", width)
       if "intermediate_size" in raw:
         declared("intermediate_size", lambda m: m.out_proj.weight.shape[1])
         declared("expand", lambda m: cfg.expand, "overridden")
+        legacy("expand", "intermediate_size", width)
       else:
-        declared("expand", lambda m: m.out_proj.weight.shape[1] // cfg.hidden_size)
+        factor, remainder = divmod(width, cfg.hidden_size)
+        declared("expand", lambda m: factor if not remainder else None)
+        if "expand" in raw:
+          selectors["expand"] = checks["expand"]
     else:
       if not nemotron:
         declared("mamba_expand", lambda m: m.out_proj.weight.shape[1] // cfg.hidden_size)
@@ -141,13 +189,22 @@ def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
         declared("mamba_num_heads" if nemotron else "mamba_n_heads", lambda m: m.dt_bias.numel())
         declared("mamba_head_dim" if nemotron else "mamba_d_head", lambda m: m.head_dim)
         declared("n_groups" if nemotron else "mamba_n_groups", lambda m: m.n_groups)
-        declared(
-          "chunk_size" if nemotron else "mamba_chunk_size", lambda m: m.chunk_size, "prefill"
-        )
+        chunk = "chunk_size" if nemotron else "mamba_chunk_size"
+        declared(chunk, lambda m: m.chunk_size, "prefill")
+        if chunk in raw:
+          selectors[chunk] = checks[chunk]
+        if nemotron:
+          for key, canonical in (
+            ("mamba_num_groups", "n_groups"),
+            ("mamba_state_dim", "ssm_state_size"),
+            ("mamba_proj_bias", "use_bias"),
+          ):
+            legacy(key, canonical, checks[canonical]["observed"])
         # These mixers project one time step per head directly. There is no dt_proj rank.
         for key in ("mamba_dt_rank", "time_step_rank", "residual_in_fp32"):
           if key in raw:
             compare(key, raw[key], getattr(cfg, key), "/" + key, scope="stored_only")
+            selectors[key] = checks[key]
 
   # Each fixed plane is checked per original owner, not just by the aggregate size.
   representatives = {
@@ -193,4 +250,9 @@ def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       "conv_use_xavier_init",
     )
   }
-  return {"owners": owners, "checks": checks, "initialization": initialization}
+  return {
+    "owners": owners,
+    "checks": checks,
+    "selectors": selectors,
+    "initialization": initialization,
+  }

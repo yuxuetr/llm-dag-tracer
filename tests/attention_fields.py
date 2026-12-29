@@ -385,7 +385,7 @@ if __name__ == "__main__":
     compute=args.compute,
   )
   result["matrix_sha256"] = hashlib.sha256(original).hexdigest()
-  if args.inspect in (position_fields, router_fields):
+  if args.inspect in (position_fields, router_fields, recurrent_fields):
     result["selector_counts"] = dict(
       Counter(c["status"] for row in result["cases"] for c in row["selectors"].values())
     )
@@ -405,7 +405,9 @@ if __name__ == "__main__":
       int(result["counts"] != {"verified": 129} or result["selector_counts"] != {"verified": 45})
     )
   if args.inspect is recurrent_fields:
-    raise SystemExit(int(result["counts"] != {"verified": 143}))
+    raise SystemExit(
+      int(result["counts"] != {"verified": 143} or result["selector_counts"] != {"verified": 24})
+    )
   if args.inspect is router_fields:
     raise SystemExit(
       int(

@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **7/19 tasks complete** (T739–T757).
-Track the [538 original checks on 69 pinned models](#per-model-worklist). **490 remain open** per build.
-Next is [T746, partial rotation](#p495--verify-partial-rotation-per-layer).
+[P488–P506](#p488p506-design-and-acceptance) — **8/19 tasks complete** (T739–T757).
+Track the [538 original checks on 69 pinned models](#per-model-worklist). **484 remain open** per build.
+Next is [T747, rotary inactivity](#p496--prove-rotary-inactivity-where-possible).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4415,9 +4415,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P495 — Verify partial rotation per layer
 
-**Progress** — **0/1 engine tasks complete** (T746). **P1**
+**Progress** — **1/1 engine tasks complete** (T746). **P1**
 
-- [ ] **T746** *(TODO)* T744. Rows 20, 30, 31, 32, 39, 58, six checks. Separate the four null and two omitted declarations. Resolve the rotated width from the effective fraction, head dimensions and layer kind. Check the rotated channels and untouched suffix with an independent reference. Reject a changed fraction or swapped suffix even at identical shape.
+- [x] **T746** *(DONE)* T744. Rows 20, 30, 31, 32, 39, 58, six checks. Separate the four null and two omitted declarations. Resolve the rotated width from the effective fraction, head dimensions and layer kind. Check the rotated channels and untouched suffix with an independent reference. Reject a changed fraction or swapped suffix even at identical shape. — Both builds verified all six widths on both paths. The complex reference matched and all 24 shifted tails and 12 altered fractions failed per build. 484 checks remain open. [T746](calibration/verification.md#t746-results).
 
 ## P496 — Prove rotary inactivity where possible
 

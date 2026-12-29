@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P528–P532](#p528p532-design-and-acceptance) — **0/5 tasks complete** (T779–T783).
+
 [P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
 [T778 results](calibration/verification.md#t778-results) — Of the original
 291 declarations, 70 gained inference links, 39 were inactive, stored
@@ -4689,6 +4691,59 @@ verdicts only with new evidence on the affected profiles.
 **Progress** — **1/1 engine tasks complete** (T778). **P2**
 
 - [x] **T778** *(DONE)* T775–T777. Replay both builds and reconcile by original identity and typed pointer. Show newly linked, inactive, stored, overridden and still unresolved declarations separately. Reject missing, duplicate, cross-build and stale evidence. Keep the original 291 review pointers and 476 open matrix cells independently auditable. Record commands, totals and remaining priorities. — Both builds matched T773 byte for byte and rejected 545 evidence edits each. 2,009/2,234 declarations now have a verified link. The original 476 open cells remain separate. [T778](calibration/verification.md#t778-results).
+
+## P528–P532 design and acceptance
+
+### Baseline and scope
+
+Start from [T778](calibration/verification.md#t778-results) at
+`4c1e0be`. Of 291 review inputs, 182 remain open across 46 releases.
+The comparison of gate policies does not check the task return.
+An offline control on dense Granite row 24 raised `IndexError` when
+asked to expose nonexistent gates. Storage checks already bind FP8
+weights to scales but cannot prove runtime activation handling.
+Recurrent checks record the initialization settings without testing
+the initializer. A matching legacy width does not establish its use.
+
+Extend the existing audits and exact-pointer reconciliation. Reuse
+the pinned headers, paired graphs and local Transformers models on
+5.26.0 and source 810061e9. Keep constructor, inference, storage and
+synthetic initialization findings distinct. Preserve the [original
+worklist](#per-model-worklist), 2,526 leaves, 5,995 cells and 476
+open cells. Use offline tests, first failing then passing, with lost
+evidence, typed changes, adjacent controls and restoration. Do not
+change public contracts, fetch weights or execute repository code.
+Reconsider legacy parallelism only with a demonstrated dependency.
+
+## P528 — Observe router outputs on the official causal task
+
+**Progress** — **0/1 engine tasks complete** (T779). **P0**
+
+- [ ] **T779** *(TODO)* T778. Check 12 output_router_logits declarations against full-depth prefill and cached decode returns. Match enabled controls by ordered gate tensor identity and shape. Isolate the dense no-router case and reject malformed switches or dropped outputs.
+
+## P529 — Bind DeepSeek storage declarations to physical headers
+
+**Progress** — **0/1 engine tasks complete** (T780). **P0**
+
+- [ ] **T780** *(TODO)* T778. Review 16 nested FP8 leaves and three appended depths against pinned R1, V3 and V3.2 indexes and shard headers. Check block axes independently and separate storage observations from dynamic activation, scale encoding and runtime MTP. Preserve the three byte conflicts.
+
+## P530 — Resolve recurrent width and chunk controls
+
+**Progress** — **0/1 engine tasks complete** (T781). **P1**
+
+- [ ] **T781** *(TODO)* T778. Check explicit and computed expansion, legacy Mamba dimensions and projection ranks, and grouped scan chunk controls against original modules and both paths. Test equal-valued extras and contradictions with live dimensions. Preserve prefill-only scope.
+
+## P531 — Exercise the official time-step initializers
+
+**Progress** — **0/1 engine tasks complete** (T782). **P1**
+
+- [ ] **T782** *(TODO)* T781. Replay 21 bounds or floors on isolated synthetic mixers using pinned settings. Compare recovered steps to the independent distribution and exercise the clamp with a changed floor. Preserve RNG and model state. Never use this as learned-weight or inference evidence.
+
+## P532 — Reconcile evidence scopes and remaining gaps
+
+**Progress** — **0/1 engine tasks complete** (T783). **P2**
+
+- [ ] **T783** *(TODO)* T779–T782. Rebuild the 291-pointer review on both builds. Fail on unsupported promotion, dropped or stale evidence. Report inference, storage, initialization and remaining unknowns separately. Compare with T778 and replay the original matrix. Document commands, limitations and next priorities.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **11/16 tasks complete** (T758–T773).
-The six P0 checks and field audits through physical storage are complete.
-Next check generation settings and special tokens. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **12/16 tasks complete** (T758–T773).
+The P0 and P1 checks are complete. Next separate verified computation
+subtotals across the 138 original profiles. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4596,9 +4596,9 @@ in [verification.md](calibration/verification.md).
 
 ## P518 — Verify generation defaults and special tokens
 
-**Progress** — **0/1 engine tasks complete** (T769). **P1**
+**Progress** — **1/1 engine tasks complete** (T769). **P1**
 
-- [ ] **T769** *(TODO)* T761, T768. Compare BOS, EOS, PAD, vocabulary bounds and applicable generation defaults against available config, tokenizer and generation files bound to the same release. Check effective overrides, multiple stop IDs, intentionally shared IDs, nulls and absent files. Verify input embedding and output vocabulary bounds independently. Reject a changed stop ID or foreign file and record unavailable sources without guessing defaults.
+- [x] **T769** *(DONE)* T761, T768. Compare BOS, EOS, PAD, vocabulary bounds and applicable generation defaults against available config, tokenizer and generation files bound to the same release. Check effective overrides, multiple stop IDs, intentionally shared IDs, nulls and absent files. Verify input embedding and output vocabulary bounds independently. Reject a changed stop ID or foreign file and record unavailable sources without guessing defaults. — Both builds verified 369 of 621 checks including both vocabulary axes for all 69 models. Missing release and token evidence leaves 252 unknown. All 21 file substitutions were detected. [T769](calibration/verification.md#t769-results).
 
 ## P519 — Report verified computation subtotals separately
 

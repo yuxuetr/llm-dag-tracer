@@ -1701,3 +1701,75 @@ def test_zamba_only_native_block_list_bypasses_period_arithmetic():
     compare_config(alias, doc, "text")
   assert load_config(dict(alias, attn_layer_period=6))[0].layer_types == explicit
   assert load_config({"model_type": "zamba", "num_hidden_layers": 8})[0].layer_types[7] == "hybrid"
+
+
+@pytest.mark.parametrize("modern", [False, True])
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("norms", [None, 1, 2, 3])
+def test_falcon_layout_matches_official_forward(modern, parallel, norms):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+  from llm_dag_tracer.verify import compare_config
+
+  raw = {
+    "model_type": "falcon",
+    "num_hidden_layers": 1,
+    "hidden_size": 32,
+    "vocab_size": 64,
+    "num_attention_heads": 4,
+    "num_kv_heads": 2,
+    "new_decoder_architecture": modern,
+    "parallel_attn": parallel,
+    "num_ln_in_parallel_attn": norms,
+  }
+  cfg = tf.FalconConfig.from_dict(raw)
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  with torch.device("meta"):
+    model = tf.FalconForCausalLM(copy.deepcopy(cfg)).eval()
+    ids = torch.ones((1, 8), dtype=torch.long)
+    if modern and (not parallel or norms == 3) or not modern and parallel and norms == 2:
+      with pytest.raises(
+        (AttributeError, UnboundLocalError), match="ln_attn|input_layernorm|mlp_layernorm_out"
+      ):
+        model(input_ids=ids)
+    else:
+      assert model(input_ids=ids).logits.shape == (1, 8, 64)
+      plan_layer_folding(load_config(raw)[0])
+      compare_config(raw, doc, "text")
+      return
+  for data, prefix in ((raw, ""), ({"model_type": "llama", "text_config": raw}, "text_config.")):
+    with pytest.raises(ValueError, match=prefix + "(num_ln_in_)?parallel_attn"):
+      load_config(data)
+    with pytest.raises(ValueError, match=prefix + "(num_ln_in_)?parallel_attn"):
+      compare_config(data, doc, "text")
+  for check in (load_config, plan_layer_folding):
+    with pytest.raises(ValueError, match="parallel_attn"):
+      check(cfg)
+
+
+@pytest.mark.parametrize(
+  "key,value",
+  [
+    ("new_decoder_architecture", 1),
+    ("parallel_attn", "false"),
+    ("alibi", 0),
+    ("num_ln_in_parallel_attn", True),
+    ("num_ln_in_parallel_attn", 1.0),
+    ("num_ln_in_parallel_attn", 0),
+    ("parallel_attn", None),
+  ],
+)
+def test_falcon_native_layout_types_and_defaults(key, value):
+  from llm_dag_tracer.verify import compare_config
+
+  raw = {"model_type": "falcon", "new_decoder_architecture": True}
+  assert load_config(raw)[0].parallel_attn is True
+  assert (
+    load_config(dict(raw, new_decoder_architecture=None, parallel_attn=None, alibi=None))[0].alibi
+    is None
+  )
+  raw[key] = value
+  with pytest.raises(ValueError, match=key):
+    load_config(raw)
+  with pytest.raises(ValueError, match=key):
+    compare_config(raw, {"components": [{"id": "text"}]}, "text")
+  assert load_config(dict(raw, model_type="llama"))[0].model_type == "llama"

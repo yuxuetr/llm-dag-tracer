@@ -73,6 +73,7 @@ from llm_dag_tracer.schema import (
   Seq2SeqParams,
   TraceMode,
   check_config_scalars,
+  check_falcon_layout,
   check_generation_count,
   check_granite_position,
   check_smollm3_schedule,
@@ -473,7 +474,9 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
   return tuple(k for k in candidates if aliases.get(k, k) in targets)
 
 
-def _check_hybrid_config(config: PretrainedConfig) -> None:
+def _check_effective_config(config: PretrainedConfig) -> None:
+  if config.model_type == "falcon":
+    check_falcon_layout(vars(config))
   if hasattr(config, "num_logits_to_keep"):
     check_generation_count(config.model_type, config.num_logits_to_keep)
   if config.model_type == "granitemoehybrid":
@@ -710,7 +713,7 @@ def load_config(
 ) -> tuple[PretrainedConfig, str]:
   """Loads a Hugging Face PretrainedConfig without downloading model weights."""
   cfg, model_id, *_ = _load_config_with_source(model_source, trust_remote_code)
-  _check_hybrid_config(cfg)
+  _check_effective_config(cfg)
   return cfg, model_id
 
 
@@ -1685,7 +1688,7 @@ def plan_layer_folding(
   Whisper), only that specific stack attribute is read and folded.
   """
   _check_dimensions(vars(config), type(config))
-  _check_hybrid_config(config)
+  _check_effective_config(config)
   if getattr(config, "model_type", None) == "gpt_neo":
     config = copy.copy(config)
     config.layer_types = _gpt_neo_layer_types(config)

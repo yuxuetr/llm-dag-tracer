@@ -25040,3 +25040,31 @@ No weights were downloaded and no remote code ran.
 3. Check the remaining 12 local attention, head and activation
    settings. Keep 11 pretraining_tp, three ep_size and four FP8
    runtime or encoding claims open until independently observable.
+
+### T797 results
+
+Using the [T796 environments](#t796-results), run
+`python -m pytest -q tests/test_config.py tests/test_generative_cohort.py -k 'not test_generative_cohort or falcon'`.
+Locked Transformers 5.26.0 and source 5.28.0.dev0
+(`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`) both passed 340 tests
+with 213 deselected. The added tests initially failed in 13 cases
+per environment. Ruff and Pyright passed on the changed files.
+
+On the official one-layer meta model, vary new_decoder_architecture,
+parallel_attn and num_ln_in_parallel_attn. The table shows the norms
+that give a working forward among null, 1, 2 and 3.
+
+| New | Parallel | Working inputs |
+| --- | --- | --- |
+| No | No | null, 1, 2, 3 |
+| No | Yes | null, 1, 3 |
+| Yes | No | none |
+| Yes | Yes | null, 1, 2 |
+
+In the old serial layout the count is ignored. In the old parallel
+layout only 2 selects separate norms and forward then looks up the
+missing input_layernorm. In the new layout null becomes 2. A serial
+request misses ln_attn or leaves the MLP input unassigned. The loader
+and comparison now reject these combinations and invalid types before
+export. Constructed configurations are checked at load and folding.
+The 60-layer row 65 and the original Falcon-7B layout remain valid.

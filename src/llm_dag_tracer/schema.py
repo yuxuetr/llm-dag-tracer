@@ -235,6 +235,25 @@ def check_smollm3_schedule(data: dict, cls: type, prefix: str) -> None:
     raise ValueError(f"Sliding attention conflicts with {prefix}use_sliding_window")
 
 
+def check_falcon_layout(data: dict, prefix: str = "") -> None:
+  for key in ("new_decoder_architecture", "parallel_attn", "alibi"):
+    if data.get(key) is not None and type(data[key]) is not bool:
+      raise ValueError(f"Invalid {prefix}{key}={data[key]!r}")
+  modern = data.get("new_decoder_architecture", False)
+  parallel = data.get("parallel_attn", True)
+  norms = data.get("num_ln_in_parallel_attn")
+  # The constructor chooses norms by parallel_attn, but forward looks them
+  # up by architecture. Only the modern decoder defaults to two norms.
+  if modern and not parallel:
+    raise ValueError(f"{prefix}parallel_attn must be true for new_decoder_architecture")
+  if norms is not None and (
+    type(norms) is not int
+    or (modern and norms not in (1, 2))
+    or (not modern and parallel and norms == 2)
+  ):
+    raise ValueError(f"Invalid {prefix}num_ln_in_parallel_attn={norms!r} for Falcon layout")
+
+
 def check_zamba_schedule(data: dict, cls: type, prefix: str) -> None:
   # Transformers applies the layer_types alias only after computing the default list.
   if data.get("layers_block_type") is not None:
@@ -291,6 +310,8 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if family == "falcon":
+    check_falcon_layout(data, prefix)
   if "num_logits_to_keep" in data:
     check_generation_count(family, data["num_logits_to_keep"], prefix)
   if family == "granitemoehybrid":

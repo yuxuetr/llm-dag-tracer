@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **15/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **16/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T754, full-depth expansion](#p503--check-expansion-against-full-depth).
+Next is [T755, explicit scalar work](#p504--reconcile-scalar-subtotals-without-recorded-branches).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4463,9 +4463,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P503 — Check expansion against full depth
 
-**Progress** — **0/1 engine tasks complete** (T754). **P1**
+**Progress** — **1/1 engine tasks complete** (T754). **P1**
 
-- [ ] **T754** *(TODO)* T753. For the same 138 profiles compare expanded work with original layer indices, parameter ownership and independently constructed full-depth schedules. Separate attention, recurrent, dense, routed, shared and once-only operations. Mutate one repeat and compensate on another layer. Reject double counting, including embeddings and the output head. Keep route bounds distinct from observations.
+- [x] **T754** *(DONE)* T753. For the same 138 profiles compare expanded work with original layer indices, parameter ownership and independently constructed full-depth schedules. Separate attention, recurrent, dense, routed, shared and once-only operations. Mutate one repeat and compensate on another layer. Reject double counting, including embeddings and the output head. Keep route bounds distinct from observations. — Both builds matched 48,466 expanded products on 138 paths and rejected 584 mutations each. Full totals remain partial and 476 checks remain open. [T754](calibration/verification.md#t754-results).
 
 ## P504 — Reconcile scalar subtotals without recorded branches
 

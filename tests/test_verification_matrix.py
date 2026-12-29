@@ -317,3 +317,23 @@ def test_cache_child_evidence_has_priority(capture):  # noqa: F811
   assert state() == dict(before, per_layer_elems_per_token="unknown")
   del doc["evidence"][path]
   assert state() == before
+
+
+def test_partial_operation_measurements(capture):  # noqa: F811
+  _, doc, _, graphs = capture
+  graph = matrix.GraphIR.model_validate_json(graphs["decode"])
+  trace = doc["components"][0]["traces"][0]
+
+  def recount():
+    return {c["field"]: c for c in matrix.compute_cells(doc, graph)}
+
+  clean = recount()
+  assert clean["full_flops"]["status"] == "partial"
+  assert clean["full_flops"]["comparisons"][0]["status"] == "match"
+  assert clean["full_activation_bytes"]["status"] == "verified"
+  trace["compute"]["coverage"] = "complete"
+  assert recount()["coverage"]["status"] == "mismatch"
+  trace["compute"]["coverage"] = "partial"
+  assert clean == recount()
+  del trace["compute"]["traced_flops"]
+  assert recount()["traced_flops"]["status"] == "unknown"

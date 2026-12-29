@@ -354,3 +354,34 @@ def test_recount_image_convolution_on_cpu(bias):
   conv.attrs["arg_3"] = "[1, 2]"
   with pytest.raises(ValueError, match="Conv2d"):
     arithmetic.graph_totals(graph)
+
+
+def test_longt5_block_attention_contractions():
+  import torch
+  from torch.utils.flop_counter import FlopCounterMode
+
+  from llm_dag_tracer import arithmetic, trace_nn_module
+
+  class LocalAttention(torch.nn.Module):
+    def forward(self, q, k, v):
+      scores = torch.einsum("...qhd,...khd->...hqk", q, k)
+      return torch.einsum("...hqk,...khd->...qhd", scores, v)
+
+  args = (torch.ones(2, 3, 4, 5, 6), torch.ones(2, 3, 12, 5, 6), torch.ones(2, 3, 12, 5, 7))
+  with FlopCounterMode(display=False) as counter:
+    LocalAttention()(*args)
+  graph = trace_nn_module(
+    LocalAttention(), tuple(t.to("meta") for t in args), model_id="local", granularity="aten"
+  )
+  assert (
+    arithmetic.graph_totals(graph)["full_flops"]
+    == counter.get_total_flops()
+    == 2 * 2 * 3 * 4 * 5 * 12 * (6 + 7)
+  )
+  node = next(n for n in graph.nodes if n.op == "aten.einsum.default")
+  node.inputs[1].shape[0] = 1
+  assert arithmetic.graph_totals(graph)["full_flops"] is None
+  node.inputs[1].shape[0] = 2
+  node.outputs[0].shape[1] = 1
+  with pytest.raises(ValueError, match="einsum"):
+    arithmetic.graph_totals(graph)

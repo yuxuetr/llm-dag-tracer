@@ -21914,3 +21914,21 @@ rate vector. Replacing a saved file, appending whitespace, losing a port
 or changing history failed. Direct meta RWKV decoded one token for B=1
 and emitted [B,B,50277] for B=2,3. Both failures have separate rows.
 Thirteen matrix and 101 archive graph and operator tests passed per build.
+
+### T733 results
+
+Repeat [T732](#t732-results) including the 32 original operator
+references. Both builds recounted 108 prefill and 71 decode graphs.
+The five additional speech and T5 reports remain outside T729's
+declaration population. The first pass could not verify LongT5's
+four local attention products. Its two ellipsis equations now require
+identical batch and block axes. A CPU counter agreed with the independent
+2 × 2 × 3 × 4 × 5 × 12 × (6 + 7) = 37,440 FLOPs. A broadcast input
+remained unresolved and a changed output axis failed.
+
+Both builds matched all 179 pairs of activation counters and recorded
+product subtotals. Every FLOP total retained partial status. Rejecting
+a false complete claim left 75 opaque sites on 37 paths unknown.
+Scalar subtotals reproduced T726 at 14,451,777,162 and 14,451,597,066
+respectively. Assignment bounds remain separate from actual expert
+visits. All 116 matrix, archive graph and operator tests passed per build.

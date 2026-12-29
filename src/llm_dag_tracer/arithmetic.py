@@ -725,23 +725,32 @@ def _recorded_product(node: OpNode) -> int | None:
   (out,) = node.outputs
   if node.op == "aten.einsum.default":
     # Two operands, exactly one common contracted axis and no diagonal or broadcast.
-    match = re.fullmatch(r"'([a-z]+),([a-z]+)->([a-z]+)'", node.attrs.get("arg_0", ""))
+    equation = node.attrs.get("arg_0", "")
+    batch = []
+    if equation in ("'...qhd,...khd->...hqk'", "'...hqk,...khd->...qhd'"):
+      # LongT5 groups attention by batch and block. Never infer broadcast work.
+      if a.shape[:-3] != b.shape[:-3]:
+        return None
+      batch = a.shape[:-3]
+      equation = equation.replace("...", "")
+    match = re.fullmatch(r"'([a-z]+),([a-z]+)->([a-z]+)'", equation)
     if not match:
       return None
     left, right, target = match.groups()
     axes = {}
     for labels, t in ((left, a), (right, b)):
-      if len(labels) != len(t.shape) or len(set(labels)) != len(labels):
+      dims = t.shape[len(batch) :]
+      if len(labels) != len(dims) or len(set(labels)) != len(labels):
         return None
-      for name, size in zip(labels, t.shape, strict=True):
+      for name, size in zip(labels, dims, strict=True):
         if axes.setdefault(name, size) != size:
           return None
     reduced = axes.keys() - set(target)
     if len(reduced) != 1 or not reduced <= set(left) & set(right):
       return None
-    if len(set(target)) != len(target) or [axes.get(k) for k in target] != out.shape:
+    if len(set(target)) != len(target) or batch + [axes.get(k) for k in target] != out.shape:
       raise ValueError(f"inconsistent einsum flops at {node.id}")
-    return 2 * math.prod(axes.values())
+    return 2 * math.prod(batch) * math.prod(axes.values())
   if node.op in CONV1D:
     result = _conv1d(
       torch.empty(a.shape, device="meta"),

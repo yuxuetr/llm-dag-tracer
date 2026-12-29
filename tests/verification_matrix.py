@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 from checkpoint_cohort import check_capture, pair_checkpoint, unavailable_archive, validated
@@ -15,10 +16,11 @@ from evidence_mutations import (
 )
 from generative_cohort import check_cache_step, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
+from operator_gaps import audit as operator_audit
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
-from test_upstream import FIXTURES, SOURCES
+from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
-from llm_dag_tracer import GraphIR
+from llm_dag_tracer import GraphIR, arithmetic
 from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import ParamBreakdown, read_json_unique
 from llm_dag_tracer.semantics import check_paths
@@ -84,6 +86,9 @@ def reference_input(case: dict) -> bytes:
   raw = (FIXTURES / (case["name"] + ".json")).read_bytes()
   if hashlib.sha256(raw).hexdigest() != case["sha256"]:
     raise ValueError(f"wrong reference digest for {case['name']}")
+  if case["name"] == "qwen2-audio-7b":
+    # Reproduce the pinned whitespace from evidence_conformance.check_speech.
+    return raw.replace(b"],\n", b"], \n", 1)
   if case["name"] == "qwen3-embedding-8b":
     # write_sentence_repo serializes the pinned config for the pooling fixture.
     return json.dumps(read_json_unique(raw)).encode()
@@ -98,7 +103,20 @@ def check_reference(case: dict, doc: dict) -> None:
     or sorted(c["id"] for c in doc["components"]) != case["components"]
   ):
     raise ValueError(f"wrong reference scope for {case['name']}")
-  bind_config(reference_input(case), doc)
+  raw = reference_input(case)
+  if case["name"] == "umt5-small":
+    from transformers import UMT5Config
+
+    effective = UMT5Config.from_dict(read_json_unique(raw)).to_dict()
+    for key in ("_name_or_path", "_commit_hash"):
+      effective.pop(key, None)
+    digest = hashlib.sha256(
+      json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if identity.get("config_origin") != "effective" or digest != identity.get("config_sha256"):
+      raise ValueError("wrong effective UMT5 reference")
+  else:
+    bind_config(raw, doc)
 
 
 def read_capture(case: dict, binary: Path, path: Path) -> dict | None:
@@ -646,6 +664,88 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
         )
 
 
+def compute_cells(doc: dict, graph: GraphIR):
+  component = graph.model.component
+  (i,) = [i for i, c in enumerate(doc["components"]) if c["id"] == component]
+  traces = doc["components"][i]["traces"]
+  (j,) = [j for j, t in enumerate(traces) if t["mode"] == graph.trace.mode]
+  trace = traces[j]
+  scope = profile(trace)
+  path = f"/components/{i}/traces/{j}/compute/"
+  coverage = arithmetic.graph_coverage(graph)
+  totals = arithmetic.graph_totals(graph)
+  for field, expected in {**totals, "coverage": coverage, "flops_per_mac": 2}.items():
+    unit = {"coverage": "coverage", "flops_per_mac": "FLOPs/MAC"}.get(
+      field, "bytes" if field.endswith("bytes") else "FLOPs"
+    )
+    row = _row(
+      doc, field, path + field, trace.get("compute", {}).get(field), expected, "GraphIR", unit
+    )
+    result = cell(doc, component, "compute", [row], profile=scope)
+    if field.endswith("_flops") and coverage != "complete" and result["status"] == "verified":
+      result.update(status="partial", reason="recorded_products_only")
+    yield result
+  counts = operator_audit([("graph", graph)])
+  opaque = [r for r in counts["operators"] if r["category"] == "opaque"]
+  yield {
+    "component": component,
+    "group": "compute",
+    "field": "scalar_flops",
+    "unit": "FLOPs",
+    "profile": scope,
+    "status": "partial",
+    "reason": "explicit_operators_only",
+    "subtotal": counts["scalar_flops"],
+    "conditional": counts["conditional"],
+    "expert_products": list(counts["recorded_expert_bmm"].values()),
+    "other": counts["other"],
+    "sdpa": counts["sdpa"],
+    "comparisons": [],
+  }
+  if opaque:
+    yield {
+      "component": component,
+      "group": "compute",
+      "field": "opaque_flops",
+      "unit": "FLOPs",
+      "profile": scope,
+      "status": "unknown",
+      "reason": "opaque_kernel",
+      "sites": opaque,
+      "comparisons": [],
+    }
+
+
+def operator_references(binary: Path, root: Path):
+  for name, (repo, revision, sha) in (SPEECH_CONFIGS | T5_VARIANTS).items():
+    folder = root / ("speech" if name in SPEECH_CONFIGS else "t5-variants")
+    if name == "umt5-small":
+      folder /= "effective"
+    components = {"whisper-large-v3": ["decoder", "encoder"], "qwen2-audio-7b": ["audio", "text"]}
+    case = {
+      "cohort": "operator_reference",
+      "repo": repo,
+      "revision": revision,
+      "sha256": sha,
+      "name": name,
+      "components": components.get(name, ["decoder", "text_encoder"]),
+    }
+    yield case, read_capture(case, binary, folder / (name + ".json"))
+
+
+def compute_report(case: dict, doc: dict, binary: Path, graphs: Path):
+  directory = graphs / case["report_sha256"]
+  blobs = graph_bytes(directory)
+  paths = [directory / f"{i}.json" for i in range(len(blobs))]
+  exported = subprocess.check_output([binary, "evidence", "export", *paths])
+  if hashlib.sha256(exported).hexdigest() != case["report_sha256"]:
+    raise ValueError(f"wrong graph export for {case['name']}")
+  case["operator_inputs"] = [hashlib.sha256(data).hexdigest() for data in blobs]
+  for data in blobs:
+    graph = GraphIR.model_validate_json(data)
+    case["cells"].extend(compute_cells(doc, graph))
+
+
 def build(
   binary: Path,
   first: Path,
@@ -704,6 +804,16 @@ def build(
         case["cells"].extend(parent_parameters(doc, checks["multimodal"]))
     complete_inventory(case)
     checkpoint(case, doc, binary, paired)
+    if graphs:
+      compute_report(case, doc, binary, graphs)
+  if graphs:
+    for case, doc in operator_references(binary, reference):
+      case["cells"] = []
+      if doc:
+        if case["provenance"]["transformers_version"] != transformers.__version__:
+          raise ValueError("wrong build for operator reference")
+        compute_report(case, doc, binary, graphs)
+      cases.append(case)
   return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
 
 

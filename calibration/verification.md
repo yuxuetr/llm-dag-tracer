@@ -24564,3 +24564,96 @@ remained true with each of the three attention switches individually
 disabled. No claims about hardware accumulation or learned outputs
 follow. Tests changed the last layer activation, epsilon and scaling
 and bypassed the observed softmax call. Each change was rejected.
+
+### T787 results
+
+Use [the T773 inputs](#t773-results) and the [matrix command](../README.md#per-release-field-verification)
+with both controls enabled. Repeat offline on Transformers 5.26.0
+and 5.28.0.dev0 (810061e9) with PyTorch 2.15.0. Use `BASE` for the
+original matrix from the same environment and `matrix.json` for the
+replay. The public summary remains byte-identical. The full comparison
+exits 1 for a single change to the comparisons for
+`LiquidAI/LFM2-2.6B`, field `parameters.tie_word_embeddings`.
+The measured identity now has a second matching source at
+`/tie_embedding`. Removing just that comparison reproduces the
+original JSON data. This is the only changed raw link. In the new
+inventory 1,182 leaves have direct links, 286 have indirect links
+and 766 remain uncovered.
+The other 292 leaves are excluded. Constructor defaults remain
+separate (681).
+
+```sh
+python tests/matrix_report.py matrix.json --baseline "$BASE" > delta.json || test "$?" = 1
+python tests/matrix_report.py matrix.json --cohort public > public.json
+python tests/config_inventory.py matrix.json "$EXPANSION_CACHE" > inventory.json
+for input in "$BASE" matrix.json; do
+  rc=0
+  python tests/config_review.py "$input" "$EXPANSION_CACHE" "$GRAPHS" > review.json || rc=$?
+  test "$rc" -eq 1 && test -s review.json || exit 1
+  python - "$input" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+report = json.load(open("review.json"))
+assert report["matrix_sha256"] == hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+items = {(c["repo"], i["source"]): i for c in report["cases"] for i in c["items"]}
+assert len(items) == sum(report["counts"].values()) == 291
+pending = [repo for (repo, path), i in items.items() if i["scope"] == "unresolved"]
+assert len(pending) == 70 and len(set(pending)) == 30
+PY
+done
+```
+
+The two inputs gave identical reviews apart from the matrix digest
+within each build. All typed items, including the supporting
+observations, agreed between builds. The 181 classifications from
+[T783](#t783-results) stayed intact. Six releases account for all
+40 newly classified pointers. Rows 06–08 and 26–28 now have no
+outstanding entries on this checklist.
+
+| Scope | T783 | Change | T787 |
+| --- | ---: | ---: | ---: |
+| Inference | 81 | +4 | 85 |
+| Prefill only | 4 | 0 | 4 |
+| Storage | 15 | 0 | 15 |
+| Synthetic initialization | 21 | 0 | 21 |
+| Inactive | 25 | +2 | 27 |
+| Stored only | 29 | +33 | 62 |
+| Overridden | 6 | +1 | 7 |
+| Unresolved | 110 | −40 | 70 |
+
+Under the original rule, 1,939 baseline links plus 85 inference
+and four prefill links give **2,028/2,234 (90.78%)**. Adding the
+15 header links gives **2,043/2,234 (91.45%)**. Count the sharing
+alias only once. These totals do not change the 476 open matrix
+cells, six blocked releases or gated exclusion.
+
+For each build, change each of 221 selectors by dropping it,
+changing its source, removing its expected or observed value,
+downgrading its status or substituting another scope. Restore the
+original after each change. All 1,326 were rejected, as were
+330 missing details or foreign identities. A further 123 changes
+preserved the type of a single decoder control or observation.
+The initial reconciliation missed 31 of these. It now recomputes
+the control inputs and LFM2 widths and detected all 123. Together
+that is 1,779 rejected edits per build. The unrelated Granite
+intermediate_size on row 24 remains unresolved.
+
+| Build | SHA-256 of replayed matrix | SHA-256 of review using T773 input |
+| --- | --- | --- |
+| Locked | `14bb0d3c2bea7f4375ed13b56baeb92718a9a7761b6e87948ead86352a17c840` | `fe2da8dbd8fc05fc3a3ba533c66f5f97c4d6425caaad58fbf061b2324b08ba5d` |
+| Source | `7e00c98a68b6979a493d04fe0df0656c7250925c774f6cc4cf848dbb38f0ab13` | `7a064dfd0f527d1303e6b74fd1af319960ab59c1d939c63da57bb95ee37ab6ef` |
+
+Repeat the [T783 regression selection](#t783-results) with
+`tests/test_decoder_fields.py` included. Both builds passed 939
+tests with 321 deselected. Ruff lint and formatting passed on 103
+files. Pyright passed on `src tests` for each interpreter. The full
+Python and Rust suites were last run at [T773](#t773-results).
+No model weights were downloaded and no remote code was run.
+
+Prioritize the 15 Mamba declarations on rows 61–64 next. Compare
+fused_add_norm and rms_norm against residual and normalization
+operations, then check vocabulary padding and the empty ssm_cfg
+against actual embeddings and state dimensions. For rows 24–25
+check whether either Granite stack uses rotary position inputs.
+The 11 pretraining_tp values, three ep_size settings and four FP8
+runtime or encoding claims still need independent evidence.

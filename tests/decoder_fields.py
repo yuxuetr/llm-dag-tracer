@@ -31,7 +31,7 @@ STAR_EXTRAS = {
 }
 
 
-def selector(raw, key, observed, scope, effective, control, control_effective, **evidence):
+def selector(raw, key, observed, scope, effective, control, control_effective, **evidence) -> dict:
   if not verify._same_value(raw[key], observed, "") or verify._same_value(raw[key], control, ""):
     raise ValueError(f"wrong /{key} declaration or control")
   changed = not verify._same_value(effective, control_effective, "")
@@ -50,6 +50,12 @@ def selector(raw, key, observed, scope, effective, control, control_effective, *
   )
 
 
+def control_value(key, value):
+  if isinstance(value, str):
+    return {"mlp_type": "gated", "norm_type": "rms_norm", "activation_function": "relu"}[key]
+  return not value if type(value) is bool else value * 2
+
+
 def retained(raw, model, graphs, names, observe):
   original = observe(raw, model, graphs)
   rows = {}
@@ -59,10 +65,7 @@ def retained(raw, model, graphs, names, observe):
     value = raw[key]
     if not verify._same_value(value, getattr(model.config, key, None), ""):
       raise ValueError(f"wrong /{key} value")
-    if isinstance(value, str):
-      control = {"mlp_type": "gated", "norm_type": "rms_norm", "activation_function": "relu"}[key]
-    else:
-      control = not value if type(value) is bool else value * 2
+    control = control_value(key, value)
     changed = dict(raw, **{key: control})
     alternate = full_model(changed).eval()
     if not verify._same_value(control, getattr(alternate.config, key, None), ""):
@@ -107,17 +110,22 @@ def lfm2_consumers(raw, model, graphs):
   }
 
 
+def expected_width(raw):
+  size = raw["block_ff_dim"]
+  if raw["block_auto_adjust_ff_dim"]:
+    size = int((size * 2 // 3) * raw["block_ffn_dim_multiplier"])
+    size += -size % raw["block_multiple_of"]
+  return size
+
+
 def lfm2_width(raw, model):
   cfg = model.config
-  size = raw["block_ff_dim"]
-  if cfg.intermediate_size != size:
+  if cfg.intermediate_size != raw["block_ff_dim"]:
     raise ValueError("wrong block_ff_dim")
   for key in ("block_auto_adjust_ff_dim", "block_multiple_of", "block_ffn_dim_multiplier"):
     if not verify._same_value(raw[key], getattr(cfg, key), ""):
       raise ValueError(f"wrong /{key}")
-  if raw["block_auto_adjust_ff_dim"]:
-    size = int((size * 2 // 3) * raw["block_ffn_dim_multiplier"])
-    size += -size % raw["block_multiple_of"]
+  size = expected_width(raw)
   verify._dense_ffn_elements(model.model, cfg, cfg.num_hidden_layers, True)
   widths = [layer.feed_forward.w2.in_features for layer in model.model.layers]
   if size <= 0 or any(w != size for w in widths):

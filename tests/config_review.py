@@ -11,6 +11,7 @@ import attention_fields
 import cache_profiles
 import config_inventory
 from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
+from decoder_fields import LFM2_EXTRAS, STAR_EXTRAS, control_value, decoder_fields, expected_width
 from position_fields import position_fields
 from recurrent_fields import TIME_STEPS, recurrent_fields
 from router_fields import router_fields
@@ -20,7 +21,19 @@ from llm_dag_tracer.schema import read_json_unique
 from llm_dag_tracer.verify import _same_value
 
 IDENTITY = ("row", "repo", "revision", "sha256", "architecture", "report_sha256", "provenance")
+DECODERS = {
+  "Lfm2ForCausalLM": {
+    *LFM2_EXTRAS,
+    "block_auto_adjust_ff_dim",
+    "block_ffn_dim_multiplier",
+    "block_multiple_of",
+    "intermediate_size",
+    "tie_embedding",
+  },
+  "Starcoder2ForCausalLM": set(STAR_EXTRAS),
+}
 CONTROLS = {
+  "decoders": DECODERS,
   "recurrent": {
     *TIME_STEPS,
     "expand",
@@ -148,9 +161,93 @@ def checklist() -> dict:
   return read_json_unique(path.read_bytes())
 
 
-def supported_scope(name: str, key: str, row: dict, check: dict) -> bool:
+def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
+  architecture = row["architecture"]
+  liquid = architecture == "Lfm2ForCausalLM"
+  summary = row.get("checks", {}).get("width" if liquid else "layers", {})
+  observed = summary.get("observed")
+  value, control = check.get("expected"), check.get("control")
+  effective, alternate = check.get("effective"), check.get("control_effective")
+  scope = check.get("scope")
+  if (
+    key not in DECODERS.get(architecture, set())
+    or summary.get("status") != "verified"
+    or type(observed) is not int
+    or observed <= 0
+    or type(control) is not type(value)
+    or value == control
+    or effective is None
+    or alternate is None
+  ):
+    return False
+  extras = LFM2_EXTRAS if liquid else STAR_EXTRAS
+  if key in extras:
+    if key == "attention_softmax_in_fp32" and effective != {"sdpa": "unknown", "eager": "float32"}:
+      return False
+    if key == "scale_attention_softmax_in_fp32":
+      profiles = row.get("profiles", [])
+      if len(profiles) != 2 or any(
+        effective != {"sdpa": "unknown", "eager_softmax": "float32", "eager_scores": p["dtype"]}
+        for p in profiles
+      ):
+        return False
+    return (
+      scope == "stored_only"
+      and check.get("consumer") == extras[key]
+      and _same_value(control_value(key, value), control, "")
+      and _same_value(effective, alternate, "")
+    )
+  if key == "tie_embedding":
+    return (
+      scope == "inference" and type(value) is bool and effective is value and alternate is control
+    )
+  if not _same_value(observed, effective, "") or type(alternate) is not int or alternate <= 0:
+    return False
+  if key == "intermediate_size":
+    return (
+      scope == "overridden"
+      and alternate == effective
+      and type(value) is int
+      and control == 2 * value
+      and _same_value(check.get("block_control"), control, "")
+    )
+  # Reconstruct the changed run from the pinned inputs, even when both widths look plausible.
+  keys = (
+    "block_auto_adjust_ff_dim",
+    "block_ff_dim",
+    "block_multiple_of",
+    "block_ffn_dim_multiplier",
+  )
+  if any("/" + k not in inputs for k in keys):
+    return False
+  raw = {k: inputs["/" + k]["value"] for k in keys}
+  if expected_width(raw) != observed:
+    return False
+  if key == "block_auto_adjust_ff_dim":
+    return (
+      scope == "inference"
+      and type(value) is bool
+      and alternate != effective
+      and alternate == expected_width(dict(raw, block_auto_adjust_ff_dim=not value))
+    )
+  if control != (observed * 2 if key == "block_multiple_of" else 2.0):
+    return False
+  enabled = dict(raw, block_auto_adjust_ff_dim=True)
+  changed = expected_width(dict(enabled, **{key: control}))
+  return (
+    scope == "inactive"
+    and alternate == effective
+    and raw["block_auto_adjust_ff_dim"] is False
+    and changed != expected_width(enabled)
+    and _same_value(check.get("enabled_control"), changed, "")
+  )
+
+
+def supported_scope(name: str, key: str, row: dict, check: dict, inputs: dict) -> bool:
   """Limit credit to the observation available for this pinned review input."""
   scope = check.get("scope")
+  if name == "decoders":
+    return decoder_scope(key, row, check, inputs)
   if name == "storage":
     return (
       scope == "storage"
@@ -208,6 +305,8 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
     row = reports[name]
     if any(not _same_value(base[k], row.get(k), "") for k in IDENTITY):
       raise ValueError(f"{repo}: different {name} source")
+    if name == "decoders":
+      keys = DECODERS.get(base["architecture"], set())
     expected = {p[1:] for p in pointers if p[1:] in keys or p[1:].split("/")[0] in keys}
     if expected != row["selectors"].keys():
       raise ValueError(f"{repo}: wrong {name} selectors {expected ^ row['selectors'].keys()}")
@@ -215,9 +314,20 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
   result = []
   for path in pointers:
     raw = base["raw"].get(path)
+    # T784 added a direct comparison to fresh matrices. Count the original pointer once.
+    fresh_tie = (
+      path == "/tie_embedding"
+      and base["architecture"] == "Lfm2ForCausalLM"
+      and raw
+      and raw["coverage"] == "direct"
+      and len(raw.get("checks", [])) == 1
+      and raw["checks"][0].get("kind") == "direct"
+      and raw["checks"][0].get("field") == "parameters.tie_word_embeddings"
+      and raw["checks"][0].get("status") == "verified"
+    )
     if (
       not raw
-      or raw["coverage"] != "uncovered"
+      or (raw["coverage"] != "uncovered" and not fresh_tie)
       or raw["type"] != config_inventory.typed(raw["value"])["type"]
     ):
       raise ValueError(f"{repo}: changed review input {path}")
@@ -236,11 +346,11 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
         item["audit"] is not None
         or check.get("source") != path
         or check.get("status") != "verified"
-        or not supported_scope(name, path[1:], report, check)
         or any(
           k not in check or not _same_value(raw["value"], check[k], "")
           for k in ("expected", "observed")
         )
+        or not supported_scope(name, path[1:], report, check, base["raw"])
       ):
         raise ValueError(f"{repo}: unproven {name} selector {path}")
       item.update(scope=check["scope"], audit=name)
@@ -269,6 +379,7 @@ def review(matrix: dict, cache: Path, graphs: Path) -> dict:
       ]
     },
     "cache": cache_profiles.audit(matrix, cache),
+    "decoders": attention_fields.audit(matrix, cache, graphs, inspect=decoder_fields),
     "positions": attention_fields.audit(matrix, cache, graphs, inspect=position_fields),
     "routers": attention_fields.audit(matrix, cache, graphs, inspect=router_fields),
     "recurrent": attention_fields.audit(matrix, cache, graphs, inspect=recurrent_fields),

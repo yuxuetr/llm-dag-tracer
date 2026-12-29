@@ -75,6 +75,7 @@ def test_review_requires_localized_typed_evidence_and_same_build():
     identity, selectors=selectors, sliding_window={"behavior": "disabled", "status": "verified"}
   )
   reports: dict = {
+    "decoders": dict(identity, selectors={}),
     "storage": dict(identity, selectors={}),
     "recurrent": dict(identity, selectors={}),
     "cache": cache,
@@ -195,6 +196,146 @@ def test_review_does_not_promote_limited_evidence(name, key, value, scope, evide
   raw[path]["type"] = "str"
   with pytest.raises(ValueError, match=key):
     reconcile(base, [path], reports)
+
+
+def test_review_limits_decoder_alias_to_its_owner_and_preserves_fresh_matrix():
+  from config_inventory import typed
+  from config_review import CONTROLS, IDENTITY, reconcile
+  from decoder_fields import selector
+
+  identity = {k: "test" for k in IDENTITY}
+  identity["architecture"] = "Lfm2ForCausalLM"
+  config = {"tie_embedding": True, "intermediate_size": 50}
+  raw: dict[str, dict] = {"/" + k: dict(typed(v), coverage="uncovered") for k, v in config.items()}
+  base = dict(identity, raw=raw)
+  reports: dict[str, dict] = {k: dict(identity, selectors={}) for k in CONTROLS}
+  checks: dict[str, dict] = {"width": {"observed": 50, "status": "verified"}}
+  tie = selector(config, "tie_embedding", True, "inference", True, False, False)
+  size = selector(config, "intermediate_size", 50, "overridden", 50, 100, 50, block_control=100)
+  reports["decoders"].update(
+    checks=checks, selectors={"tie_embedding": tie, "intermediate_size": size}
+  )
+  clean = reconcile(base, list(raw), reports)
+  assert [item["scope"] for item in clean] == ["inference", "overridden"]
+  for row, key, bad in (
+    (tie, "effective", 1),
+    (tie, "control_effective", True),
+    (tie, "control", 0),
+    (size, "scope", "inference"),
+    (size, "block_control", 50),
+    (size, "effective", 16),
+    (checks["width"], "status", "unknown"),
+  ):
+    old = row[key]
+    row[key] = bad
+    with pytest.raises(ValueError, match="unproven"):
+      reconcile(base, list(raw), reports)
+    row[key] = old
+
+  link = {
+    "pointer": "/cells/51/comparisons/1",
+    "field": "parameters.tie_word_embeddings",
+    "status": "verified",
+    "kind": "direct",
+  }
+  raw["/tie_embedding"].update(coverage="direct", checks=[link])
+  assert reconcile(base, list(raw), reports) == clean
+  for key, bad in (
+    ("status", "unknown"),
+    ("field", "architecture.tie_word_embeddings"),
+    ("kind", "indirect"),
+  ):
+    old = link[key]
+    link[key] = bad
+    with pytest.raises(ValueError, match="changed review input"):
+      reconcile(base, list(raw), reports)
+    link[key] = old
+
+  granite = dict(identity, architecture="GraniteMoeHybridForCausalLM")
+  foreign: dict[str, dict] = {k: dict(granite, selectors={}) for k in CONTROLS}
+  assert (
+    reconcile(dict(granite, raw=raw), ["/intermediate_size"], foreign)[0]["scope"] == "unresolved"
+  )
+  foreign["decoders"].update(checks=checks, selectors={"intermediate_size": size})
+  with pytest.raises(ValueError, match="wrong decoders selectors"):
+    reconcile(dict(granite, raw=raw), ["/intermediate_size"], foreign)
+
+
+def test_review_recomputes_decoder_controls_from_typed_inputs():
+  from config_inventory import typed
+  from config_review import CONTROLS, IDENTITY, reconcile
+  from decoder_fields import selector
+
+  identity = {k: "test" for k in IDENTITY}
+  identity["architecture"] = "Lfm2ForCausalLM"
+  cfg = {
+    "num_heads": 4,
+    "block_auto_adjust_ff_dim": False,
+    "block_ffn_dim_multiplier": 0.5,
+    "block_multiple_of": 8,
+    "block_ff_dim": 50,
+  }
+  raw = {"/" + key: dict(typed(value), coverage="uncovered") for key, value in cfg.items()}
+  paths = [p for p in raw if p != "/block_ff_dim"]
+  base = dict(identity, raw=raw)
+  reports: dict[str, dict] = {k: dict(identity, selectors={}) for k in CONTROLS}
+  controls = {
+    "num_heads": selector(
+      cfg, "num_heads", 4, "stored_only", 4, 8, 4, consumer="num_attention_heads"
+    ),
+    "block_auto_adjust_ff_dim": selector(
+      cfg, "block_auto_adjust_ff_dim", False, "inference", 50, True, 16
+    ),
+    "block_ffn_dim_multiplier": selector(
+      cfg, "block_ffn_dim_multiplier", 0.5, "inactive", 50, 2.0, 50, enabled_control=72
+    ),
+    "block_multiple_of": selector(
+      cfg, "block_multiple_of", 8, "inactive", 50, 100, 50, enabled_control=100
+    ),
+  }
+  reports["decoders"].update(
+    checks={"width": {"observed": 50, "status": "verified"}}, selectors=controls
+  )
+  clean = reconcile(base, paths, reports)
+  for key, field in (
+    ("num_heads", "control"),
+    ("block_auto_adjust_ff_dim", "control_effective"),
+    ("block_multiple_of", "control"),
+    ("block_multiple_of", "enabled_control"),
+    ("block_ffn_dim_multiplier", "enabled_control"),
+  ):
+    controls[key][field] += 1
+    with pytest.raises(ValueError, match=key):
+      reconcile(base, paths, reports)
+    controls[key][field] -= 1
+  assert reconcile(base, paths, reports) == clean
+
+
+def test_review_rejects_unsupported_softmax_precision():
+  from config_review import supported_scope
+  from decoder_fields import selector
+
+  key = "attention_softmax_in_fp32"
+  observed = {"sdpa": "unknown", "eager": "float32"}
+  row = {
+    "architecture": "Starcoder2ForCausalLM",
+    "checks": {"layers": {"observed": 32, "status": "verified"}},
+  }
+  evidence = selector(
+    {key: True}, key, True, "stored_only", observed, False, observed.copy(), consumer="softmax"
+  )
+  assert supported_scope("decoders", key, row, evidence, {})
+  for bad in (
+    {"scope": "inference"},
+    {"control_effective": None},
+    {"control": 0},
+    {"consumer": "norm_epsilon"},
+    {
+      "effective": dict(observed, sdpa="float32"),
+      "control_effective": dict(observed, sdpa="float32"),
+    },
+  ):
+    assert not supported_scope("decoders", key, row, dict(evidence, **bad), {})
 
 
 def test_review_checklist_matches_the_frozen_pointer_set():

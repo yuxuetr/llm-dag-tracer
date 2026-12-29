@@ -1187,7 +1187,7 @@ are relative to the matching case in the input matrix. Unmapped entries
 produce exit 1. A link to a derived width or an effective setting
 does not verify the underlying raw inputs individually.
 
-Replay the [291 declarations from the T773 review](calibration/verification.md#t783-results)
+Replay the [291 declarations from the T773 review](calibration/verification.md#t787-results)
 with the pinned configurations, graph directory and checked-in header archives.
 
 ```sh
@@ -1213,6 +1213,24 @@ The command writes the report and exits 1 while any pointer remains
 For example, the stored FP8 scale tensors cannot establish runtime
 activation scaling. Filter the remaining inputs with
 `jq -r '.cases[] | .repo as $r | .items[] | select(.scope=="unresolved") | [$r,.source,.type,(.value|tojson)] | @tsv' review.json`.
+
+To inspect only the [LFM2](calibration/verification.md#t785-results)
+and [StarCoder2](calibration/verification.md#t786-results) controls, run
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --decoders > decoders.json
+jq '.cases[] | select(.row==27) | .selectors | {intermediate_size,block_auto_adjust_ff_dim,tie_embedding}' decoders.json
+```
+
+Each selector pairs the declared value and its observed effect
+(`effective`) with a changed input (`control`) and that run's
+observation (`control_effective`). On LFM2-2.6B, doubling only
+`intermediate_size` leaves the MLP at 10,752 channels. Doubling
+`block_ff_dim` moves it to 21,504. The verifier also checks
+`tie_embedding` against input and output weight identity on LFM2
+and LFM2-MoE. The review counts this pointer once on both original
+and regenerated matrices. StarCoder2-7B exposes the eager softmax
+dtype. Internal SDPA precision stays unknown.
 
 Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
 on the full-depth official meta models.

@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **17/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **18/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T756, conditional arithmetic](#p505--measure-conditional-arithmetic-separately).
+Next is [T757, final reconciliation](#p506--rebuild-and-account-for-every-original-cell).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4475,9 +4475,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P505 — Measure conditional arithmetic separately
 
-**Progress** — **0/1 engine tasks complete** (T756). **P1**
+**Progress** — **1/1 engine tasks complete** (T756). **P1**
 
-- [ ] **T756** *(TODO)* T755. For the 22 Softplus and two binary-mask profiles check both branches, threshold equality and missing inputs with small CPU references. Compare bounds and branch-independent work separately. Keep value-dependent counts unresolved on meta inputs. Never substitute a synthetic branch mix for a release observation.
+- [x] **T756** *(DONE)* T755. For the 22 Softplus and two binary-mask profiles check both branches, threshold equality and missing inputs with small CPU references. Compare bounds and branch-independent work separately. Keep value-dependent counts unresolved on meta inputs. Never substitute a synthetic branch mix for a release observation. — Both builds matched 1,176 Softplus and 122 floating scatter-add calls. All 384 mutations per build failed. The 24 conditional paths remain partial among 476 open checks. [T756](calibration/verification.md#t756-results).
 
 ## P506 — Rebuild and account for every original cell
 

@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **14/16 tasks complete** (T758–T773).
-The P0 and P1 checks and fused work controls are complete.
-Next check invariants across request profiles. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **15/16 tasks complete** (T758–T773).
+Checks through the additional request profiles are complete.
+Next rebuild both matrices and reconcile coverage. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4614,9 +4614,9 @@ in [verification.md](calibration/verification.md).
 
 ## P521 — Check invariants across request profiles
 
-**Progress** — **0/1 engine tasks complete** (T772). **P2**
+**Progress** — **1/1 engine tasks complete** (T772). **P2**
 
-- [ ] **T772** *(TODO)* T762–T771. Compare the same pinned model across batch, length, cache, mode and supported precision changes. Verify unique parameter ownership and aliases remain stable. Recompute active parameters, retained bytes and product counts independently for each path, including saturation, recurrent state and shared modules. Detect wrong batch factors, repeated layer expansion and substitutions between equal-shaped profiles.
+- [x] **T772** *(DONE)* T762–T771. Compare the same pinned model across batch, length, cache, mode and supported precision changes. Verify unique parameter ownership and aliases remain stable. Recompute active parameters, retained bytes and product counts independently for each path, including saturation, recurrent state and shared modules. Detect wrong batch factors, repeated layer expansion and substitutions between equal-shaped profiles. — Both builds verified 142/143 new profiles. RWKV also emits an extra position on batch-two BF16 decode. Each build retained all 37 alias groups. [T772](calibration/verification.md#t772-results).
 
 ## P522 — Rebuild both matrices and reconcile coverage
 

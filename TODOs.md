@@ -2,6 +2,10 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P476–P487](#p476p487-design-and-acceptance) — **0/12 tasks complete** (T727–T738).
+Build an offline verification matrix for each pinned model, field and
+execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
+
 [P452–P475](#p452p475-design-and-acceptance) — **24/24 tasks complete** (T703–T726).
 See the [final audit and unresolved native cases](calibration/verification.md#t726-results).
 
@@ -4059,6 +4063,143 @@ sources, headers and observed numerics. Credit only the scope tested.
 **Progress** — **1/1 engine tasks complete** (T726). **P1**
 
 - [x] **T726** *(DONE)* T725. Repeat T702, all new corruptions and restorations, numerical matrices and six exact-task probes. Audit 69/75 public coverage, 32 conformance reports, old and future readers, Python and Rust regression and the 19 reviewed warnings. Explain every delta. — Each build passed 3,549 Python and 93 Rust tests with 19 unchanged warnings. All 32 conformance reports matched and strict coverage remains 69/75. [T726](calibration/verification.md#t726-results).
+
+## P476–P487 design and acceptance
+
+At `b4a96bf`, [verify.coverage](src/llm_dag_tracer/verify.py) counts
+distinct model, component and field comparisons. A one-field probe
+returned one applicable and one compared for a match, a mismatch, and a
+prefill match paired with a decode mismatch. The aggregate is correct
+for comparison coverage. A reader still needs the result, scope and
+evidence for each individual claim.
+
+Generate a separate, versioned JSON audit from the planned cohorts,
+validated reports and existing independent checks. Keep GraphIR, Model
+Evidence, strict pass criteria and the current coverage API stable.
+Start with a working configuration matrix in T729 and extend it in place.
+Keep card mappings, site policy and private data downstream. Run offline
+without weight payloads or remote model code.
+
+### Matrix identity and decisions
+
+- Plan cells before reading successful results. Identify a release by
+  repository, revision and config digest with its origin. Key a cell by
+  cohort case, release, build, original task, component or parent, field
+  and applicable scope. Use stable layer or port identifiers where needed.
+  Separate prefill, decode and generation. Record batch, input sizes,
+  history, step, dtype, backend and position policy where relevant.
+- List the fields expected for each task and component, with units,
+  required evidence and applicability rules. Map every measurement in
+  the current Model Evidence field table to a check or an explicit gap.
+  Track declaration, effective value and runtime behavior separately.
+  Preserve unknown optional extensions without granting verification.
+- Retain typed expected and observed values, unit, original comparison
+  status, reason, source kind, locator or JSON pointer, input digests
+  and framework versions. Preserve conflicting values and provenance.
+  Two derivations of one declaration count as one source.
+- Require an independent match for `verified`. Keep `mismatch` and
+  `conflict` distinct. Use `partial` for an identified subset with known
+  gaps, `unknown` for missing proof, `unsupported` for an unavailable
+  check and `not_applicable` only with evidence of inactivity. For the
+  same claim retain contradictions even when another check matches.
+  Reject invalid bindings before scoring. A model pass grants no field
+  credit. An observed zero, a missing value and an inactive field differ.
+- Publish status counts, excluded cases and reasons alongside every
+  denominator. For each field group divide verified cells by planned
+  cells less proven inapplicable cells and explicit cohort exclusions.
+  Keep missing, unsupported, partial and conflicting cells in scope.
+  Report an empty denominator as unavailable. Show comparison coverage
+  separately. Require all applicable required cells to be verified before
+  calling a particular profile complete.
+
+### Baselines to reproduce per build
+
+| Audit scope | Expected reconciliation | First task |
+| --- | --- | --- |
+| [Public releases](calibration/verification.md#t726-results) | 20 + 56 pins, one gated exclusion, 69/75 native passes, six unresolved | T727 |
+| [Architecture audit](calibration/verification.md#t509-results) | (29 reference + 69 public components) × 17 fields = 1,666. Reconcile 1,061 declaration matches, 158 supplemental matches, 440 inactive and seven unknown | T729 |
+| [Checkpoint audit](calibration/verification.md#t726-results) | 69 native captures with no header observations. Separate archive comparison gives 62 agreements, four discrepancies and three missing | T731 |
+| [Numerical controls](calibration/verification.md#t725-results) | 139/145 on lock and 141/145 on source. Isolated patch copies each pass 145/145 | T735 |
+
+Use the [field and source rules](docs/model-evidence-v1.md#field-and-source-matrix).
+The 17 fields in [evidence_mutations](tests/evidence_mutations.py) and the
+[declaration matrix](docs/model-evidence-v1.md#declaration-matrix) differ.
+Keep their field lists and populations explicit. For each task first
+demonstrate a failing case, then check a clean input, a single change,
+missing evidence, restoration and an unaffected neighbor. Record the
+commands and measured deltas in [verification.md](calibration/verification.md).
+
+## P476 — Fix the model and component denominators
+
+**Progress** — **0/1 engine tasks complete** (T727). **P0**
+
+- [ ] **T727** *(TODO)* T726. Enumerate both manifests with [load_pins](tests/generative_cohort.py) before joining reports. Preserve the gated Llama exclusion, all six original task failures with their actual stage per build, and every planned component. Track [reference fixtures](tests/test_upstream.py) separately, including reports with null model IDs. Reject duplicate cases and foreign revisions. Removing a passing report must expose a gap without shrinking the plan.
+
+## P477 — Define field identity and evidence decisions
+
+**Progress** — **0/1 engine tasks complete** (T728). **P0**
+
+- [ ] **T728** *(TODO)* T727. Document the field list and JSON record. Map existing evidence states and verifier rows to the decisions above. Bind sources with the existing locks and most specific evidence pointers. Test zero, false, null, omitted legacy fields, aliases, incomparable scopes and conflicting observations. A matching prefill and mismatching decode must yield two independently addressable cells.
+
+## P478 — Produce the first configuration matrix
+
+**Progress** — **0/1 engine tasks complete** (T729). **P0**
+
+- [ ] **T729** *(TODO)* T728. Emit per-component JSON for the nine dimensions and eight semantic fields using original declarations, effective defaults and independent official module checks. Reconcile the 1,666 historical positions separately from unresolved releases and additional fields such as RoPE scaling. Locate five unknown context limits in public captures and two in reference fixtures. Reject tokenizer substitutions and keep declared, tested and maximum context distinct.
+
+## P479 — Verify task, layer and parameter fields
+
+**Progress** — **0/1 engine tasks complete** (T730). **P0**
+
+- [ ] **T730** *(TODO)* T729. Compare declared and resolved classes, original layer schedules, representatives, unique parameters, role counts, tied objects, buffers and active counts with full-depth meta inventories. Preserve parent projections, heads and cross-component sharing. Reconcile 2,770 layer labels and 28 tied versus 41 independent output pairs. Reject equal-total swaps and duplicated parent contributions.
+
+## P480 — Reconcile checkpoint fields independently
+
+**Progress** — **0/1 engine tasks complete** (T731). **P0**
+
+- [ ] **T731** *(TODO)* T730. Join [checkpoint_cohort](tests/checkpoint_cohort.py) by exact release and digest. Separate shapes, storage dtype, tensor ranges, shard ownership and declared index bytes. Localize the R1, V3 and V3.2 size conflicts and SmolLM-135M dtype conflict. Preserve distinct reasons for missing RWKV, Nemotron Mini and dots.llm1.base evidence. A valid shape must survive a dtype-only conflict.
+
+## P481 — Qualify graph paths and cache fields
+
+**Progress** — **0/1 engine tasks complete** (T732). **P0**
+
+- [ ] **T732** *(TODO)* T731. Bind the 69 original graph pairs by exact bytes. Verify ordered I/O, shapes, dtypes, attention or recurrent paths, router policy, cache layout, per-layer growth and fixed state. Reproduce batch one with eight prompt tokens and one decode token at history 13. Reject swapped modes, altered history and missing ports. Preserve the single-row RWKV pass alongside failures at batches two and three.
+
+## P482 — Separate measured and partial computation
+
+**Progress** — **0/1 engine tasks complete** (T733). **P0**
+
+- [ ] **T733** *(TODO)* T732. Record traced and expanded MAC-based work, other scalar operations, activation bytes, units and operator coverage per path. Separate theoretical expert slots from observed visits. Reconcile [operator_gaps](tests/operator_gaps.py) across 69 public and 32 reference reports, 108 prefill and 71 decode paths. Retain 75 opaque sites with unknown kernel FLOPs. Reject a false complete total.
+
+## P483 — Preserve evidence for all six unresolved tasks
+
+**Progress** — **0/1 engine tasks complete** (T734). **P0**
+
+- [ ] **T734** *(TODO)* T733. Attach [T719–T724](calibration/verification.md#t719-results) evidence by exact release and checked field. Cover V4.1 Flash parent and kernel gaps, OCR and Unlimited SVG vision and continuation, OpenELM layer and cache schedules, xLSTM CPU versus Triton and Phi MoE class and position conflicts. Reject OCR/SVG cross-use and fallback promotion. All six must retain their native blockers while independent matches remain visible.
+
+## P484 — Bind numerical results to tested profiles
+
+**Progress** — **0/1 engine tasks complete** (T735). **P1**
+
+- [ ] **T735** *(TODO)* T734. Record reference, seed, precision, tolerance, actual error and tested steps when available. Keep synthetic family controls, release-specific probes, patched copies and native runs in separate groups. Reconcile T725 and separately replay T714–T724 controls. Show RWKV batch, Qwen2.5-VL version and Bamba implicit versus explicit position differences. Reject transferring synthetic success to trained logits.
+
+## P485 — Expose reproducible model and field views
+
+**Progress** — **0/1 engine tasks complete** (T736). **P1**
+
+- [ ] **T736** *(TODO)* T735. Document one offline command to generate deterministic JSON and inspect a release, field, profile or unresolved reason. Derive both model and field summaries from the same cells. Reconcile totals across views, cover empty and all-inactive selections, and fail explicit required-field checks on missing evidence. Include a mixed-result example with links back to the exact observations.
+
+## P486 — Detect lost evidence and changed verdicts
+
+**Progress** — **0/1 engine tasks complete** (T737). **P1**
+
+- [ ] **T737** *(TODO)* T736. Compare matrices by stable keys using the existing [drift checks](tests/evidence_drift.py) where applicable. Detect removed releases, fields, sources and modes, changed values or status, and unjustified exclusions. Report build and revision differences explicitly. Fail on unexplained regressions even when aggregate counts match. Reordering inputs and restoring the original must recover the baseline.
+
+## P487 — Audit both builds and publish reproduction steps
+
+**Progress** — **0/1 engine tasks complete** (T738). **P1**
+
+- [ ] **T738** *(TODO)* T737. Rebuild from clean offline inputs on the locked and pinned source environments. Repeat T726, reconcile all populations above and independently recount each status from emitted cells. Check deterministic reruns within each build, explain cross-build deltas, exercise tampering and restoration, and run Python, Rust and reader compatibility gates. List remaining gaps by release, field, cause and evidence needed to resolve them.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

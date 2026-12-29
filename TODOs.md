@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **6/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **7/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4167,9 +4167,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P482 — Separate measured and partial computation
 
-**Progress** — **0/1 engine tasks complete** (T733). **P0**
+**Progress** — **1/1 engine tasks complete** (T733). **P0**
 
-- [ ] **T733** *(TODO)* T732. Record traced and expanded MAC-based work, other scalar operations, activation bytes, units and operator coverage per path. Separate theoretical expert slots from observed visits. Reconcile [operator_gaps](tests/operator_gaps.py) across 69 public and 32 reference reports, 108 prefill and 71 decode paths. Retain 75 opaque sites with unknown kernel FLOPs. Reject a false complete total.
+- [x] **T733** *(DONE)* T732. Record traced and expanded MAC-based work, other scalar operations, activation bytes, units and operator coverage per path. Separate theoretical expert slots from observed visits. Reconcile [operator_gaps](tests/operator_gaps.py) across 69 public and 32 reference reports, 108 prefill and 71 decode paths. Retain 75 opaque sites with unknown kernel FLOPs. Reject a false complete total. — Both builds recounted all 179 paths. All 75 opaque sites retain unknown FLOPs. [T733](calibration/verification.md#t733-results).
 
 ## P483 — Preserve evidence for all six unresolved tasks
 

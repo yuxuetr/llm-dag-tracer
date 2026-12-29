@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P541–P545](#p541p545-design-and-acceptance) — **2/5 tasks complete** (T792–T796).
+[P541–P545](#p541p545-design-and-acceptance) — **3/5 tasks complete** (T792–T796).
 Check generation, attention placement and mixer settings for Bamba,
 Nemotron H and Zamba across 12 declarations.
 
@@ -4884,9 +4884,9 @@ or cache tests fail after an upstream change.
 
 ## P543 — Resolve Zamba attention placement
 
-**Progress** — **0/1 engine tasks complete** (T794). **P0**
+**Progress** — **1/1 engine tasks complete** (T794). **P0**
 
-- [ ] **T794** *(TODO)* T793. Test period and offset with the explicit block list and after removing it. Check original attention owners against an independent schedule and reject missing, stale or reordered evidence.
+- [x] **T794** *(DONE)* T793. Test period and offset with the explicit block list and after removing it. Check original attention owners against an independent schedule and reject missing, stale or reordered evidence. — Both selectors are overridden. 43 inputs remain. [T794](calibration/verification.md#t794-results).
 
 ## P544 — Check hybrid mixer controls
 

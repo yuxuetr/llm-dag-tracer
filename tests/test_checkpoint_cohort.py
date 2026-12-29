@@ -170,6 +170,8 @@ def test_dtype_conflict_still_requires_storage_and_active_counts(tmp_path):
       storage_delta(cfg, archive, dict(inventory, **edit))
   with pytest.raises(ValueError, match="storage"):
     storage_delta(dict(cfg, dtype="float32"), archive, inventory)
+  with pytest.raises(ValueError, match="SmolLM storage"):
+    storage_delta({k: v for k, v in cfg.items() if k != "torch_dtype"}, archive, inventory)
   for field in ("active_param_count_incl_embedding", "active_param_count_excl_embedding"):
     total = getattr(graph.summary, field)
     setattr(graph.summary, field, total + 1)

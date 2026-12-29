@@ -22285,3 +22285,28 @@ after the native expansion disagreed with each isolated row. Both
 isolated patch copies matched every permutation including state.
 Each build passed 50 native tests and two patched cases. The synthetic
 control gives no credit to the original task. Both gaps remain.
+
+### T741 results
+
+At `e1f3b11` changing just the last tensor in the row 16 header to
+BF16 left its four-byte span untouched. Both builds marked storage
+bytes verified and incorrectly blamed shape. The audit now checks
+width × element count against offsets and retains the names of invalid
+ranges even when errors cancel. Unknown widths cannot earn a pass.
+
+```sh
+python -m pytest -q tests/test_verification_matrix.py tests/test_checkpoint_cohort.py \
+  tests/test_sharded_headers.py -k "smollm or dtype_conflict or storage_disagreements or verification_matrix"
+```
+
+Each build passed 33 cases. All 272 physical names, shapes and contiguous
+ranges matched 134,515,008 FP32 elements and 538,060,032 bytes. The
+declaration, official meta parameters and both trace dtypes are BF16.
+Adjusting the final span restored the byte check in the synthetic control.
+Removing the declaration invalidated that explanation. The pinned dtype
+discrepancy remains until the publisher clarifies its scope.
+
+Replayed `checkpoint` for rows 16 and 18 with T738's paired headers.
+SmolLM2-360M retained 290 BF16 tensors. Recomputing `storage_cells`
+for the other 64 archived inventories and comparing the complete
+matrices with `matrix_delta` found no changes on either installation.

@@ -223,7 +223,7 @@ def test_storage_disagreements_are_local():
     "header_sha256": "a" * 64,
     "storage_bytes": 300,
     "issues": {},
-    "dtype_breakdown": [{"dtype": "float32", "bytes": 300}],
+    "dtype_breakdown": [{"dtype": "float32", "bytes": 300, "param_count": 75}],
     "shards": 2,
   }
   pair: dict = {
@@ -239,7 +239,12 @@ def test_storage_disagreements_are_local():
   assert set(clean.values()) == {"verified"}
   inventory["issues"] = {"projection": ["dtype"]}
   assert statuses() == dict(clean, storage_dtype="mismatch")
+  inventory["issues"] = {"early": ["bytes"], "late": ["bytes"]}
+  assert statuses() == dict(clean, storage_bytes="mismatch")
   inventory["issues"] = {}
+  inventory["dtype_breakdown"][0]["dtype"] = "unknown"
+  assert statuses() == dict(clean, storage_bytes="unknown")
+  inventory["dtype_breakdown"][0]["dtype"] = "float32"
   pair["index"]["total_size"] = 600
   assert statuses() == dict(clean, index_total_size="conflict")
   del pair["index"]["total_size"]
@@ -251,6 +256,53 @@ def test_storage_disagreements_are_local():
     "index_total_size"
   ] == "not_applicable"
   assert {c["status"] for c in matrix.storage_cells(None, "missing_indexed_shards")} == {"unknown"}
+
+
+def test_smollm_header_ranges_are_independent_of_dtype_claims(tmp_path):
+  import math
+
+  from test_sharded_headers import SMOL, full_inventory, paired_header, unpack_pair
+
+  from llm_dag_tracer.verify import compare_header
+
+  raw, path, lock = unpack_pair(tmp_path, SMOL)
+  model, tensors = full_inventory(path, SMOL)
+  header = paired_header(path, lock)
+  assert isinstance(header, bytes)
+  data = json.loads(header)
+  entries = {k: v for k, v in data.items() if k != "__metadata__"}
+  assert entries.keys() == tensors.keys() and len(entries) == 272
+  assert json.loads(raw)["torch_dtype"] == "bfloat16"
+  offset = 0
+  for name in sorted(entries, key=lambda k: entries[k]["data_offsets"][0]):
+    entry = entries[name]
+    assert entry["shape"] == list(model.get_parameter(name).shape)
+    assert entry["dtype"] == "F32" and tensors[name][1] == "bfloat16"
+    end = offset + 4 * math.prod(entry["shape"])
+    assert entry["data_offsets"] == [offset, end]
+    offset = end
+  assert offset == 538_060_032 == lock["header"]["file_size"] - 8 - len(header)
+
+  def cells() -> dict[str, dict]:
+    expected = {k: (shape, dtype) for k, (shape, dtype) in tensors.items()}
+    inv = compare_header(json.dumps(data).encode(), expected)
+    return {c["field"]: c for c in matrix.storage_cells({"inventory": inv})}
+
+  original = cells()
+  assert original["storage_dtype"]["comparisons"][0]["observed"] == sorted(entries)
+  assert original["tensor_shapes"]["status"] == original["storage_bytes"]["status"] == "verified"
+  last = max(entries, key=lambda k: entries[k]["data_offsets"][1])
+  entries[last]["dtype"] = "BF16"
+  bad = cells()
+  assert bad["storage_bytes"]["status"] == "mismatch"
+  assert bad["storage_bytes"]["tensors"] == [last]
+  assert bad["tensor_shapes"]["status"] == "verified"
+  assert bad["storage_dtype"]["comparisons"][0]["observed"] == sorted(entries.keys() - {last})
+  entries[last]["data_offsets"][1] -= 2 * math.prod(entries[last]["shape"])
+  assert cells()["storage_bytes"]["status"] == "verified"
+  entries[last]["data_offsets"][1] = offset
+  entries[last]["dtype"] = "F32"
+  assert cells() == original
 
 
 def test_graph_bytes_bound_at_capture(tmp_path, monkeypatch):

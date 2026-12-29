@@ -23,7 +23,7 @@ from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
 from llm_dag_tracer import GraphIR, arithmetic
 from llm_dag_tracer.causal_inventory import full_model
-from llm_dag_tracer.schema import ParamBreakdown, read_json_unique
+from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
 from llm_dag_tracer.semantics import check_paths
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
@@ -402,18 +402,28 @@ def storage_cells(pair: dict | None, reason: str = "missing_pair"):
       if expected != observed:
         status = "conflict"
     elif field == "storage_bytes":
-      expected = sum(row["bytes"] for row in inv["dtype_breakdown"])
+      # The per-dtype byte totals and storage_bytes both come from the offsets.
+      # Use the stored shapes and widths as the independent side instead.
+      stats = inv["dtype_breakdown"]
+      if not stats or any(
+        row["dtype"] not in _DTYPE_BYTES or "param_count" not in row for row in stats
+      ):
+        yield dict(result, status="unknown", reason="missing_storage_width_or_count")
+        continue
+      bits = sum(row["param_count"] * int(_DTYPE_BYTES[row["dtype"]] * 8) for row in stats)
+      expected, remainder = divmod(bits, 8)
       observed = inv["storage_bytes"]
+      invalid = sorted(k for k, issues in inv["issues"].items() if "bytes" in issues)
+      if invalid or remainder or sum(row["bytes"] for row in stats) != observed:
+        status = "mismatch"
+        result.update(reason="invalid_storage_ranges", tensors=invalid)
     elif field == "shard_ownership":
       expected = pair["index"]["shards"]
       observed = inv["shards"]
     else:
       source = "framework_model:stored_tensors"
-      observed = sorted(
-        k
-        for k, issues in inv["issues"].items()
-        if any((issue == "dtype") == (field == "storage_dtype") for issue in issues)
-      )
+      relevant = {"dtype"} if field == "storage_dtype" else {"shape", "missing", "unexpected"}
+      observed = sorted(k for k, issues in inv["issues"].items() if relevant.intersection(issues))
     if status == "match" and expected != observed:
       status = "mismatch"
     result.update(status="verified" if status == "match" else status)
@@ -429,7 +439,7 @@ def storage_cells(pair: dict | None, reason: str = "missing_pair"):
         "reason": {
           "match": "exact",
           "conflict": "index_range_disagreement",
-          "mismatch": "different_value",
+          "mismatch": result.get("reason", "different_value"),
         }[status],
         "evidence": {"header_sha256": inv["header_sha256"], "shards": inv.get("shards", 1)},
       }

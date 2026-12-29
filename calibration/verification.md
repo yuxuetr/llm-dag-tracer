@@ -24288,3 +24288,29 @@ setting as inactive. In a separate unsupported control, setting
 with eight tokens and cache enabled raised `IndexError` in
 `load_balancing_loss_func` on the empty tuple in both versions.
 Do not require or credit that control as a valid task return.
+
+### T780 results
+
+On both T773 builds run `python -m pytest -q tests/test_config_inventory.py`
+and `python -m pytest -q tests/test_sharded_headers.py -k deepseek_fp8_release`.
+All nine inventory tests and the three release cases passed. Ruff
+and Pyright passed on both changed files. For each row from
+`config_inventory.pinned_cases(matrix["cases"])` run
+`config_review.storage_fields(row)`, also run by the review CLI.
+
+Rows 09, 14 and 15 independently reproduced 45,808, 45,808 and
+45,932 E4M3 weight / F32 scale pairs from their pinned 163-shard
+indexes. For each axis of length d with n scales, intersect integer
+block widths from ceil(d/n) through floor((d−1)/(n−1)), with no upper
+bound when n=1. Each release leaves exactly 128 on each axis.
+A synthetic 1,024 to 32 grid permits both 32 and 33. The extra
+65 to 3 observation eliminates 33. Missing, ambiguous and inconsistent
+evidence all fail. This avoids relying on the config alone.
+
+Per release credit only the two block dimensions, stored FP8 method,
+E4M3 format and one complete appended block with its own eh_proj.
+The 15 storage comparisons leave all three existing byte conflicts
+in place. The three dynamic activation schemes and row 15's ue8m0
+scale encoding stay open. F32 header types cannot establish scale
+values. No runtime quantization, token acceptance or learned-weight
+claim follows from this check.

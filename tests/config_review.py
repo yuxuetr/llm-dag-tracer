@@ -5,18 +5,28 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import attention_fields
 import cache_profiles
 import config_inventory
+from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
 from position_fields import position_fields
 from router_fields import router_fields
 
+from llm_dag_tracer.repo_probe import header_inventory_sha256, read_indexed_safetensors
 from llm_dag_tracer.schema import read_json_unique
 from llm_dag_tracer.verify import _same_value
 
 IDENTITY = ("row", "repo", "revision", "sha256", "architecture", "report_sha256", "provenance")
 CONTROLS = {
+  "storage": {
+    "num_nextn_predict_layers",
+    "quantization_config/quant_method",
+    "quantization_config/fmt",
+    "quantization_config/weight_block_size/0",
+    "quantization_config/weight_block_size/1",
+  },
   "cache": {"use_sliding_window", "max_window_layers"},
   "positions": {
     "no_rope_layers",
@@ -36,6 +46,85 @@ CONTROLS = {
 }
 
 
+def fp8_block_size(pairs) -> list[int]:
+  """Intersect integer solutions of ceil(weight_axis / block) = scale_axis."""
+  lower = [1, 1]
+  upper = [float("inf"), float("inf")]
+  for weight, scale in pairs:
+    if len(weight) != 2 or len(scale) != 2:
+      raise ValueError("wrong FP8 block rank")
+    for i, (d, n) in enumerate(zip(weight, scale)):
+      if type(d) is not int or type(n) is not int or not 0 < n <= d:
+        raise ValueError("invalid FP8 block dimensions")
+      lower[i] = max(lower[i], (d + n - 1) // n)
+      if n > 1:
+        upper[i] = min(upper[i], (d - 1) // (n - 1))
+  if lower != upper:
+    raise ValueError("ambiguous or inconsistent FP8 block dimensions")
+  return lower
+
+
+def storage_fields(case: dict) -> dict:
+  repo = case["repo"]
+  if repo not in DEEPSEEK_FP8:
+    return {"selectors": {}}
+  with TemporaryDirectory() as tmp:
+    raw, index, lock = unpack_pair(Path(tmp), repo)
+    if lock["revision"] != case["revision"] or hashlib.sha256(raw).hexdigest() != case["sha256"]:
+      raise ValueError(f"{repo}: wrong storage identity")
+    spec = lock["header"]
+    archive = read_indexed_safetensors(
+      index,
+      index_sha256=spec["sha256"],
+      shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+    )
+  config = read_json_unique(raw)
+  evidence = case["archive"]
+  inventory = evidence["inventory"]
+  tensors = archive.tensors
+  digest = header_inventory_sha256(tensors)
+  if (
+    spec["sha256"] != evidence["index_sha256"]
+    or digest != inventory["header_sha256"]
+    or archive.parsed_shards != inventory["shards"]
+    or not _same_value(storage_delta(config, archive, inventory), evidence["storage_delta"], "")
+  ):
+    raise ValueError(f"{repo}: stale storage evidence")
+
+  # The complete layout check above authenticates every E4M3 weight and F32 scale.
+  block = fp8_block_size(
+    (entry.shape, tensors[k + "_scale_inv"].shape)
+    for k, entry in tensors.items()
+    if entry.dtype == "float8_e4m3fn"
+  )
+  predictors = [k for k in tensors if k.endswith(".eh_proj.weight")]
+  quant = config["quantization_config"]
+  observed = {
+    "num_nextn_predict_layers": (config["num_nextn_predict_layers"], len(predictors)),
+    "quantization_config/quant_method": (quant["quant_method"], "fp8"),
+    "quantization_config/fmt": (quant["fmt"], "e4m3"),
+    **{
+      f"quantization_config/weight_block_size/{i}": (quant["weight_block_size"][i], width)
+      for i, width in enumerate(block)
+    },
+  }
+  return {
+    "header_sha256": digest,
+    "index_sha256": spec["sha256"],
+    "pairs": inventory["quant_aux_tensor_count"],
+    "selectors": {
+      path: {
+        "source": "/" + path,
+        "expected": value,
+        "observed": actual,
+        "status": "verified" if _same_value(value, actual, "") else "mismatch",
+        "scope": "storage",
+      }
+      for path, (value, actual) in observed.items()
+    },
+  }
+
+
 def checklist() -> dict:
   # Freeze only the input pointers. Values come from the pinned config bytes.
   path = Path(__file__).parent / "fixtures/t773-config-review.json"
@@ -50,7 +139,7 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
     row = reports[name]
     if any(not _same_value(base[k], row.get(k), "") for k in IDENTITY):
       raise ValueError(f"{repo}: different {name} source")
-    expected = {p[1:] for p in pointers if p[1:].split("/")[0] in keys}
+    expected = {p[1:] for p in pointers if p[1:] in keys or p[1:].split("/")[0] in keys}
     if expected != row["selectors"].keys():
       raise ValueError(f"{repo}: wrong {name} selectors {expected ^ row['selectors'].keys()}")
 
@@ -74,7 +163,12 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
         item["audit"] is not None
         or check.get("source") != path
         or check.get("status") != "verified"
-        or check.get("scope") not in ("inference", "inactive", "stored_only", "overridden")
+        or check.get("scope")
+        not in (
+          ("storage",)
+          if name == "storage"
+          else ("inference", "inactive", "stored_only", "overridden")
+        )
         or any(
           k not in check or not _same_value(raw["value"], check[k], "")
           for k in ("expected", "observed")
@@ -91,6 +185,12 @@ def review(matrix: dict, cache: Path, graphs: Path) -> dict:
   inventory = config_inventory.audit(matrix, cache)
   # Recompute from pinned inputs so an old supplemental verdict cannot supply credit.
   runs = {
+    "storage": {
+      "cases": [
+        {**case, "row": i, **storage_fields(case)}
+        for i, case in enumerate(config_inventory.pinned_cases(matrix["cases"]), 1)
+      ]
+    },
     "cache": cache_profiles.audit(matrix, cache),
     "positions": attention_fields.audit(matrix, cache, graphs, inspect=position_fields),
     "routers": attention_fields.audit(matrix, cache, graphs, inspect=router_fields),

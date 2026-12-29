@@ -11,6 +11,30 @@ from generative_cohort import load_pins
 from matrix_controls import observation
 
 
+def test_fp8_grid_requires_unique_block_dimensions():
+  from config_review import fp8_block_size
+
+  assert fp8_block_size([([1024, 1024], [32, 64]), ([65, 3], [3, 1])]) == [32, 16]
+  for shapes in (
+    [],
+    [([128, 128], [1, 1])],
+    [([1024, 1024], [32, 64]), ([35, 3], [2, 1])],  # Axis zero admits 32 and 33.
+    [([1024, 1024], [32, 64]), ([35, 3], [1, 1])],
+    [([1024, 1024], [32, 64]), ([35, 3], [2, 0])],
+    [([1024, 1024], [32, 64]), ([35, 3], [2, True])],
+  ):
+    with pytest.raises(ValueError, match="block"):
+      fp8_block_size(shapes)
+
+
+def test_storage_review_rejects_a_different_pin():
+  from config_review import storage_fields
+
+  assert storage_fields({"repo": "other"}) == {"selectors": {}}
+  with pytest.raises(ValueError, match="identity"):
+    storage_fields({"repo": "deepseek-ai/DeepSeek-R1", "revision": "0" * 40, "sha256": "a" * 64})
+
+
 def test_review_requires_localized_typed_evidence_and_same_build():
   from copy import deepcopy
 
@@ -49,6 +73,7 @@ def test_review_requires_localized_typed_evidence_and_same_build():
   }
   cache = dict(identity, selectors=selectors)
   reports: dict = {
+    "storage": dict(identity, selectors={}),
     "cache": cache,
     "positions": dict(identity, selectors={}),
     "routers": dict(identity, selectors={}),
@@ -83,6 +108,34 @@ def test_review_requires_localized_typed_evidence_and_same_build():
   with pytest.raises(ValueError):
     reconcile(base, list(raw), dict(reports, routers=cache))
   assert reconcile(base, list(raw), reports) == clean
+
+  block = "quantization_config/weight_block_size/0"
+  activation = "quantization_config/activation_scheme"
+  raw["/" + block] = {"type": "int", "value": 128, "coverage": "uncovered"}
+  raw["/" + activation] = {"type": "str", "value": "dynamic", "coverage": "uncovered"}
+  storage = reports["storage"]["selectors"]
+  storage[block] = {
+    "source": "/" + block,
+    "expected": 128,
+    "observed": 128,
+    "scope": "storage",
+    "status": "verified",
+  }
+  items = reconcile(base, list(raw), reports)
+  assert [item["scope"] for item in items[-2:]] == ["storage", "unresolved"]
+  storage[block]["scope"] = "inference"
+  with pytest.raises(ValueError, match="unproven"):
+    reconcile(base, list(raw), reports)
+  storage[block]["scope"] = "storage"
+  storage[activation] = {
+    "source": "/" + activation,
+    "expected": "dynamic",
+    "observed": "dynamic",
+    "scope": "storage",
+    "status": "verified",
+  }
+  with pytest.raises(ValueError, match="wrong storage selectors"):
+    reconcile(base, list(raw), reports)
 
 
 def test_review_checklist_matches_the_frozen_pointer_set():

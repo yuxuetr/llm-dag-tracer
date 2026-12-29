@@ -650,7 +650,11 @@ from the rednote-hilab capture, which remains unpaired.
 In paired mode, [`archive_unavailable`](calibration/verification.md#t511-results)
 records `missing_indexed_shards` for that capture and
 `no_safetensors` for the reviewed RWKV and Nemotron Mini revisions.
-These reasons are tied to the original release listings.
+The paired audit and verification matrix include the pinned [file listings](tests/fixtures/headers/unpaired)
+under `archive_gap`. For Dots, `missing_shards` names all 67 files absent
+from the original listing. For Nemotron Mini and RWKV, `files` gives
+container sizes. Tensor spans, dtypes and index applicability remain
+unknown for both releases.
 These checks establish geometry and storage. Learned values remain untested.
 Omit both flags to audit original coverage without a graph archive.
 

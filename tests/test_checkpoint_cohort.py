@@ -346,9 +346,64 @@ def test_unavailable_archives_require_reviewed_revisions():
     "rednote-hilab/dots.llm1.base": "missing_indexed_shards",
   }
   for pin in pins:
-    for change in ({"revision": "0" * 40}, {"repo": SMOL}):
+    for change in ({"revision": "0" * 40}, {"repo": SMOL}, {"sha256": "0" * 64}):
       with pytest.raises(ValueError, match="unreviewed"):
         unavailable_archive({**pin, **change})
+
+
+@pytest.mark.parametrize(
+  "family,entries,container_bytes", [("nemotron", 11, 8_381_129_342), ("rwkv", 8, 677_440_778)]
+)
+def test_missing_safetensors_cannot_use_meta_or_converted_files(
+  tmp_path, monkeypatch, family, entries, container_bytes
+):
+  import json
+
+  import checkpoint_cohort as cohort
+  import verification_matrix as matrix
+
+  pin = next(p for p in load_pins() if p["family"] == family)
+  gap = cohort.unavailable_archive(pin)
+  files = gap["files"]
+  assert len(files) == entries and files["pytorch_model.bin"] == container_bytes
+  if family == "nemotron":
+    assert files["nemo/nemotron-mini-4b-instruct.nemo"] == 8_386_488_320
+  assert not any(".safetensors" in filename for filename in files)
+  assert gap["reason"] == "no_safetensors"
+
+  # A local conversion cannot supply an observation for the original revision.
+  name = pin["repo"].split("/")[-1].lower()
+  (tmp_path / (name + ".json")).write_text('{"source":"converted"}')
+  doc = {
+    "components": [
+      {
+        "traces": [
+          {"mode": mode, "weights": {"status": "unavailable"}} for mode in ("prefill", "decode")
+        ]
+      }
+    ]
+  }
+  case: dict = dict(pin, cohort="public", cells=[])
+  matrix.checkpoint(case, doc, tmp_path / "unused", tmp_path)
+  assert case["archive_gap"] == gap and "archive" not in case
+  assert {r["field"] for r in case["cells"]} == matrix.STORAGE.keys()
+  assert all(
+    r["status"] == "unknown" and r["reason"] == "no_safetensors" and not r["comparisons"]
+    for r in case["cells"]
+  )
+
+  filename = pin["repo"].replace("/", "--") + ".json"
+  raw = (cohort.HEADERS / "unpaired" / filename).read_bytes()
+  monkeypatch.setattr(cohort, "HEADERS", tmp_path)
+  (tmp_path / "unpaired").mkdir()
+  path = tmp_path / "unpaired" / filename
+  changed = json.loads(raw)
+  changed["files"]["model.safetensors"] = changed["files"].pop("pytorch_model.bin")
+  path.write_text(json.dumps(changed))
+  with pytest.raises(ValueError, match="unreviewed"):
+    cohort.unavailable_archive(pin)
+  path.write_bytes(raw)
+  assert cohort.unavailable_archive(pin) == gap
 
 
 def test_dots_missing_shards_are_bound_to_the_original_listing(tmp_path):
@@ -364,8 +419,6 @@ def test_dots_missing_shards_are_bound_to_the_original_listing(tmp_path):
   from llm_dag_tracer.schema import read_json_unique
 
   pin = next(p for p in load_pins() if p["family"] == "dots1")
-  with pytest.raises(ValueError, match="unreviewed"):
-    unavailable_archive(dict(pin, sha256="0" * 64))
   gap = unavailable_archive(pin)
   assert gap["missing_shards"] == [f"model-{i:05}-of-00067.safetensors" for i in range(1, 68)]
   assert gap["indexed_tensors"] == 24_231 and gap["listed_shards"] == []

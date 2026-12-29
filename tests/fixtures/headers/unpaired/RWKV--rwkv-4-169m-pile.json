@@ -1,0 +1,16 @@
+{
+  "repo": "RWKV/rwkv-4-169m-pile",
+  "revision": "46bdc280eb97b6141d5d51a935e0c4870ecaefcc",
+  "sha256": "2bc1d10594c235cf3e6553a48d9d25a1ee2dfa8b21c8dc860a3eabf4cd9d40ff",
+  "listing_sha256": "857b512e31a0a4e218bb55f7c9fbad72ec6ff90fbb366f36d77938260cf843c5",
+  "files": {
+    ".gitattributes": 1477,
+    "README.md": 5303,
+    "config.json": 521,
+    "generation_config.json": 116,
+    "pytorch_model.bin": 677440778,
+    "special_tokens_map.json": 99,
+    "tokenizer.json": 2113738,
+    "tokenizer_config.json": 264
+  }
+}

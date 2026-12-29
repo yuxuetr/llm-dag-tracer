@@ -1,5 +1,6 @@
 # Safetensors JSON padding is part of the recorded byte range and SHA-256.
 tests/fixtures/headers/*.json binary
+tests/fixtures/headers/unpaired/*.json text eol=lf
 # Keep both release files byte-identical on autocrlf checkouts.
 tests/fixtures/upstream/deepseek-v41-flash/**/config.json -text
 tests/fixtures/upstream/openelm-270m/config.json -text

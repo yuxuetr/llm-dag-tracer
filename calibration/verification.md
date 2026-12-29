@@ -22581,3 +22581,31 @@ complete inventory. Both builds passed 38 tests and Pyright. Replaying
 `checkpoint` on rows 39, 58, 59 and 60 against T747 changed only the
 three unpaired cases' diagnostic metadata in `matrix_delta`. All cell
 verdicts stayed fixed. 476 original checks remain open.
+
+### T750 results
+
+Replayed the full T457 file lists against the original config blobs.
+Project the response's `id`, `sha` and all sibling names and sizes, and
+record both the response and raw config SHA-256. The offline reader
+now verifies the digest of this projection and binds the configuration,
+repository and revision before reporting any of the three gaps.
+
+| Row | Listed files | pytorch_model.bin bytes | Full meta parameter bytes |
+| --- | ---: | ---: | ---: |
+| 39, Nemotron Mini | 11 | 8,381,129,342 | 8,381,018,112 |
+| 60, RWKV | 8 | 677,440,778 | 677,369,856 |
+
+For each bound config use `sum(p.nbytes for p in full_model(config).parameters())`.
+Neither difference establishes the stored tensor ranges or their dtypes.
+Nemotron Mini additionally lists an 8,386,488,320-byte NeMo container.
+Neither listing contains a Safetensors file or index. No container was
+downloaded or deserialized. A name and a size cannot prove the internal
+format, shape table, shard ownership or index inactivity. All ten fields
+retain `no_safetensors` pending an independently bound inventory.
+
+Run `python tests/check_warnings.py -q tests/test_checkpoint_cohort.py tests/test_verification_matrix.py tests/test_sharded_headers.py`.
+Both installations passed 198 tests and Pyright. Alternate revisions,
+changed config hashes and same-count file substitutions failed. Local
+conversion reports supplied no credit. Restored projections passed.
+Repeat T749's four-case replay. Only rows 39 and 60 gained file details
+relative to T749, with zero cell changes. 476 original checks remain open.

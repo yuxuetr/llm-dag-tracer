@@ -1,0 +1,19 @@
+{
+  "repo": "nvidia/Nemotron-Mini-4B-Instruct",
+  "revision": "791833e92ebddb0bc2c1007f6d2b6764f886a2ae",
+  "sha256": "bcb0387b9886aaadbdc959c1b95b8426ca8e28c9b3cbc69cf7002d0f42efee3d",
+  "listing_sha256": "5044dd5f92f88f751ed5684dd0b87b2cbe429931d9b1cfa47c85f06d20441a76",
+  "files": {
+    ".gitattributes": 1642,
+    "LICENSE": 0,
+    "README.md": 6197,
+    "config.json": 646,
+    "nemo/nemotron-mini-4b-instruct.nemo": 8386488320,
+    "nvidia-community-model-license-aug2024.pdf": 145733,
+    "pytorch_model.bin": 8381129342,
+    "special_tokens_map.json": 48,
+    "tokenizer.json": 18143149,
+    "tokenizer.model": 4545602,
+    "tokenizer_config.json": 180494
+  }
+}

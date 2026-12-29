@@ -593,32 +593,24 @@ def pair_checkpoint(
 
 def unavailable_archive(pin: dict) -> dict:
   """Keep T457 release listings separate from observed checkpoint inventories."""
-  reasons = {
-    ("RWKV/rwkv-4-169m-pile", "46bdc280eb97b6141d5d51a935e0c4870ecaefcc"): "no_safetensors",
-    (
-      "nvidia/Nemotron-Mini-4B-Instruct",
-      "791833e92ebddb0bc2c1007f6d2b6764f886a2ae",
-    ): "no_safetensors",
-    (
-      "rednote-hilab/dots.llm1.base",
-      "da55f63a92cbe602f2d8afc04d24b6383b928d9e",
-    ): "missing_indexed_shards",
+  digests = {
+    "RWKV/rwkv-4-169m-pile": "4b573078e09ec0b799ed5a9761c68259d648d53d02b75ee7325e27dcaa587f73",
+    "nvidia/Nemotron-Mini-4B-Instruct": "04ce1b2a09f4ae72ea2cb69307f4077121b20befd0dd0eb103790d43aaae31ba",
+    "rednote-hilab/dots.llm1.base": "5510760562ee16cb8e02b13702a34ac9a7a5983d82a514f17b46d4d84677bc0f",
   }
   key = pin["repo"], pin["revision"]
-  if key not in reasons:
+  if pin["repo"] not in digests:
     raise ValueError(f"unreviewed missing archive for {key}")
-  if reasons[key] == "no_safetensors":
-    return {"reason": reasons[key]}
   root = HEADERS / "unpaired"
   raw = (root / (pin["repo"].replace("/", "--") + ".json")).read_bytes()
   listing = read_json_unique(raw)
-  if hashlib.sha256(
-    raw
-  ).hexdigest() != "5510760562ee16cb8e02b13702a34ac9a7a5983d82a514f17b46d4d84677bc0f" or any(
+  if hashlib.sha256(raw).hexdigest() != digests[pin["repo"]] or any(
     pin.get(k) != listing[k] for k in ("repo", "revision", "sha256")
   ):
     raise ValueError(f"unreviewed file listing or config for {key}")
   files = listing["files"]
+  if not any(name.endswith((".safetensors", ".safetensors.index.json")) for name in files):
+    return dict(listing, reason="no_safetensors")
   index = lzma.decompress((root / "dots.index.json.xz").read_bytes())
   if (
     len(index) != files["model.safetensors.index.json"]

@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **11/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **12/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T750, releases without safetensors](#p499--audit-releases-without-safetensors).
+Next is [T751, top-k kernel work](#p500--bound-top-k-kernel-work).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4439,9 +4439,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P499 — Audit releases without safetensors
 
-**Progress** — **0/1 engine tasks complete** (T750). **P1**
+**Progress** — **1/1 engine tasks complete** (T750). **P1**
 
-- [ ] **T750** *(TODO)* T739. Rows 39 and 60, five checks each. Recheck pinned file inventories and independently verifiable metadata for each field. Reject a different revision, converted mirror or meta tensor as proof of stored bytes. Keep `no_safetensors` explicit. Require direct evidence of the storage format before claiming index inactivity.
+- [x] **T750** *(DONE)* T739. Rows 39 and 60, five checks each. Recheck pinned file inventories and independently verifiable metadata for each field. Reject a different revision, converted mirror or meta tensor as proof of stored bytes. Keep `no_safetensors` explicit. Require direct evidence of the storage format before claiming index inactivity. — The 11 and eight listed files have no Safetensors. All ten storage fields stay unknown, including index applicability. Both builds passed 198 tests. 476 checks remain open. [T750](calibration/verification.md#t750-results).
 
 ## P500 — Bound top-k kernel work
 

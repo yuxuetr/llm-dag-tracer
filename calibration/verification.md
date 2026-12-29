@@ -21608,3 +21608,182 @@ The old source cache was incomplete. Retrieved the 60 public text
 files at the 12 exact commits in the six manifests. All 61 references
 matched and an extra newline invalidated each digest. No external
 model code ran and no pretrained weights were used.
+
+## P475 final generative verification audit
+
+At 0aded1c qualify both [T702](#t702-results) environments with the
+[T725](#t725-results) numerical matrices on the same code. Keep every
+new numerical control separate. Rebuild both public batches and the
+32-report cohort into empty directories, retaining each GraphIR by
+report digest. Compare against T702 before testing changes, losses,
+restorations and reader compatibility. Recheck the six original tasks
+and the paired header inventory. Require the union of passing test IDs
+to equal independent collection including generation, reconcile every
+change against T702, check the reviewed warning list and run the Rust
+and Python gates.
+
+### T726 results
+
+Used Python 3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0 on CPU.
+The lock used Transformers 5.26.0 and source used 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Counts below are per
+installation unless stated otherwise. Recreate the 56 expansion
+configs with [T636](#t636-results) and run [T546](#t546-acceptance-plan)
+with a fresh graph root per build. Then run the following offline
+with that build's native binary and standalone reader.
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+first="$ROOT/e/reports"
+second="$ROOT/p73/reports"
+python tests/archive_mutations.py "$BIN" "$first" "$second" "$EXPANSION_CACHE"
+python tests/archive_mutations.py "$BIN" "$first" "$second" "$EXPANSION_CACHE" "$ROOT/graphs"
+python tests/evidence_mutations.py "$ROOT/reports" "$first"
+HF_HUB_CACHE="$EXPANSION_CACHE" python tests/evidence_mutations.py --expansion "$second"
+python tests/operator_gaps.py "$BIN" "$ROOT/graphs" "$ROOT/reports" "$first" "$second"
+python tests/evidence_conformance.py "$BIN" "$ROOT/paired" --paired-header
+python tests/checkpoint_cohort.py "$BIN" "$first" "$second" --graphs "$ROOT/graphs" --paired "$ROOT/paired"
+python -I -S tests/evidence_readers.py "$BIN" "$READER" "$ROOT/reports" "$first"
+python -I -S tests/evidence_readers.py "$BIN" "$READER" "$ROOT/reports" "$second"
+```
+
+**Public releases.** Both batches returned 1. The first passed 15/19,
+excluding gated Llama-3.1-8B-Instruct, and the expansion passed 54/56.
+Strict coverage stays at 69/75. Both summaries and all 69 successful
+reports matched T702 byte for byte. Each passing capture covers batch
+one, eight prompt tokens and a single step at history 13. See
+[T725](#t725-results) for the different RWKV result at larger batches.
+
+**Archives.** Both archive_mutations runs accepted all 69 originals
+and all 69 restorations. The first
+rejected 514 edits with their required fields. These comprise T702's
+294 class, count, ownership, activity and history edits, 138 width
+controls, 69 folding edits, eight layer reassignments and five swaps.
+The second rejected 276 edits across output dtype, compute coverage,
+expanded FLOPs and activation bytes. The same 276 checks passed on
+the older T702 reports paired with their original T698 graph inputs.
+An empty cohort, missing config, missing graph pair and wrong original
+task each stopped the check. The strict CLI accepted all 69 pairs,
+rejected a duplicate prompt and a missing decode, and agreed on the
+single and batch result for the last entry.
+
+Repeated [T710](#t710-results) and [T711](#t711-results). All 69 future
+subtotals passed. All 69 fabricated PLE totals and all 69 substitutions
+for a required bucket failed. The Qwen4 text control matched
+20,480,458,752, rejected a one-unit change and passed after restoration.
+All 13 altered and 13 removed effective observations failed on the
+expected fields. OLMo 3's nested raw rotary declaration remains unknown.
+The two evidence mutation outputs matched T702, with 44 and 54
+components, 298 and 379 dimension changes, 165 and 219 semantic
+changes and no issues. Missing observations stayed unknown.
+
+**Conformance and graph differences.** All 32 conformance files
+matched T702 byte for byte. The summary gained only one raw UMT5
+case, ten tower transfers and five omissions from T712–T713. Main
+matches, contradictions and losses stayed at 391, 391 and 334.
+All four reconstructed UMT5 and Qwen2-Audio component requests passed.
+Both Qwen parent CLI checks accepted optional subtotals and rejected
+visual transfers and missing breakdowns. The Python and standalone
+Rust readers agreed on the 15 and 54 public reports, legacy 1.0.0,
+current 1.1.0, future 1.12.5 and malformed or unsupported cases.
+Of 41 reference graphs, 40 matched T713 exactly. Only the temporary
+path in the Qwen3 embedding fixture's model ID and enrichment source
+changed.
+
+Compared with T698, 116/138 public graphs on lock and 115/138 on
+source were byte-identical. In both builds 168 source locations across
+22 decode graphs advanced 20 lines in `meta_loader.py`. Source also
+emitted the two OLMo 3 rotary tables in the other order in both modes.
+The pinned implementation iterates a set and looks up each result by
+layer type. With `PYTHONHASHSEED=0` and `1`, repeat the OLMo 3 capture
+and check each live sine and cosine consumer in both orders. Each
+order reproduced the same evidence. Once the line numbers were
+excluded, the two seeds reproduced both raw graph variants on source.
+Swapping one rotary input or substituting just the other scale failed
+all 32 checks per build. Restoring each input recovered the graph and
+attention check. Graph locks still require exact bytes.
+
+Replaying the original 101 [T715](#t715-results) inputs reproduced its
+operator census byte for byte. Using the 32 current references instead
+changes only the T5-small report digest and its decoder prefill work.
+The pre-head scale on [1,8,512] adds one FP32 multiplication site,
+4,096 scalar FLOPs and 16,384 activation bytes to both traced and
+expanded byte counts relative to those older inputs. This scale was
+already present at T702. Over 108 prefill and 71 decode paths the
+partial scalar counts are now 14,451,777,162 on lock and 14,451,597,066
+on source. All 75 opaque sites retain unknown kernel FLOPs.
+
+**Path controls.** The five public MLA models rejected 51 operator
+and 15 position edits plus the role, order and duplicate checks.
+Whisper rejected 60 cross and 92 self edits. The T5-family decoders
+rejected 24 changes. Eight BART and eight Marian base and generation
+reports passed and rejected the same eight and 20 edits as T702.
+Restorations passed. On the fresh graphs, attention_mutations rejected
+232 sign and 56 axis edits across 56 releases.
+
+**Numerical scope.** The [T725](#t725-results) matrices ran on this
+same implementation. The 139/145 and 141/145 native totals exclude
+the isolated fixes and additional T714–T724 probes. In particular,
+on both pins and upstream 4c65d3e, repeat `causal_precision` on Bamba
+with seed 717 and FP32. Explicit positions 4 and 5 gave a first-step
+key error of 1.99e-7. Omitting positions on direct cached calls gave
+0 twice and error 0.9208. The [greedy path](#t718-results) supplies
+positions on both pins. Keep this direct-call conflict separate.
+
+**Checkpoint evidence.** The 70 paired-header files matched T724.
+The native zero-weight traces have no checkpoint observations.
+Of 69 captures, 66 have archived pairs and 62 agree. The [T558
+conflicts](#t558-results) remain for index sizes on DeepSeek R1,
+V3 and V3.2 and for 272 FP32 tensors with a BF16 declaration on
+SmolLM-135M. RWKV and Nemotron Mini lack safetensors at the pins.
+The dots.llm1.base snapshot lacks indexed shards.
+
+**Six original tasks.** The public runs reproduced the 24 direct
+failures from [T725](#t725-results) across the two environments.
+Recounted header names, checked contiguous ranges and exact shard
+ownership against all five indexes, and checked OpenELM separately.
+A changed shard assignment failed for each index. The four offline
+examples for V4.1, OCR/SVG, OpenELM and xLSTM reproduced all 31
+files from T719 and T721–T723 byte for byte per build.
+
+| Release | Header entries | Native blocker | Independent rerun per installation |
+| --- | ---: | --- | --- |
+| [DeepSeek-V4.1-Flash](#t719-results) | 96,085 | Missing root mapping | All 320 layer-field removals rejected and restored. Parent and six kernels unverified |
+| [DeepSeek-OCR](#t720-results) | 2,710 | Missing mapping on lock, vision subconfig rejected on source | 46 layouts passed, all 46 batch and 96 empty-seed edits rejected |
+| [Unlimited-SVG](#t721-results) | 2,710 | Same native blockers as OCR | 46 layouts passed. Rejected 46 batch changes, 28 missing paired observations, OCR fallback, wrong projector and foreign continuation |
+| [OpenELM-270M](#t722-results) | 130 | Missing root mapping | All 376 coordinated shape and dtype edits rejected. Full synthetic and rotated-cache checks passed |
+| [xLSTM-7b](#t723-results) | 483 | Requested Triton kernel rejected | CPU control rejected all 48 row, precision and missing-state changes |
+| [Phi-3.5-MoE-instruct](#t724-results) | 1,957 | Declared task rejected | Built-in control rejected 128 inventory edits and three detached inputs. Alternate phases changed 112/128 and 114/128 logits at 4,097 and 4,098 |
+
+For both OCR and SVG, each of 77 port removals failed. Unknown evidence
+also failed strict replay for 264 OCR and 265 SVG observations, with
+successful restorations. These local, meta and synthetic results do
+not establish native task execution, trained values or GPU behavior.
+
+**Regression.** Repeat the five [T637](#t637-results) groups, including
+test_archive_replay and test_archive_graphs in verification. Compare
+the passed IDs and the warning guard's test and category counts against
+independent collection and T702.
+
+| File group | Passed | Added since T702 | Reviewed warnings |
+| --- | ---: | ---: | ---: |
+| Architecture and loading | 702 | 1 | 1 |
+| Inventory and release controls | 638 | 24 | 0 |
+| Paths, numerics and evidence | 1,154 | 87 | 0 |
+| Verification and CLI | 725 | 54 | 0 |
+| Generation, audio, calibration, diffusion and VLA | 330 | 0 | 18 |
+| Total | 3,549 | 166 | 19 |
+
+Each build retained all 3,383 T702 IDs. The 3,549 unique passes
+exactly matched collection including 103 generation cases, with no
+duplicates or skips. Additions comprise 76 attention and nine multimodal
+numerical tests, 35 graph and 18 report replay tests, two operator
+checks, one upstream and one verification test, plus nine OCR/SVG,
+seven OpenELM, five xLSTM, two Phi MoE and one V4.1 test. All 18
+export assignment warnings and one legacy weight norm warning
+matched T702 by test, category and count.
+
+Both installations passed Pyright on src and tests, 93 Rust CLI
+and PyO3 tests and Clippy with warnings denied. Standalone Rust
+passed 22 unit, 27 evidence and two reader tests, host Clippy and
+the wasm32 check. Rustfmt, Ruff lint and formatting passed.

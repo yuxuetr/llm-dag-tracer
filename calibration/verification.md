@@ -21949,3 +21949,22 @@ unresolved maximum aspect ratio remains unknown. The built-in Phi
 control exposed one class, three phase and five output dtype differences.
 All 17 matrix tests per build passed, including cross-release substitution
 and false native promotion. The examples ran from local pinned fixtures.
+
+### T735 results
+
+Use `--numerics` for four native suites or `--patched-numerics` for both
+variants. The latter patches a temporary Transformers copy only. The
+matrix keeps synthetic CPU profiles under `numerics`, separate from the
+release cells. Preserve the original per-profile inputs, seeds, comparisons,
+steps and errors where reported. The tensor comparator uses absolute
+2e-6 and relative 2e-5. Discrete positions and shapes must agree exactly.
+
+All 16 underlying reports reproduced [T725](#t725-results) on the two pins.
+The lock passed 139/145 natively and source 141/145. Both copies passed
+145/145. Four RWKV batch conflicts remained on both originals and two
+Qwen2.5-VL position conflicts on the lock. For direct Bamba cached calls
+at seed 717 the explicit positions were 4 and 5 (first key error 1.99e-7).
+Implicit positions were 0 twice (0.9208). Keep this probe outside the 145.
+Separately replayed the OpenELM, xLSTM, Phi MoE, DeepSeek V4.1 and OCR,
+operator work, attention and multimodal tests for T714–T724. No synthetic
+result verifies trained logits or promotes a blocked public task.

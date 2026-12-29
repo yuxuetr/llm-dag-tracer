@@ -16,7 +16,7 @@ from evidence_mutations import (
 )
 from generative_cohort import check_cache_step, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
-from matrix_controls import observation, release_controls
+from matrix_controls import numerical_controls, observation, release_controls
 from operator_gaps import audit as operator_audit
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
@@ -722,6 +722,8 @@ def build(
   paired: Path | None = None,
   graphs: Path | None = None,
   controls: bool = False,
+  numerics: bool = False,
+  patched_numerics: bool = False,
 ) -> dict:
   import transformers
 
@@ -784,7 +786,10 @@ def build(
       cases.append(case)
   if controls:
     release_controls(cases, binary)
-  return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
+  result: dict = {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
+  if numerics or patched_numerics:
+    result["numerics"] = numerical_controls(patched_numerics)
+  return result
 
 
 if __name__ == "__main__":
@@ -794,4 +799,6 @@ if __name__ == "__main__":
   parser.add_argument("--paired", type=Path)
   parser.add_argument("--graphs", type=Path)
   parser.add_argument("--controls", action="store_true")
+  parser.add_argument("--numerics", action="store_true")
+  parser.add_argument("--patched-numerics", action="store_true")
   print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True, allow_nan=False))

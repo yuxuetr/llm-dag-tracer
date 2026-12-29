@@ -384,3 +384,34 @@ def test_control_preserves_numeric_verifier_semantics():
   assert status(1, True, "base") == "mismatch"
   assert status(1, 1.0, "layers") == "mismatch"
   assert status(None, None, "config") == "unknown"
+
+
+def test_numerical_controls_cannot_grant_release_credit():
+  from matrix_controls import numerical_group
+
+  source = {
+    "scope": "synthetic_cpu",
+    "counts": {"verified": 1},
+    "profiles": [
+      {"family": "bamba", "status": "verified", "seed": 717, "max_absolute_errors": {"key": 0.0}}
+    ],
+  }
+  result = numerical_group("recurrent", "native", source, 1)
+  assert result["scope"] == "synthetic_cpu"
+  assert result["tensor_comparison"]["floating_dtype"] == "per_profile"
+  video = numerical_group(
+    "multimodal", "native", dict(source, scope="synthetic_cpu_from_packed_pixels"), 1
+  )
+  assert video["tensor_comparison"]["floating_dtype"] == "torch.float32"
+  assert result["profiles"][0]["max_absolute_errors"]["key"] == 0
+  for change in (
+    {"scope": "trained_logits"},
+    {"counts": {"verified": 2}},
+    {"profiles": []},
+    {"profiles": [{"status": "verified", "family": "bamba"}]},
+  ):
+    with pytest.raises(ValueError):
+      numerical_group("recurrent", "native", {**source, **change}, 1)
+  with pytest.raises(ValueError):
+    numerical_group("recurrent", "public", source, 1)
+  assert numerical_group("recurrent", "native", source, 1) == result

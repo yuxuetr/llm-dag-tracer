@@ -1,8 +1,12 @@
 """Independent local checks for releases without an accepted native task."""
 
 import hashlib
+import math
+import os
+import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -295,3 +299,125 @@ def release_controls(cases: list[dict], binary: Path) -> None:
             f"/generation_control/{i}/{field}",
           )
         )
+
+
+SUITES = {
+  "recurrent": (59, "synthetic_cpu"),
+  "attention": (50, "synthetic_cpu"),
+  "multimodal": (4, "synthetic_cpu_from_packed_pixels"),
+  "diffusion": (32, "synthetic_cpu_diffusion_transformers"),
+}
+
+
+def numerical_group(suite: str, variant: str, report: dict, size: int) -> dict:
+  rows = report["profiles"]
+  if (
+    variant not in ("native", "patched")
+    or report["scope"] != SUITES[suite][1]
+    or len(rows) != size
+    or not size
+    or Counter(r["status"] for r in rows) != report["counts"]
+  ):
+    raise ValueError(f"invalid numerical scope or population for {suite}")
+  for row in rows:
+    errors = row.get("max_absolute_errors") or {}
+    if (
+      row["status"] not in ("verified", "conflict", "unknown")
+      or row["status"] == "verified"
+      and not errors
+      or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in errors.values())
+    ):
+      raise ValueError(f"invalid numerical observations for {suite}")
+    for check in [*row.get("row_controls", []), row.get("explicit_position_control")]:
+      if check is not None and check["status"] != "verified":
+        raise ValueError("failed independent numerical control")
+  return {
+    **report,
+    "suite": suite,
+    "variant": variant,
+    "tensor_comparison": {
+      "floating_dtype": "per_profile" if suite == "recurrent" else "torch.float32",
+      "comparison": "per_profile" if suite in ("recurrent", "attention") else "fp32_vs_fp64",
+      "absolute": 2e-6,
+      "relative": 2e-5,
+      "reference": "recurrent_numerics.compare",
+    },
+  }
+
+
+def run_suites(variant: str, source: Path):
+  from transformers import __version__
+
+  env = dict(
+    os.environ,
+    HF_HUB_OFFLINE="1",
+    PYTHONDONTWRITEBYTECODE="1",
+    OMP_NUM_THREADS="1",
+    OPENBLAS_NUM_THREADS="1",
+    PYTHONPATH=os.pathsep.join([str(source), os.environ.get("PYTHONPATH", "")]),
+  )
+  for suite, (size, _) in SUITES.items():
+    path = Path(__file__).with_name(suite + "_numerics.py")
+    run = subprocess.run([sys.executable, path], check=False, env=env, stdout=subprocess.PIPE)
+    if run.returncode not in (0, 1):
+      run.check_returncode()
+    report = read_json_unique(run.stdout)
+    if report["transformers"] != __version__ or run.returncode != int(
+      report["counts"].get("verified", 0) != size
+    ):
+      raise ValueError(f"wrong {suite} environment or exit status")
+    for name in ("rwkv", "qwen2_5_vl"):
+      key = f"modeling_{name}_sha256"
+      if key in report:
+        file = source / "transformers" / "models" / name / f"modeling_{name}.py"
+        if report[key] != hashlib.sha256(file.read_bytes()).hexdigest():
+          raise ValueError(f"unexpected {name} implementation")
+    yield numerical_group(suite, variant, report, size)
+
+
+def numerical_controls(patched: bool) -> dict:
+  import torch
+  import transformers
+  from attention_numerics import causal_precision
+
+  original = Path(transformers.__file__).resolve().parent
+  groups = list(run_suites("native", original.parent))
+  if patched:
+    with TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      target = root / "src"
+      shutil.copytree(
+        original, target / "transformers", ignore=shutil.ignore_patterns("__pycache__")
+      )
+      patches = ["rwkv-batch"]
+      if transformers.__version__ == "5.26.0":
+        patches.append("qwen2-5-vl-positions")
+      for name in patches:
+        file = Path(__file__).resolve().parents[1] / "calibration" / (name + ".patch")
+        subprocess.run(
+          ["patch", "-f", "-p1"],
+          cwd=root,
+          input=file.read_bytes(),
+          stdout=subprocess.DEVNULL,
+          check=True,
+        )
+      groups.extend(run_suites("patched", target))
+  direct = []
+  for implicit in (False, True):
+    measured = causal_precision("bamba", 717, torch.float32, implicit=implicit)
+    actual = measured["positions"][1:]
+    expected = [[[i]] * (1 if implicit else 2) for i in (4, 5)]
+    direct.append(
+      {
+        "scope": "synthetic_cpu",
+        "family": "bamba",
+        "seed": 717,
+        "implicit": implicit,
+        "dtype": "float32",
+        "expected_positions": expected,
+        "observed_positions": actual,
+        "status": "verified" if expected == actual else "conflict",
+        "key_error": measured["errors"]["decode.1.key_1"],
+      }
+    )
+  return {"suites": groups, "direct_cached_calls": direct}

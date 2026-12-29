@@ -1,0 +1,110 @@
+import json
+from pathlib import Path
+
+import pytest
+from router_fields import router_fields
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+from llm_dag_tracer import trace_model
+from llm_dag_tracer.causal_inventory import full_model
+
+
+@pytest.fixture(scope="module", params=["dots1", "deepseek_v2"])
+def routers(request):
+  raw = json.loads((Path(__file__).parent / f"fixtures/configs/{request.param}.json").read_text())
+  raw.update(n_group=2, topk_group=1, routed_scaling_factor=1.5)
+  corrected = request.param == "dots1"
+  raw.update(
+    topk_method="noaux_tc" if corrected else "group_limited_greedy",
+    norm_topk_prob=corrected,
+    scoring_func="sigmoid" if corrected else "softmax",
+  )
+  cfg = CONFIG_MAPPING[request.param].from_dict(raw)
+  return (
+    raw,
+    full_model(raw).eval(),
+    [
+      trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
+      trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
+    ],
+  )
+
+
+def test_grouped_policy_uses_original_layers(routers):
+  raw, model, graphs = routers
+  clean = router_fields(raw, model, graphs)
+  checks = clean["checks"]
+  assert all(c["status"] == "verified" for c in checks.values())
+  assert checks["sparse_layers"]["observed"] == [1, 2, 3]
+  assert clean["expert_ids"] is None and clean["distinct_experts"] is None
+  for i in (1, 2, 3):
+    assert checks[f"{i}/shared_aggregation"]["observed"] == "add"
+    assert checks[f"{i}/topk_group"]["observed"] == 1
+    assert checks[f"{i}/correction_bias"]["observed"] == (raw["model_type"] == "dots1")
+    assert set(clean["representatives"][str(i)]) == {"prefill", "decode"}
+  for key, value in (
+    ("n_group", 1),
+    ("topk_group", 2),
+    ("topk_method", "greedy"),
+    ("scoring_func", "other"),
+    ("norm_topk_prob", int(raw["norm_topk_prob"])),
+    ("routed_scaling_factor", 1.0),
+    ("n_shared_experts", 2),
+  ):
+    edited = router_fields(dict(raw, **{key: value}), model, graphs)
+    changed = {k for k, v in edited["checks"].items() if v["status"] != "verified"}
+    field = "shared_width" if key == "n_shared_experts" else key
+    assert changed == {f"{i}/{field}" for i in (1, 2, 3)}
+  shifted = router_fields(dict(raw, first_k_dense_replace=2), model, graphs)
+  assert shifted["checks"]["sparse_layers"]["status"] == "mismatch"
+  with pytest.raises(ValueError, match="shared"):
+    router_fields(dict(raw, n_shared_experts=True), model, graphs)
+  with pytest.raises(ValueError, match="missing router declaration"):
+    router_fields({k: v for k, v in raw.items() if k != "routed_scaling_factor"}, model, graphs)
+  assert router_fields(raw, model, graphs) == clean
+
+
+def test_late_router_and_decode_only_faults(routers, monkeypatch):
+  raw, model, graphs = routers
+  clean = router_fields(raw, model, graphs)
+  gate = model.model.layers[-1].mlp.gate
+  with monkeypatch.context() as patch:
+    patch.setattr(gate, "routed_scaling_factor", 1.125)
+    edited = router_fields(raw, model, graphs)
+    assert edited["checks"]["3/routed_scaling_factor"]["status"] == "mismatch"
+    assert edited["checks"]["2/routed_scaling_factor"] == clean["checks"]["2/routed_scaling_factor"]
+  with monkeypatch.context() as patch:
+    patch.setattr(gate, "topk_group", 2)
+    with pytest.raises(ValueError, match="topk"):
+      router_fields(raw, model, graphs)
+  op = next(
+    n for n in graphs[1].nodes if n.namespace.endswith("/gate") and n.op == "aten.mul.Tensor"
+  )
+  with monkeypatch.context() as patch:
+    patch.setitem(op.attrs, "arg_1", "1.125")
+    with pytest.raises(ValueError, match="decode.*routing"):
+      router_fields(raw, model, graphs)
+  with pytest.raises(ValueError, match="prefill and decode"):
+    router_fields(raw, model, graphs[:1])
+  assert router_fields(raw, model, graphs) == clean
+
+
+def test_dense_control(monkeypatch):
+  from test_cache_profiles import tiny
+
+  raw = tiny("qwen2")
+  model = full_model(raw).eval()
+  cfg = model.config
+  graphs = [
+    trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
+    trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  result = router_fields(raw, model, graphs)
+  assert result["excluded"] == "no expert router" and not result["checks"]
+  with pytest.raises(ValueError, match="missing router"):
+    router_fields(dict(raw, num_experts=4), model, graphs)
+  with monkeypatch.context() as patch:
+    patch.setattr(graphs[1].summary, "param_breakdown", None)
+    with pytest.raises(ValueError, match="missing parameter breakdown"):
+      router_fields(raw, model, graphs)
+  assert router_fields(raw, model, graphs) == result

@@ -1219,6 +1219,20 @@ Inspect `index_topk.selected` for the shorter effective selections.
 The command rejects a missing graph or foreign source and returns
 exit 1 for unresolved field comparisons.
 
+For [expert routing](calibration/verification.md#t765-results) use the
+same inputs with `--routers`.
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --routers > routers.json
+```
+
+`checks.sparse_layers` lists the original zero-based router positions.
+Look up a field such as `checks["3/topk_group"]` and the matching
+`representatives["3"]` for the prefill and decode sites. The
+`stored_only` count identifies settings retained by the module with
+no corresponding group selection. Expert IDs and distinct experts
+visited stay null on meta inputs.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

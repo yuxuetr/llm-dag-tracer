@@ -12,6 +12,7 @@ from config_inventory import pinned_cases, read_config
 from generative_cohort import PUBLIC_REQUESTS
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_report import trace_dtype, view
+from router_fields import router_fields
 from verification_matrix import graph_bytes
 
 from llm_dag_tracer import GraphIR, verify
@@ -256,7 +257,7 @@ def attention_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   return result
 
 
-def audit(matrix: dict, expansion_cache: Path, graphs: Path) -> dict:
+def audit(matrix: dict, expansion_cache: Path, graphs: Path, *, routers: bool = False) -> dict:
   if matrix["transformers_version"] != transformers.__version__:
     raise ValueError("wrong Transformers build")
   cases = pinned_cases(matrix["cases"])
@@ -265,6 +266,7 @@ def audit(matrix: dict, expansion_cache: Path, graphs: Path) -> dict:
   ]:
     raise ValueError("missing pinned layer or dtype evidence")
   rows = []
+  inspect = router_fields if routers else attention_fields
   for i, case in enumerate(cases, 1):
     raw = read_config(case, expansion_cache if case["batch"] == "expansion" else Path(HF_HUB_CACHE))
     pair = read_pair(case, graphs)
@@ -273,7 +275,7 @@ def audit(matrix: dict, expansion_cache: Path, graphs: Path) -> dict:
     ):
       raise ValueError(f"row {i}: wrong graph precision")
     try:
-      fields = attention_fields(raw, full_model(raw).eval(), pair)
+      fields = inspect(raw, full_model(raw).eval(), pair)
     except (ValueError, AttributeError, KeyError) as exc:
       raise ValueError(f"row {i} {case['repo']}: {exc}") from exc
     identity = {
@@ -310,9 +312,20 @@ if __name__ == "__main__":
   parser.add_argument("matrix", type=Path)
   parser.add_argument("expansion_cache", type=Path)
   parser.add_argument("graphs", type=Path)
+  parser.add_argument(
+    "--routers", action="store_true", help="audit original expert routers instead"
+  )
   args = parser.parse_args()
   original = args.matrix.read_bytes()
-  result = audit(read_json_unique(original), args.expansion_cache, args.graphs)
+  result = audit(
+    read_json_unique(original), args.expansion_cache, args.graphs, routers=args.routers
+  )
   result["matrix_sha256"] = hashlib.sha256(original).hexdigest()
+  if args.routers:
+    result["stored_only"] = sum(
+      c.get("scope") == "stored_only" for row in result["cases"] for c in row["checks"].values()
+    )
   print(json.dumps(result, allow_nan=False, sort_keys=True))
+  if args.routers:
+    raise SystemExit(int(result["counts"] != {"verified": 7672} or result["stored_only"] != 52))
   raise SystemExit(int(result["counts"] != {"verified": 308}))

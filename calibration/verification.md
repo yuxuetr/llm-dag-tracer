@@ -23323,3 +23323,66 @@ python -m pytest -q tests/test_attention_fields.py \
   tests/test_config_inventory.py tests/test_verification_matrix.py
 pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/attention_fields.py tests/test_attention_fields.py
 ```
+
+### T765 results
+
+Use the [router command](../README.md#per-release-field-verification)
+on the same graphs and releases as [T764](#t764-results). Rows 05, 09,
+12–15, 21, 25, 29, 37–38, 41, 52–53 and 56–59 contain **834 original
+routers across 18 releases**. The 51 other models have no matching
+gate or routed parameter count and are excluded from router totals.
+
+Both builds matched all **7,672 comparisons**. These include 18
+schedules, 7,602 per-layer comparisons with both paths and 52
+`stored_only` comparisons. Each field counts once across prefill and
+decode. A repeated field contributes once per original router. Names
+such as `0/topk_method` apply only to the indicated model and layer.
+
+Compare the configured dense prefix, Qwen sparse interval and dense
+exceptions against actual expert banks. Bind each bank to the folded
+graphs, replay original top-k calls and follow the score and ID edges
+to both expert projections and the weighted sum. Check group shapes
+and budgets, original correction buffer and shared widths. Verify
+every applicable merge, including its gate where present.
+
+| Selection | Original routers | Details |
+| --- | ---: | --- |
+| Direct | 540 | Includes 26 on row 13 storing group count and budget 1. Neither drives a group call |
+| Group maximum | 59 | Row 12 selects three of eight groups |
+| Corrected two-score sum | 235 | Rows 09, 14 and 15 select four of eight groups. Row 59 selects one of one using the official defaults |
+
+There are 513 softmax and 257 sigmoid scores before selection.
+The remaining 64 Granite routers select logits before softmax.
+Of 770 other routers, 645 renormalize the selected scores and 125
+do not. All 257 sigmoid paths use a correction for selection, including
+22 on row 29 with a parent-owned bias. Check the routed multiplier
+on 342 layers. Shared experts add directly on 360 layers, use a
+sigmoid gate on 72 and are absent on 402.
+
+Per token, [T751](#t751-results) contributes 5,220 expert assignments
+and [row 15](#t752-results) adds 58 × 8. The resulting 5,684 assignments
+at decode and 45,472 at prefill exclude attention selectors. The
+input-dependent expert IDs, distinct experts and physical work remain
+unknown. These comparisons do not resolve opaque FLOPs.
+
+Both environments detected changes to the selection count on all
+18 releases, the scale on seven and the group budget on five.
+All 30 edits preserved the available expert counts. Restoring each
+release recovered the original comparisons. T764 digests stayed
+unchanged. The following 55 tests passed per build, including a
+late-only module change, decode-only scale edit, malformed shared
+count, missing evidence, dense controls and small CPU comparisons.
+Pyright and Ruff passed.
+
+```sh
+python -m pytest -q \
+  tests/test_router_fields.py \
+  tests/test_attention_fields.py \
+  tests/test_operator_work.py::test_router_topk_includes_group_calls_on_every_original_layer \
+  tests/test_generative_cohort.py::test_expert_activity_separates_token_and_batch \
+  tests/test_generative_cohort.py::test_expert_activity_binds_packed_axes_and_real_gate_selections \
+  tests/test_semantics.py::test_router_policy_matches_official_cpu_block \
+  tests/test_semantics.py::test_lfm2_router_selects_before_normalizing \
+  tests/test_semantics.py::test_shared_expert_aggregation_and_routing_weights \
+  tests/test_semantics.py::test_granite_selects_logits_before_softmax
+```

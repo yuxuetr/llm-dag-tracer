@@ -3,10 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **1/16 tasks complete** (T758–T773).
-Start with strict field queries, then check configuration and runtime
-boundaries on the 69 pinned releases. Track new checks separately from
-the 476 open at T757.
+[P507–P522](#p507p522-design-and-acceptance) — **2/16 tasks complete** (T758–T773).
+Strict field queries now check values and planned profiles. Continue
+with configuration and runtime boundaries on the 69 pinned releases.
+Track new checks separately from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
@@ -4536,9 +4536,9 @@ in [verification.md](calibration/verification.md).
 
 ## P508 — Require unique cells and complete request coverage
 
-**Progress** — **0/1 engine tasks complete** (T759). **P0**
+**Progress** — **1/1 engine tasks complete** (T759). **P0**
 
-- [ ] **T759** *(TODO)* T758. Reproduce duplicate `hidden_size` rows and deleted decode `trace.seq_len` rows. Both edits currently pass standalone field requirements. Reject duplicate identities and compare required profiles against the planned requests independently of surviving observations. Cover same-count swaps, missing sources and an empty selection. An explicit prefill query must still pass when only decode is missing. Keep decode-only cache checks and single-mode references valid.
+- [x] **T759** *(DONE)* T758. Reproduce duplicate `hidden_size` rows and deleted decode `trace.seq_len` rows. Both edits currently pass standalone field requirements. Reject duplicate identities and compare required profiles against the planned requests independently of surviving observations. Cover same-count swaps, missing sources and an empty selection. An explicit prefill query must still pass when only decode is missing. Keep decode-only cache checks and single-mode references valid. — Both builds rejected all 69 duplicates, deletions and cache substitutions per mutation. All scoped prefill and cache controls passed. [T759](calibration/verification.md#t759-results).
 
 ## P509 — Inventory raw configuration fields per release
 

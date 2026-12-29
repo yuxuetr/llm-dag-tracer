@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P533–P536](#p533p536-design-and-acceptance) — **2/4 tasks complete** (T784–T787).
+[P533–P536](#p533p536-design-and-acceptance) — **3/4 tasks complete** (T784–T787).
 Review 40 LFM2 and StarCoder2 declarations from the 110 remaining at T783.
 
 [P528–P532](#p528p532-design-and-acceptance) — **5/5 tasks complete** (T779–T783).
@@ -4785,9 +4785,9 @@ pretraining_tp and FP8 activation settings when a consumer can be exercised.
 
 ## P535 — Separate StarCoder2 declarations from observed execution
 
-**Progress** — **0/1 engine tasks complete** (T786). **P1**
+**Progress** — **1/1 engine tasks complete** (T786). **P1**
 
-- [ ] **T786** *(TODO)* T785. Check the 11 inputs on rows 06–08 against all MLPs, normalizations and attention scales. Probe softmax and scaling on both requests with typed controls. Keep backend-specific precision claims bounded by the actual observation.
+- [x] **T786** *(DONE)* T785. Check the 11 inputs on rows 06–08 against all MLPs, normalizations and attention scales. Probe softmax and scaling on both requests with typed controls. Keep backend-specific precision claims bounded by the actual observation. — 11 retained settings, 102 layers and both 7B backends agreed across builds. SDPA internal precision remains unknown. [T786](calibration/verification.md#t786-results).
 
 ## P536 — Reconcile the decoder review with the original matrix
 

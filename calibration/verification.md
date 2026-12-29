@@ -21895,3 +21895,22 @@ at these revisions and dots.llm1.base lacks indexed shards.
 An initial draft inferred absent index sizes from the actual storage
 total. A changed and a missing declaration now produce a conflict and
 an unknown respectively. Native weight observations remain absent.
+
+### T732 results
+
+Run the two T726 batches with `TRACER_AUDIT_GRAPHS` pointing at an
+empty directory and append `--graphs "$TRACER_AUDIT_GRAPHS"` to T729.
+Keep graphs.sha256 from each trusted capture with its original report.
+The checksum list detects subsequent byte changes. It cannot authenticate
+a directory supplied by an untrusted party. For this replay, staged the
+existing T726 graphs and reports through operator_gaps.capture in a fresh
+directory per build. No new upstream observations were inferred.
+
+Each build checked all 138 trace profiles and output ties, 126 attention
+geometries, 36 routing policies and 18 shared branches. All 69 decode
+steps agreed on cache layout, growth and fixed bytes. All 2,770 per-layer
+rates had evidence. An overridden unknown child removed credit for the
+rate vector. Replacing a saved file, appending whitespace, losing a port
+or changing history failed. Direct meta RWKV decoded one token for B=1
+and emitted [B,B,50277] for B=2,3. Both failures have separate rows.
+Thirteen matrix and 101 archive graph and operator tests passed per build.

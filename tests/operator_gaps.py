@@ -20,8 +20,12 @@ def capture(files: list[Path], evidence: bytes) -> None:
   if root := os.getenv("TRACER_AUDIT_GRAPHS"):
     group = Path(root) / hashlib.sha256(evidence).hexdigest()
     group.mkdir(parents=True, exist_ok=True)
+    digests = []
     for i, file in enumerate(files):
-      (group / f"{i}.json").write_bytes(file.read_bytes())
+      data = file.read_bytes()
+      digests.append(hashlib.sha256(data).hexdigest())
+      (group / f"{i}.json").write_bytes(data)
+    (group / "graphs.sha256").write_text("\n".join(digests) + "\n")
 
 
 # These are observed overloads only. Unknown operators stay opaque.

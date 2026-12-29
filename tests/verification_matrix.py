@@ -13,21 +13,28 @@ from evidence_mutations import (
   SEMANTIC_FIELDS,
   framework_model,
 )
-from generative_cohort import load_pins
+from generative_cohort import check_cache_step, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES
 
+from llm_dag_tracer import GraphIR
+from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import ParamBreakdown, read_json_unique
+from llm_dag_tracer.semantics import check_paths
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _config_scope,
   _field_evidence,
+  _known_field,
   _row,
+  attention_geometry,
   bind_config,
   bind_source,
   compare_config,
   compare_framework_fields,
+  output_projection,
+  recurrent_geometry,
   verify_sources,
 )
 
@@ -436,6 +443,209 @@ def checkpoint(case: dict, doc: dict | None, binary: Path, paired: Path | None):
   case["cells"].extend(storage_cells(pair, reason))
 
 
+def graph_bytes(group: Path) -> list[bytes]:
+  manifest = group / "graphs.sha256"
+  if not manifest.is_file():
+    raise ValueError(f"missing capture digests at {group}")
+  expected = manifest.read_text().splitlines()
+  files = [group / f"{i}.json" for i in range(len(expected))]
+  if not files or set(files) != set(group.glob("*.json")):
+    raise ValueError(f"missing or extra graph in {group}")
+  data = [file.read_bytes() for file in files]
+  if [hashlib.sha256(raw).hexdigest() for raw in data] != expected:
+    raise ValueError(f"graph digest mismatch at {group}")
+  return data
+
+
+def profile(trace: dict) -> dict:
+  return {key: trace[key] for key in ("mode", "batch_size", "seq_len", "cache_len", "dtype")}
+
+
+def trace_cells(doc: dict, checks: dict):
+  item = doc["components"][0]
+  for i, trace in enumerate(item["traces"]):
+    scope = profile(trace)
+    prefix = f"graph_{trace['mode']}_"
+    for row in checks["rows"]:
+      if not row["pointer"].startswith(f"/components/0/traces/{i}/"):
+        continue
+      field = row["field"].removeprefix(prefix)
+      if field in ("inputs", "outputs", "dtype", "folded"):
+        yield cell(doc, "text", "trace", [dict(row, field=field)], profile=scope)
+
+
+def observation(
+  group: str, field: str, scope: dict, expected, actual, unit: str, source: str, locator: str
+):
+  status = (
+    "unknown"
+    if actual is None
+    else "verified"
+    if type(expected) is type(actual) and expected == actual
+    else "mismatch"
+  )
+  return {
+    "component": "text",
+    "group": group,
+    "field": field,
+    "profile": scope,
+    "unit": unit,
+    "status": status,
+    "comparisons": [
+      {
+        "expected": expected,
+        "observed": actual,
+        "source": source,
+        "pointer": locator,
+        "status": "match" if status == "verified" else status,
+        "reason": "missing_observation"
+        if actual is None
+        else "exact"
+        if status == "verified"
+        else "different_value",
+      }
+    ],
+  }
+
+
+def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
+  import torch
+
+  model = full_model(config)
+  item = doc["components"][0]
+  for i, t in enumerate(item["traces"]):
+    mode = t["mode"]
+    scope = profile(t)
+    graph = GraphIR.model_validate_json(graphs[mode])
+    path = f"/components/0/traces/{i}"
+    for key in ("batch_size", "seq_len", "cache_len", "granularity", "export_strategy"):
+      row = _row(
+        doc,
+        key,
+        path + "/" + key,
+        t.get(key),
+        getattr(graph.trace, key),
+        "GraphIR",
+        {"batch_size": "sequences", "seq_len": "tokens", "cache_len": "tokens"}.get(key, "setting"),
+      )
+      yield cell(doc, "text", "trace", [row], profile=scope)
+    attention = attention_geometry(model, graph)
+    recurrent = recurrent_geometry(model, graph)
+    arch = item["architecture"]
+    if arch.get("num_attention_heads"):
+      expected = (
+        "mla"
+        if config.get("kv_lora_rank")
+        else "mha"
+        if arch["num_attention_heads"] == arch["num_key_value_heads"]
+        else "gqa"
+      )
+      yield observation(
+        "paths",
+        "attention_geometry",
+        scope,
+        expected,
+        attention,
+        "layout",
+        "framework_model:attention_geometry",
+        mode + "/nodes",
+      )
+    if recurrent:
+      yield observation(
+        "paths",
+        recurrent,
+        scope,
+        "match",
+        check_paths(graph)[recurrent],
+        "check",
+        "framework_model:recurrent_geometry",
+        mode + "/nodes",
+      )
+    tied = output_projection(model, graph)
+    yield observation(
+      "paths",
+      "output_tied",
+      scope,
+      item["parameters"]["tie_word_embeddings"],
+      tied,
+      "boolean",
+      "framework_model:output_projection",
+      "/components/0/parameters/tie_word_embeddings",
+    )
+    roles = item["parameters"]["breakdown"]
+    if roles["moe_routed"]:
+      paths = check_paths(graph, router_config=model.config)
+      for kind in ("expert_routing", "shared_expert_aggregation"):
+        if kind == "expert_routing" or roles["moe_shared"]:
+          yield observation(
+            "paths",
+            kind,
+            scope,
+            "match",
+            paths[kind],
+            "check",
+            "framework_model:router",
+            mode + "/nodes",
+          )
+    if mode == "decode":
+      check_cache_step(model, graph)
+      cache = graph.summary.kv_cache
+      if not cache:
+        raise ValueError("missing decode cache")
+      for key in (
+        "cache_kind",
+        "per_layer_elems_per_token",
+        "total_elems_per_token",
+        "total_bytes_per_token",
+        "fixed_state_bytes",
+      ):
+        unit = "bytes" if "bytes" in key else "layout" if key == "cache_kind" else "elements"
+        row = _row(
+          doc,
+          key,
+          path + "/cache/" + key,
+          t["cache"].get(key),
+          getattr(cache, key),
+          "framework_model:check_cache_step",
+          unit,
+        )
+        if key == "per_layer_elems_per_token" and row["status"] == "match":
+          missing = [
+            j
+            for j, v in enumerate(row["observed"])
+            if not _known_field(doc, f"{row['pointer']}/{j}", v)
+          ]
+          if missing:
+            row.update(status="unknown", reason="missing_layer_evidence", indices=missing)
+        yield cell(doc, "text", "cache", [row], profile=scope)
+  if config["model_type"] == "rwkv":
+    # Test the public model itself with a one-token suffix on each row.
+    with torch.device("meta"), torch.no_grad():
+      model.eval()
+      for batch in (1, 2, 3):
+        ids = torch.ones((batch, 13), dtype=torch.long)
+        state = model(input_ids=ids, use_cache=True).state
+        logits = model(input_ids=ids[:, :1], state=state, use_cache=True).logits
+        scope = {
+          "mode": "decode",
+          "batch_size": batch,
+          "seq_len": 1,
+          "cache_len": 13,
+          "backend": "meta",
+          "dtype": str(logits.dtype),
+        }
+        yield observation(
+          "runtime",
+          "logits_shape",
+          scope,
+          [batch, 1, config["vocab_size"]],
+          list(logits.shape),
+          "shape",
+          "framework_model:RWKV",
+          "logits",
+        )
+
+
 def build(
   binary: Path,
   first: Path,
@@ -443,6 +653,7 @@ def build(
   reference: Path,
   expansion_cache: Path,
   paired: Path | None = None,
+  graphs: Path | None = None,
 ) -> dict:
   import transformers
 
@@ -471,12 +682,22 @@ def build(
       config, identity = bind_source(raw, doc, lock)
       if identity != "captured":
         raise ValueError("expected captured identity")
+    pair: dict[str, bytes] | None = None
+    if lock and graphs:
+      blobs = graph_bytes(graphs / case["report_sha256"])
+      pair = dict(zip(("prefill", "decode"), blobs, strict=True))
+      case["graph_sha256"] = lock["graph_sha256"] = {
+        mode: hashlib.sha256(data).hexdigest() for mode, data in pair.items()
+      }
     case["input_sha256"] = hashlib.sha256(raw).hexdigest()
     case["cells"] = [
       c for i in range(len(case["components"])) for c in architecture(config, doc, i)
     ]
     for i, item in enumerate(doc["components"]):
-      checks = verify_sources(raw, doc, item["id"], lock)
+      checks = verify_sources(raw, doc, item["id"], lock, graphs=pair)
+      if pair:
+        case["cells"].extend(trace_cells(doc, checks))
+        case["cells"].extend(runtime_cells(config, doc, pair))
       case["cells"].extend(inventory(doc, i, checks))
       if i == 0 and checks["multimodal"]:
         case["parent_inventory"] = checks["multimodal"]
@@ -491,4 +712,5 @@ if __name__ == "__main__":
   for key in ("binary", "first", "second", "reference", "expansion_cache"):
     parser.add_argument(key, type=Path)
   parser.add_argument("--paired", type=Path)
+  parser.add_argument("--graphs", type=Path)
   print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True, allow_nan=False))

@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 import verification_matrix as matrix
 from generative_cohort import load_pins
+from test_archive_graphs import capture  # noqa: F401
 
 
 def test_planned_before_reports(tmp_path):
@@ -250,3 +251,69 @@ def test_storage_disagreements_are_local():
     "index_total_size"
   ] == "not_applicable"
   assert {c["status"] for c in matrix.storage_cells(None, "missing_indexed_shards")} == {"unknown"}
+
+
+def test_graph_bytes_bound_at_capture(tmp_path, monkeypatch):
+  from operator_gaps import capture as save
+
+  files = [tmp_path / "prefill", tmp_path / "decode"]
+  for p in files:
+    p.write_text(p.name)
+  root = tmp_path / "graphs"
+  monkeypatch.setenv("TRACER_AUDIT_GRAPHS", str(root))
+  report = b"report"
+  save(files, report)
+  group = root / hashlib.sha256(report).hexdigest()
+  original = matrix.graph_bytes(group)
+  assert original == [b"prefill", b"decode"]
+  path = group / "0.json"
+  for bad in (b"decode", b"prefill "):
+    path.write_bytes(bad)
+    with pytest.raises(ValueError, match="digest"):
+      matrix.graph_bytes(group)
+  path.write_bytes(b"prefill")
+  assert matrix.graph_bytes(group) == original
+  (group / "1.json").unlink()
+  with pytest.raises(ValueError):
+    matrix.graph_bytes(group)
+
+
+def test_trace_fields_keep_modes_separate(capture):  # noqa: F811
+  raw, doc, lock, graphs = capture
+
+  def fields():
+    checked = matrix.verify_sources(raw, doc, "text", lock, graphs=graphs)
+    return {
+      (c["profile"]["mode"], c["field"]): c["status"] for c in matrix.trace_cells(doc, checked)
+    }
+
+  before = fields()
+  assert before["decode", "outputs"] == before["prefill", "outputs"] == "verified"
+  decode = doc["components"][0]["traces"][0]
+  saved = decode["outputs"].pop()
+  assert fields()["decode", "outputs"] == "mismatch"
+  assert fields()["prefill", "outputs"] == "verified"
+  decode["outputs"].append(saved)
+  assert fields() == before
+  decode["cache_len"] += 1
+  with pytest.raises(ValueError, match="cache_len"):
+    fields()
+
+
+def test_cache_child_evidence_has_priority(capture):  # noqa: F811
+  raw, doc, _, graphs = capture
+  path = "/components/0/traces/0/cache/per_layer_elems_per_token/0"
+
+  def state():
+    return {
+      r["field"]: r["status"]
+      for r in matrix.runtime_cells(json.loads(raw), doc, graphs)
+      if r["group"] == "cache"
+    }
+
+  before = state()
+  assert before["per_layer_elems_per_token"] == "verified"
+  doc["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+  assert state() == dict(before, per_layer_elems_per_token="unknown")
+  del doc["evidence"][path]
+  assert state() == before

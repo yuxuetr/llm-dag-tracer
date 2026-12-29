@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **3/16 tasks complete** (T758–T773).
+[P507–P522](#p507p522-design-and-acceptance) — **4/16 tasks complete** (T758–T773).
 Strict field queries now check values and planned profiles. Continue
 with configuration and runtime boundaries on the 69 pinned releases.
 Track new checks separately from the 476 open at T757.
@@ -4548,9 +4548,9 @@ in [verification.md](calibration/verification.md).
 
 ## P510 — Distinguish declarations, defaults and observed behavior
 
-**Progress** — **0/1 engine tasks complete** (T761). **P0**
+**Progress** — **1/1 engine tasks complete** (T761). **P0**
 
-- [ ] **T761** *(TODO)* T760. For each applicable setting retain the raw declaration, framework default, effective value, request override, observation and scoped verdict. Check all 69 `use_cache` declarations and 34 `sliding_window` entries. On row 19 compare default, false and true with the same explicit 4-D mask. Record unsupported meta mask paths separately. On row 48 verify that the declared 131,072 window is disabled. A missing observation cannot prove inactivity.
+- [x] **T761** *(DONE)* T760. For each applicable setting retain the raw declaration, framework default, effective value, request override, observation and scoped verdict. Check all 69 `use_cache` declarations and 34 `sliding_window` entries. On row 19 compare default, false and true with the same explicit 4-D mask. Record unsupported meta mask paths separately. On row 48 verify that the declared 131,072 window is disabled. A missing observation cannot prove inactivity. — 207 main requests and 34 window checks passed on each build. Five additional SmolLM3 mask probes stay unsupported. [T761](calibration/verification.md#t761-results).
 
 ## P511 — Measure cache growth across sliding windows
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **0/16 tasks complete** (T758–T773).
+[P507–P522](#p507p522-design-and-acceptance) — **1/16 tasks complete** (T758–T773).
 Start with strict field queries, then check configuration and runtime
 boundaries on the 69 pinned releases. Track new checks separately from
 the 476 open at T757.
@@ -4530,9 +4530,9 @@ in [verification.md](calibration/verification.md).
 
 ## P507 — Recheck values in standalone field queries
 
-**Progress** — **0/1 engine tasks complete** (T758). **P0**
+**Progress** — **1/1 engine tasks complete** (T758). **P0**
 
-- [ ] **T758** *(TODO)* T757. Increment only the observed `hidden_size` in copies of all 69 cases. Without a baseline the reader currently accepts all 69 stale match labels on each build. Recheck values, types, units and required sources under the producer's comparison rules. Reject contradictory verdicts, including nested values and boolean versus integer substitutions. Keep valid numeric base and epsilon comparisons. Require a nonzero CLI exit with the affected cell identified and zero after restoration.
+- [x] **T758** *(DONE)* T757. Increment only the observed `hidden_size` in copies of all 69 cases. Without a baseline the reader currently accepts all 69 stale match labels on each build. Recheck values, types, units and required sources under the producer's comparison rules. Reject contradictory verdicts, including nested values and boolean versus integer substitutions. Keep valid numeric base and epsilon comparisons. Require a nonzero CLI exit with the affected cell identified and zero after restoration. — Both builds rejected all 69 stale matches and accepted all restorations. The archived counts are unchanged. [T758](calibration/verification.md#t758-results).
 
 ## P508 — Require unique cells and complete request coverage
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P528–P532](#p528p532-design-and-acceptance) — **2/5 tasks complete** (T779–T783).
+[P528–P532](#p528p532-design-and-acceptance) — **3/5 tasks complete** (T779–T783).
 
 [P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
 [T778 results](calibration/verification.md#t778-results) — Of the original
@@ -4729,9 +4729,9 @@ Reconsider legacy parallelism only with a demonstrated dependency.
 
 ## P530 — Resolve recurrent width and chunk controls
 
-**Progress** — **0/1 engine tasks complete** (T781). **P1**
+**Progress** — **1/1 engine tasks complete** (T781). **P1**
 
-- [ ] **T781** *(TODO)* T778. Check explicit and computed expansion, legacy Mamba dimensions and projection ranks, and grouped scan chunk controls against original modules and both paths. Test equal-valued extras and contradictions with live dimensions. Preserve prefill-only scope.
+- [x] **T781** *(DONE)* T778. Check explicit and computed expansion, legacy Mamba dimensions and projection ranks, and grouped scan chunk controls against original modules and both paths. Test equal-valued extras and contradictions with live dimensions. Preserve prefill-only scope. — Both builds checked 24 selectors. Four prefill links, five overrides and 15 stored settings include three width disagreements. [T781](calibration/verification.md#t781-results).
 
 ## P531 — Exercise the official time-step initializers
 

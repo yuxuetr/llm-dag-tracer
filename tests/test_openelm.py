@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,13 @@ from generative_cohort import load_pins
 from transformers import AutoConfig, LlamaConfig
 
 from llm_dag_tracer.meta_loader import classify_param_bucket, plan_layer_folding
-from llm_dag_tracer.openelm import _Attention, _Block, check_graph, compare_release, trace
+from llm_dag_tracer.openelm import _Attention, _Block, _Replay, check_graph, compare_release, trace
+from llm_dag_tracer.schema import GraphIR
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ROOT = FIXTURES / "upstream/openelm-270m"
 RAW = (ROOT / "config.json").read_bytes()
+THETA = json.loads(RAW)["rope_freq_constant"]
 HEADER = (FIXTURES / "headers/openelm-270m.json").read_bytes()
 PIN = next(p for p in load_pins(expansion=True) if p["repo"] == "apple/OpenELM-270M")
 REV = PIN["revision"]
@@ -348,6 +351,59 @@ def reject_layout(graph, node, port, wrong, reason):
         check_graph(graph, attention_only=graph.layer_folding.folded)
 
 
+@pytest.mark.parametrize("folded", [False, True])
+def test_live_decoder_endpoints_and_residuals(graphs, folded):
+  # Archived slots and live node descriptors no longer alias one another.
+  graph = GraphIR.model_validate_json(graphs[int(folded)].model_dump_json())
+  checked = 0
+  for node in graph.nodes:
+    residual = node.op == "aten.add.Tensor" and node.namespace.split("/")[-1].startswith("layers.")
+    if (
+      node.label in ("input_ids", "logits", "attention_output")
+      or node.op == "aten.embedding.default"
+      or residual
+    ):
+      reject_layout(graph, node, 0, [1, *node.outputs[0].shape], "OpenELM decoder")
+      checked += 1
+  assert checked == (1 if folded else 35)
+  for slot in (graph.inputs[0], graph.outputs[0]):
+    original = slot.name
+    slot.name = "unrelated"
+    with pytest.raises(ValueError, match="OpenELM decoder"):
+      check_graph(graph, attention_only=folded)
+    slot.name = original
+  check_graph(graph, attention_only=folded)
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_decoder_requires_a_complete_cache_per_layer(folded):
+  profiles = compare_release(REV, RAW, HEADER)["layers"]
+  with torch.device("meta"):
+    model = _Replay([profiles[i] for i in (0, 5, 12)] if folded else profiles, folded)
+    ids = torch.ones(1, 1, 1280) if folded else torch.ones(1, 1, dtype=torch.long)
+    _, *past = model(ids)
+    for wrong in (past + past[:2], past[:-1], past[:-2]):
+      with pytest.raises(ValueError, match="OpenELM.*cache count"):
+        model(ids, *wrong)
+    for i, tensor in enumerate(past):
+      role = "value" if i % 2 else "key"
+      for invalid in (
+        None,
+        tensor.half(),
+        tensor[:, :1],
+        tensor.flatten(),
+        tensor[:0],
+        tensor[..., :32],
+      ):
+        edited = past.copy()
+        edited[i] = invalid
+        with pytest.raises(ValueError, match=rf"OpenELM.*{role}.*layer {i // 2}\b"):
+          model(ids, *edited)
+    with pytest.raises(ValueError, match="OpenELM.*value.*layer 0"):
+      model(ids, past[0], past[1][:, :, :0], *past[2:])
+    assert model(ids, *past)[-1].shape == (1, 5, 2, 64)
+
+
 def test_layer_layouts_reject_coordinated_split_edits(graphs):
   for original in graphs:
     graph = original.model_copy(deep=True)
@@ -620,26 +676,49 @@ def test_decoder_path(graphs, fault):
       check_graph(edited, attention_only=graph.layer_folding.folded)
 
 
-@torch.no_grad()
-def test_apple_block_equations_across_all_profiles_and_cached_suffix():
-  # One synthetic block at a time. The independent stream uses full causal
-  # attention in FP64, grouping Q without expanding or caching K and V.
-  cfg = json.loads(RAW)
-  profiles = compare_release(REV, RAW, HEADER)["layers"]
-  batch, length, prefix = 2, 10, 7
-  pos = torch.arange(length)
-  future = pos[:, None] < pos[None, :]
-  mask = future.float() * torch.finfo(torch.float32).min
-  angles = pos[:, None] / cfg["rope_freq_constant"] ** (torch.arange(32).double() / 32)
+def normalized(x, norm):
+  return x / torch.sqrt(x.square().mean(-1, keepdim=True) + 1e-6) * norm.weight.double()
+
+
+def reference_block(block, heads, width, x, past=()):
+  """Group queries without repeating KV. A supplied history already contains rotated keys."""
+  batch, length, _ = x.shape
+  start = past[0].size(2) if past else 0
+  pos = torch.arange(start, start + length)
+  future = pos[:, None] < torch.arange(start + length)
+  angles = pos[:, None] / THETA ** (torch.arange(32).double() / 32)
   phase = torch.polar(torch.ones_like(angles), angles)
 
-  def rotate(x):
-    z = torch.complex(x[..., :32], x[..., 32:]) * phase
+  def rotate(t):
+    z = torch.complex(t[..., :32], t[..., 32:]) * phase
     return torch.cat((z.real, z.imag), -1)
 
-  def normalize(x, norm):
-    return x / torch.sqrt(x.square().mean(-1, keepdim=True) + 1e-6) * norm.weight.double()
+  attn = block.attn
+  packed = normalized(x, block.attn_norm) @ attn.qkv_proj.weight.double().T
+  packed = packed.reshape(batch, length, 6 * heads, 64).transpose(1, 2)
+  query = normalized(packed[:, : 4 * heads], attn.q_norm)
+  key = normalized(packed[:, 4 * heads : 5 * heads], attn.k_norm)
+  value = packed[:, 5 * heads :]
+  grouped = rotate(query).reshape(batch, heads, 4, length, 64)
+  rotated = rotate(key)
+  if past:
+    rotated = torch.cat((past[0], rotated), 2)
+    value = torch.cat((past[1], value), 2)
+  scores = grouped @ rotated[:, :, None].transpose(-1, -2) / 8
+  probs = scores.masked_fill(future, -torch.inf).softmax(-1)
+  context = (probs @ value[:, :, None]).permute(0, 3, 1, 2, 4).flatten(2)
+  x = x + context @ attn.out_proj.weight.double().T
+  packed = normalized(x, block.ffn_norm) @ block.ffn.proj_1.weight.double().T
+  gate, up = packed[..., :width], packed[..., width:]
+  x = x + (gate * gate.sigmoid() * up) @ block.ffn.proj_2.weight.double().T
+  return x, key, (rotated, value)
 
+
+@torch.no_grad()
+def test_apple_block_equations_across_all_profiles_and_cached_suffix():
+  batch, length, prefix = 2, 10, 7
+  profiles = compare_release(REV, RAW, HEADER)["layers"]
+  mask = torch.full((length, length), torch.finfo(torch.float32).min).triu(1)
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(578)
     hidden = torch.randn(batch, length, 1280)
@@ -652,22 +731,94 @@ def test_apple_block_equations_across_all_profiles_and_cached_suffix():
       first, past_k, past_v = block(hidden[:, :prefix], mask[:prefix, :prefix], ())
       last, keys, values = block(hidden[:, prefix:], mask[prefix:], (past_k, past_v))
       hidden = torch.cat((first, last), 1)
-
-      packed = normalize(reference, block.attn_norm) @ attn.qkv_proj.weight.double().T
-      packed = packed.reshape(batch, length, 6 * heads, 64).transpose(1, 2)
-      query = normalize(packed[:, : 4 * heads], attn.q_norm)
-      key = normalize(packed[:, 4 * heads : 5 * heads], attn.k_norm)
-      value = packed[:, 5 * heads :]
-      grouped = rotate(query).reshape(batch, heads, 4, length, 64)
-      scores = grouped @ rotate(key)[:, :, None].transpose(-1, -2) / 8
-      probs = scores.masked_fill(future, -torch.inf).softmax(-1)
-      context = (probs @ value[:, :, None]).permute(0, 3, 1, 2, 4).flatten(2)
-      reference = reference + context @ attn.out_proj.weight.double().T
-      packed = normalize(reference, block.ffn_norm) @ block.ffn.proj_1.weight.double().T
-      gate, up = packed[..., :width], packed[..., width:]
-      reference = reference + (gate * gate.sigmoid() * up) @ block.ffn.proj_2.weight.double().T
+      reference, key, (_, value) = reference_block(block, heads, width, reference)
       for actual, expected in ((keys, key), (values, value), (hidden, reference)):
         torch.testing.assert_close(actual.double(), expected, atol=1e-5, rtol=1e-5)
+
+
+def reference_stack(decoder, ids, past=()):
+  table = decoder.token_embeddings.weight
+  x = table[ids].double()
+  hidden = [x]
+  keys, cache = [], []
+  for i, (block, heads, width) in enumerate(zip(decoder.layers, KV, FFN, strict=True)):
+    x, key, pair = reference_block(block, heads, width, x, past[i] if past else ())
+    hidden.append(x)
+    keys.append(key)
+    cache.append(pair)
+  hidden.append(normalized(x, decoder.norm))
+  # Promote one vocabulary slice at a time to limit peak CPU memory.
+  logits = torch.cat([hidden[-1] @ rows.double().T for rows in table.split(2048)], -1)
+  return [*hidden, logits], keys, cache
+
+
+@torch.no_grad()
+def test_full_openelm_decoder_with_unrotated_and_rotated_history():
+  profiles = compare_release(REV, RAW, HEADER)["layers"]
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(722)
+    model = _Replay(profiles, False).eval()
+    decoder = model.transformer
+    table = decoder.token_embeddings.weight
+    table.normal_(std=1280**-0.5)
+    for weight in model.parameters():
+      if weight.ndim == 1:
+        weight.uniform_(0.75, 1.25)
+    ids = torch.randint(0, 31999, (2, 14))
+
+  expected, keys, rotated = reference_stack(decoder, ids)
+  observed = []
+
+  def record(module, args, result):
+    observed.append(result[0] if isinstance(result, tuple) else result)
+
+  def check(actual, target, field):
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(
+      actual.double(), target, atol=1e-5, rtol=1e-5, msg=lambda m: f"{field} {m}"
+    )
+
+  past, alternate = [], []
+  with ExitStack() as stack:
+    for module in (decoder.token_embeddings, *decoder.layers, decoder.norm):
+      stack.enter_context(module.register_forward_hook(record))
+    for start, end in ((0, 14), (0, 8), (8, 13), (13, 14)):
+      chunk = ids[:, start:end]
+      observed.clear()
+      logits, *present = model(chunk, *past)
+      for i, (actual, target) in enumerate(zip([*observed, logits], expected, strict=True)):
+        check(actual, target[:, start:end], f"{start}:{end} stage {i}")
+      assert len(present) == 32
+      for i, (key, (_, value)) in enumerate(zip(keys, rotated, strict=True)):
+        check(present[2 * i], key[:, :, :end], f"{start}:{end} K{i}")
+        check(present[2 * i + 1], value[:, :, :end], f"{start}:{end} V{i}")
+      if end - start == ids.size(1):
+        continue
+      states, _, alternate = reference_stack(decoder, chunk, alternate)
+      for actual, target in zip(states, expected, strict=True):
+        torch.testing.assert_close(actual, target[:, start:end], atol=1e-10, rtol=1e-10)
+      for pair, full in zip(alternate, rotated, strict=True):
+        for actual, target in zip(pair, full, strict=True):
+          torch.testing.assert_close(actual, target[:, :, :end], atol=1e-10, rtol=1e-10)
+      if end == 13:
+        # Pass a rotated K to a consumer which will rotate it a second time.
+        for i in (0, 5, 12):
+          wrong = present.copy()
+          wrong[2 * i] = alternate[i][0].float()
+          changed = model(ids[:, -1:], *wrong)[0]
+          assert not torch.allclose(changed.double(), expected[-1][:, -1:], atol=1e-5, rtol=1e-5)
+      past = present
+
+  # Changing an unused embedding row can only affect its shared logit.
+  table[-1].neg_()
+  edited = model(ids)[0]
+  assert not torch.allclose(edited[..., -1].double(), expected[-1][..., -1], atol=1e-5, rtol=1e-5)
+  check(edited[..., :-1], expected[-1][..., :-1], "unchanged vocabulary")
+  check(edited[..., -1], -expected[-1][..., -1], "tied row")
+  table[-1].neg_()
+  with decoder.norm.register_forward_hook(lambda module, args, result: args[0]):
+    assert not torch.allclose(model(ids)[0].double(), expected[-1], atol=1e-5, rtol=1e-5)
+  check(model(ids)[0], expected[-1], "restored logits")
 
 
 def rotated_cache_step(layer, fused, offset):

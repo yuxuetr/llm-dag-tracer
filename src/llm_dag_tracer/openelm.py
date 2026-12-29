@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from typing import cast
 
 import torch
 from torch import nn
@@ -236,8 +237,21 @@ class _Decoder(nn.Module):
     )
 
   def forward(self, tokens, *past):
+    if past and len(past) != 2 * len(self.layers):
+      raise ValueError("invalid OpenELM decoder cache count")
     x = tokens if self.attention_only else self.token_embeddings(tokens)
-    start = past[0].shape[2] if past else 0
+    start = 0
+    for port, state in enumerate(past):
+      layer = port // 2
+      role = "value" if port % 2 else "key"
+      if not isinstance(state, torch.Tensor) or state.ndim != 4:
+        raise ValueError(f"expected 4D OpenELM past {role} at layer {layer}")
+      if port == 0:
+        start = state.shape[2]
+      heads = cast(_Block, self.layers[layer]).attn.kv
+      # Concatenation would silently promote a reduced-precision history.
+      if state.shape != (x.shape[0], heads, start, _HEAD) or state.dtype != x.dtype:
+        raise ValueError(f"invalid OpenELM past {role} at layer {layer}")
     end = start + x.shape[1]
     mask = self.causal_mask[start:end, :end].to(x.dtype) * torch.finfo(x.dtype).min
     present = []
@@ -585,7 +599,18 @@ def _decoder_path(
   ):
     raise ValueError("invalid OpenELM decoder mask")
 
-  x = source(paths.slot("output", "attention_output" if attention_only else "logits"))
+  tokens = paths.slot("input", "hidden_states" if attention_only else "input_ids")
+  result = paths.slot("output", "attention_output" if attention_only else "logits")
+  entry, output = paths.graph.inputs[0], paths.graph.outputs[0]
+  if (
+    entry.name != tokens.label
+    or tokens.outputs != [entry]
+    or output.name != result.label
+    or result.outputs != [output]
+    or len(result.inputs) != 1
+  ):
+    raise ValueError("invalid OpenELM decoder input or output")
+  x = source(result)
   if not attention_only:
     if x is not weights["transformer.token_embeddings.weight"]:
       raise ValueError("invalid OpenELM decoder head")
@@ -637,16 +662,25 @@ def _decoder_path(
     for branch, projection, norm in ((down, packed, "ffn_norm"), (out, qkv, "attn_norm")):
       skip = rms_cast(source(projection), prefix + norm)
       if (
-        x.op != "aten.add.Tensor" or x.attrs or source(x) is not skip or source(x, 1) is not branch
+        x.op != "aten.add.Tensor"
+        or x.attrs
+        or len(x.inputs) != 2
+        or not _fp32_output(x, [1, n, _DIM])
+        or source(x) is not skip
+        or source(x, 1) is not branch
       ):
         raise ValueError(f"invalid OpenELM decoder residual at {prefix}{norm}")
       x = source(skip)
 
   if attention_only:
-    valid = x is paths.slot("input", "hidden_states")
+    valid = x is tokens
   else:
-    valid = x is paths.tables["transformer.token_embeddings.weight"] and source(x, 1) is paths.slot(
-      "input", "input_ids"
+    valid = (
+      x is paths.tables["transformer.token_embeddings.weight"]
+      and not x.attrs
+      and len(x.inputs) == 2
+      and _fp32_output(x, [1, n, _DIM])
+      and source(x, 1) is tokens
     )
   if not valid:
     raise ValueError("invalid OpenELM decoder input")

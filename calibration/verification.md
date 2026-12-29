@@ -21259,3 +21259,119 @@ installation maps this family to a native AutoModelForCausalLM.
 No remote implementation, serving kernel, checkpoint weights or
 pretrained generation ran. Both summaries retain
 `parent_verified=false`. The strict public cohort remains 69/75.
+
+### T722 design
+
+At `931bb6c`, [T578](#t578-results) starts with random hidden states
+and calls one block at a time. This leaves the token lookup, routing of
+the 32 cache tensors between calls, final normalization and shared
+vocabulary head outside the numerical check. In both installations the
+local decoder silently ignores a 17th K/V pair. On the four archived
+T578 GraphIR files per build, adding a leading singleton or changing
+the output dtype at each input, output, token lookup and residual
+addition passes 144 of 376 edits. Each edit keeps all outgoing edges
+and consumer inputs consistent. The 144 include every residual and
+both primary output slots across prefill and decode.
+
+1. Keep the pinned release dimensions and use synthetic FP32 CPU
+   parameters. Run the complete local decoder on two unpadded rows of
+   14 tokens, then split at 8 and 13 so the last step has the same
+   history length as the decode graph. Compare embeddings, all block
+   outputs, all retained keys and values, final RMSNorm and all 32,000
+   logits against independent FP64 full causal equations. Reuse T578's
+   grouped complex rotation and explicit GLU. Use the same absolute
+   and relative tolerances of 1e-5 for the FP32 comparisons.
+2. Carry rotated keys in a separate incremental FP64 calculation,
+   rotating only new positions. Compare both storage conventions at
+   attention, then inject a rotated history into the unrotated path.
+   Challenge final normalization and weight sharing on live outputs.
+3. Require complete K/V pairs per traced layer. Check the live input,
+   embedding, residual and result descriptors in the existing decoder
+   walk. Reject each edit, restore and reproduce the original offline
+   example with both T703 installations. Keep native mapping, trained
+   values and port execution outside the local numerical result.
+4. With 32 tensors, replacing the first K or last V by FP16 still
+   returns FP32 on both builds because concatenation promotes it.
+   Require matching batch, layer width, history length, channel size
+   and precision before concatenation. Locate a fault by layer and
+   cache role for full and folded replays.
+
+### T722 results
+
+Repeated the [T321 example](#t321-results) on Python 3.12.9, PyTorch
+2.15.0 and Transformers 5.26.0 and 5.28.0.dev0 (`810061e9e7`).
+The [pinned Apple model source](https://huggingface.co/apple/OpenELM-270M/blob/e2b9003235d55a404567faf06e74883081c65e65/modeling_openelm.py)
+matched its [T320 digest](#t320-results). Read as text, lines 357–385
+update the cache before rotation and GQA. Lines 659–722 apply the
+lookup, ordered layers and final norm. Lines 877–885 project with
+the input table when the head is shared. The alternative storage
+order follows the [T359 port review](#t359-results).
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python -m pytest -q tests/test_openelm.py
+HF_HUB_OFFLINE=1 python examples/verify_openelm.py out/openelm-t722 --tracer "$BIN"
+```
+
+The [full decoder test](../tests/test_openelm.py) uses seed 722, CPU
+FP32 synthetic parameters at the 130 captured shapes and two unpadded
+rows. It records the embedding, 16 block outputs and final norm, then
+compares these tensors, the complete logits and all 32 returned K/V
+tensors with a single full FP64 pass. That reference uses per-layer
+head and FFN counts, grouped scores, complex phases, explicit Swish
+and a sliced multiplication by the shared vocabulary matrix. No
+folded layer substitutes for another. The four calls cover the full
+14 tokens and a fresh run consuming 8, 5 and 1. The final call reads
+13 cached positions per row and grows the logical FP32 cache by
+64,512 bytes across both rows.
+
+| Observation per build | Tensors compared | Largest absolute difference |
+| --- | ---: | ---: |
+| Embedding | 4 | 0 |
+| Residual stream after each block | 64 | 9.502e-6 |
+| Unrotated normalized keys | 64 | 9.062e-6 |
+| Unexpanded values | 64 | 4.967e-6 |
+| Final RMSNorm | 4 | 7.697e-6 |
+| Full vocabulary logits | 4 | 1.095e-5 |
+
+Values are rounded up. All 204 comparisons passed the elementwise
+bound `1e-5 + 1e-5 × abs(reference)`. Separately, rotating new keys at
+the absolute offset before appending and retaining those rotated keys
+in FP64 matched the full pass in 153 comparisons across the three
+chunks. The largest absolute difference was below 1.25e-14. Feeding
+that history back as *unrotated* K at layer 0, 5 or 12 instead changed
+the final logits with peak differences of approximately 0.638,
+0.108 and 0.0741 respectively.
+
+In a separate four-thread check, split the same two rows at 13, then
+draw two further batches of 14 tokens and split at 7 and 5. All
+198 prompt and suffix logits and cache comparisons passed. Applying
+one extra rotation to a single layer of actual FP32 prompt K changed
+the suffix logits in 48/48 cases per build. The smallest maximum
+absolute change was 0.0552 or greater. Restoring the original cache
+reproduced identical outputs. Bypassing the final norm also failed
+the numerical comparison. Negating the unused final embedding row
+negated the corresponding logit alone. Restoring both passed.
+
+All five initial structural cases failed before the fix. Both builds
+now reject 30, 31 and 34 cache tensors for 16 layers and accept 32.
+The subsequent precision and missing-state controls failed on both
+full and folded replays before validation was added. Across their
+38 ports per installation, all 228 changes to presence, precision,
+head count, rank, batch and channel size now fail at the named layer
+and role. A shorter first V also fails in both replays. On
+the archived and fresh examples all 376 rank and dtype changes per
+set failed. All original graphs passed again, as did all restorations
+after eight independent primary slot name changes on the fresh graphs.
+Each example matched 130 header entries and retained 271,527,168
+unique parameters and 32,256 cache bytes per token per row. Against
+T578, only source line numbers changed across the four graphs.
+The summary and Model Evidence bytes were identical on each
+installation.
+
+The two builds each passed 732 targeted tests across the six releases,
+attention numerics and shared graph checks. After extending the cache
+controls, all 112 OpenELM tests passed again on each build. Ruff and
+Pyright passed. Neither build maps `openelm` natively. AutoConfig
+still requires custom code. No Apple task code, MLX or GGML runtime,
+or pretrained weights were executed. This local check leaves the
+strict public result at 69/75.

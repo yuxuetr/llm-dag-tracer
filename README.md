@@ -690,10 +690,16 @@ It checks the V connections, rotary buffers, both rotation terms
 and gate/up widths against each layer's own dimensions. An independent
 [CPU control](calibration/verification.md#t578-results) compares cached
 FP32 block outputs, keys and values against full FP64 causal attention
-across all 16 profiles with synthetic parameters. The config check
-reports each original class mapping separately. The summary retains the 16 KV
-costs individually. Varying head counts and intermediate widths remain
-unset in the scalar Model Evidence fields.
+across all 16 profiles with synthetic parameters. The
+[full decoder test](calibration/verification.md#t722-results) also checks
+token lookup, final RMSNorm and the 32,000 shared logits for two rows
+of 14 tokens, both together and in chunks of 8, 5 and 1. The two cache
+conventions agree when each key is rotated exactly once for attention.
+Passing rotated keys directly into the Apple replay changes the logits.
+These checks use local equations and synthetic weights. The original
+task still requires custom code. The summary retains all 16 KV costs.
+Varying head counts and intermediate widths remain unset in the scalar
+Model Evidence fields.
 
 To compare the full [DeepSeek-OCR and Unlimited-SVG inventories](calibration/verification.md#t317-results),
 run the following with a new output directory.

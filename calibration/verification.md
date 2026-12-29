@@ -24165,3 +24165,95 @@ unchanged at 1 and 3. The list comparison still fails. The same step
 as an extra argument in DeepSeek V2 and Dots1 previously hid layer
 two from the expected schedule. A DeepSeek V3.2 explicit list takes
 precedence over the prefix, tested separately from the release pin.
+
+### T778 results
+
+Use the [T773](#t773-results) inputs with the original interpreters,
+offline environment and local source revision. The
+[checklist](../tests/fixtures/t773-config-review.json) contains only
+repository names and JSON pointers. Its sorted pairs match
+`config-review.csv` from that audit. The config values come from
+digest-checked files. Recompute the three observations from the same
+matrix and graph directory, without accepting old supplemental labels.
+
+```sh
+export HF_HUB_OFFLINE=1 PYTHONPATH=tests:src OMP_NUM_THREADS=1
+rc=0
+python tests/config_review.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" > review.json || rc=$?
+test "$rc" = 1 && test -s review.json
+python - <<'PY'
+import json
+from collections import Counter
+with open("review.json") as f:
+  doc = json.load(f)
+items = [(r["repo"], x) for r in doc["cases"] for x in r["items"]]
+assert len(items) == len({(repo, x["source"]) for repo, x in items}) == 291
+assert Counter(x["scope"] for _, x in items) == doc["counts"]
+print(doc["counts"])
+for repo, x in items:
+  if x["scope"] == "unresolved":
+    print(repo, x["source"], x["type"], json.dumps(x["value"]))
+PY
+```
+
+The expected nonzero status retains the outstanding declarations.
+The two reports agree on all 291 original keys, types, values and
+classifications across 60 releases. Counts below are per build.
+
+| Review | Inference links | Inactive | Stored only | Overridden | Unresolved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Window selection](#t775-results) | 9 | 24 | 7 | 0 | 0 |
+| [Rotation and generation](#t776-results) | 43 | 0 | 1 | 1 | 0 |
+| [Expert placement](#t777-results) | 18 | 0 | 6 | 0 | 0 |
+| Remaining declarations | 0 | 0 | 0 | 0 | 182 |
+| Total | 70 | 24 | 14 | 1 | 182 |
+
+The 70 new links span 27 releases. The 182 remaining declarations
+span 46. Together with the [T773 links](#configuration-evidence),
+**2,009 of 2,234** non-excluded declarations (89.93%) now have at
+least one link to a verified comparison. Keep the four older inactive links
+separate. The 292 exclusions and 681 omitted defaults are unchanged.
+No count here measures all uses of a declaration.
+
+For the next review, prioritize the 12 `output_router_logits` flags
+and their actual return values, then the 16 FP8 config leaves on
+rows 09, 14 and 15. Separate block geometry supported by headers
+from runtime activation scaling. Check recurrent aliases against
+real mixer dimensions before assigning credit to five expansion
+settings. The 21 time-step bounds and floors need initialization
+evidence distinct from inference. Keep the 11 legacy
+`pretraining_tp` values open until their use is established.
+
+For each build rerun the [matrix command](../README.md#per-release-field-verification)
+on the **existing T773 captures**, including `--controls --patched-numerics`.
+Compare the result and its `matrix_report.py --cohort public` output
+with T773 using `cmp`. Both matrices and both public summaries matched
+byte for byte. All 5,995 original cells, including the separate 476
+open cells, are unchanged. The six native blockers and gated exclusion
+retain their prior status.
+
+For each of the 109 newly classified pointers, separately remove its
+check, substitute the source, replace either value with null or
+change the verdict to unknown. Reconcile the rows with
+`config_review.reconcile`. Both builds rejected all 545 edits and
+restored the original observations. The two exported CSV projections
+of the 291 items and the 182 unresolved items matched across builds.
+The review JSON SHA-256 digests are
+`6e965215c6eb3c103628c51d8f52d7f8842d29a50398dc6a5237688da1b714f7`
+(locked) and
+`cf5b9c256c2f3f36cc59496b1c66ecaad20ce3be49d291f435ff17fc0655ad87`
+(source).
+
+Run the targeted suite below, plus `ruff check src tests`,
+`ruff format --check src tests` and
+`pyright --pythonpath "$VIRTUAL_ENV/bin/python" src tests`.
+Both builds passed 902 tests with 211 deselected. The full Python
+and Rust suites were last run at T773.
+
+```sh
+python -m pytest -q tests/test_config.py tests/test_verify.py \
+  tests/test_cache_profiles.py tests/test_position_fields.py \
+  tests/test_router_fields.py tests/test_config_inventory.py \
+  tests/test_attention_fields.py tests/test_generative_cohort.py \
+  -k 'not test_generative_cohort or smollm3 or mixed_mask_selectors or qwen_and_llama_mask_dispatch or single_position_window'
+```

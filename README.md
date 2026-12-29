@@ -1132,7 +1132,7 @@ pretrained weights.
 
 ### Per-release field verification
 
-The [latest two-build audit](calibration/verification.md#t773-results)
+The [T773 matrix audit](calibration/verification.md#t773-results)
 reproduced all 5,995 cells on the 69 native passes. Of 5,673 applicable
 cells, 5,197 verified and 476 remain open. The [configuration inventory](calibration/verification.md#configuration-evidence)
 counts raw declarations separately. A model can have verified parameter
@@ -1186,6 +1186,21 @@ table and the aliases used for that config class. Comparison pointers
 are relative to the matching case in the input matrix. Unmapped entries
 produce exit 1. A link to a derived width or an effective setting
 does not verify the underlying raw inputs individually.
+
+Replay the [291 declarations from the T773 review](calibration/verification.md#t778-results)
+with the pinned configurations and graph directory.
+
+```sh
+python tests/config_review.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" > review.json
+```
+
+The [checklist](tests/fixtures/t773-config-review.json) freezes the original
+repositories and JSON pointers. Each run reads the values from the pinned
+config bytes and repeats the cache, rotation and routing observations.
+Only `scope: inference` adds a link to an exercised decision. Inspect
+`cases[].items[]` for each typed declaration and its audit. The command
+writes the report and exits 1 while any pointer remains `unresolved`.
+Missing or inconsistent evidence aborts the run.
 
 Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
 on the full-depth official meta models.

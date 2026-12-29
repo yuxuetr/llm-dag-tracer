@@ -11,6 +11,93 @@ from generative_cohort import load_pins
 from matrix_controls import observation
 
 
+def test_review_requires_localized_typed_evidence_and_same_build():
+  from copy import deepcopy
+
+  from config_review import reconcile
+
+  identity = {
+    "row": 1,
+    "repo": "test/model",
+    "revision": "a" * 40,
+    "sha256": "b" * 64,
+    "architecture": "TinyForCausalLM",
+    "report_sha256": "c" * 64,
+    "provenance": {"transformers_version": "T"},
+  }
+  raw = {
+    "/use_sliding_window": {"type": "bool", "value": False, "coverage": "uncovered"},
+    "/max_window_layers": {"type": "int", "value": 4, "coverage": "uncovered"},
+    "/other": {"type": "int", "value": 4, "coverage": "uncovered"},
+  }
+  base = dict(identity, raw=raw)
+  selectors = {
+    "use_sliding_window": {
+      "source": "/use_sliding_window",
+      "expected": False,
+      "observed": False,
+      "status": "verified",
+      "scope": "inference",
+    },
+    "max_window_layers": {
+      "source": "/max_window_layers",
+      "expected": 4,
+      "observed": 4,
+      "status": "verified",
+      "scope": "inactive",
+    },
+  }
+  cache = dict(identity, selectors=selectors)
+  reports: dict = {
+    "cache": cache,
+    "positions": dict(identity, selectors={}),
+    "routers": dict(identity, selectors={}),
+  }
+  clean = reconcile(base, list(raw), reports)
+  assert [item["scope"] for item in clean] == ["inference", "inactive", "unresolved"]
+  assert clean[0]["source"] == "/use_sliding_window" and clean[0]["value"] is False
+  assert clean[-1]["audit"] is None
+  for key, value in [
+    ("revision", "d" * 40),
+    ("report_sha256", "e" * 64),
+    ("provenance", {"transformers_version": "foreign"}),
+    ("row", 2),
+    ("repo", "test/other"),
+    ("selectors", {}),
+  ]:
+    with pytest.raises(ValueError, match="test/model"):
+      reconcile(base, list(raw), dict(reports, cache=dict(cache, **{key: value})))
+  for key, value in [
+    ("source", "/other"),
+    ("expected", 0),
+    ("observed", 0),
+    ("status", "unknown"),
+    ("scope", "other"),
+  ]:
+    broken = deepcopy(reports)
+    broken["cache"]["selectors"]["use_sliding_window"][key] = value
+    with pytest.raises(ValueError, match="use_sliding_window"):
+      reconcile(base, list(raw), broken)
+  with pytest.raises(ValueError):
+    reconcile(base, [*raw, "/other"], reports)
+  with pytest.raises(ValueError):
+    reconcile(base, list(raw), dict(reports, routers=cache))
+  assert reconcile(base, list(raw), reports) == clean
+
+
+def test_review_checklist_matches_the_frozen_pointer_set():
+  from config_review import checklist
+
+  work = checklist()
+  assert len(work) == 60 and sum(map(len, work.values())) == 291
+  assert all(len(paths) == len(set(paths)) for paths in work.values())
+  # Independent digest of the sorted (repo, pointer) pairs in T773 config-review.csv.
+  keys = sorted((repo, path) for repo, paths in work.items() for path in paths)
+  assert hashlib.sha256(json.dumps(keys).encode()).hexdigest() == (
+    "bf86e3aedc38490d22f7649facc79c6066c76615f5ab467b7d4e6ea35409041c"
+  )
+
+
 def test_raw_paths_do_not_inherit_parent_credit():
   raw = {
     "model_type": "qwen3_moe",

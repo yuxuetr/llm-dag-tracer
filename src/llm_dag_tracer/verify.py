@@ -3580,6 +3580,20 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
   selective = family in ("mamba", "falcon_mamba")
   if family in HYBRID_ATTENTION_TYPES:
     _hybrid_attention_owners(model, graph)
+    conv_activation = None
+    if family in ("bamba", "nemotron_h", "zamba"):
+      key = {"bamba": "hidden_act", "nemotron_h": "mamba_hidden_act", "zamba": "hidden_mamba_act"}[
+        family
+      ]
+      conv_activation = getattr(cfg, key)
+      for i, block in enumerate(model.model.layers):
+        if cfg.layer_types[i] not in ("linear_attention", "hybrid"):
+          continue
+        mixer = (
+          block.mixer if family == "nemotron_h" else getattr(block, "mamba_decoder", block).mamba
+        )
+        if mixer.activation != conv_activation:
+          raise ValueError(f"layer {i}: wrong convolution activation for {key}")
     if family in ("bamba", "granitemoehybrid", "nemotron_h"):
       nemotron = family == "nemotron_h"
       chunk = cfg.chunk_size if nemotron else cfg.mamba_chunk_size
@@ -3593,7 +3607,7 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
           ):
             raise ValueError(f"layer {i}: wrong scan chunk size")
     try:
-      _Paths(graph).hybrid_handoffs(cfg, graph.layer_folding.mappings)
+      _Paths(graph).hybrid_handoffs(cfg, graph.layer_folding.mappings, conv_activation)
     except (KeyError, IndexError, ValueError) as exc:
       raise ValueError(f"{graph.trace.mode} hybrid handoff: {exc}") from exc
   if not selective and family != "rwkv" and graph.trace.mode != "decode":

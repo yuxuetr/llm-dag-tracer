@@ -14,6 +14,7 @@ from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
 from decoder_fields import (
   LFM2_EXTRAS,
   MAMBA_EXTRAS,
+  MIXER_EXTRAS,
   STAR_EXTRAS,
   control_value,
   decoder_fields,
@@ -37,9 +38,15 @@ PAIRED = {
   "recurrent": recurrent_fields,
 }
 DECODERS = {
-  "BambaForCausalLM": {"num_logits_to_keep"},
-  "NemotronHForCausalLM": {"num_logits_to_keep"},
-  "ZambaForCausalLM": {"num_logits_to_keep", "attn_layer_period", "attn_layer_offset"},
+  "BambaForCausalLM": {"num_logits_to_keep", "use_mamba_kernels"},
+  "NemotronHForCausalLM": {"num_logits_to_keep", "mamba_hidden_act", *MIXER_EXTRAS},
+  "ZambaForCausalLM": {
+    "num_logits_to_keep",
+    "attn_layer_period",
+    "attn_layer_offset",
+    "hidden_mamba_act",
+    "use_mamba_kernels",
+  },
   "Lfm2ForCausalLM": {
     *LFM2_EXTRAS,
     "block_auto_adjust_ff_dim",
@@ -211,6 +218,26 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     and not _same_value(observed, inputs.get("/num_hidden_layers", {}).get("value"), "")
   ):
     return False
+  if key in ("mamba_hidden_act", "hidden_mamba_act"):
+    return scope == "inference" and value == effective == "silu" and control == alternate == "relu"
+  if key in MIXER_EXTRAS:
+    consumer = MIXER_EXTRAS[key]
+    if key == "use_mamba_kernels":
+      valid = value is True and control is False and effective == "aten.conv1d.default"
+    else:
+      kind = int if key == "num_query_groups" else float
+      valid = (
+        type(value) is kind
+        and value > 0
+        and control == 2 * value
+        and _same_value(inputs.get("/" + consumer, {}).get("value"), effective, "")
+      )
+    return (
+      valid
+      and scope == "stored_only"
+      and check.get("consumer") == consumer
+      and _same_value(effective, alternate, "")
+    )
   if key in ("attn_layer_period", "attn_layer_offset"):
     period = inputs.get("/attn_layer_period", {}).get("value")
     offset = inputs.get("/attn_layer_offset", {}).get("value")

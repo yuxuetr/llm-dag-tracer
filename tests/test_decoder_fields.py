@@ -423,6 +423,8 @@ def test_zamba_schedule_uses_explicit_owners_even_when_the_defaults_disagree(mon
   from recurrent_numerics import tiny_config
 
   data = tiny_config("zamba").to_dict()
+  for key in ("hidden_mamba_act", "use_mamba_kernels", "num_logits_to_keep"):
+    data.pop(key, None)
   data.update(
     architectures=["ZambaForCausalLM"],
     num_hidden_layers=10,
@@ -443,3 +445,65 @@ def test_zamba_schedule_uses_explicit_owners_even_when_the_defaults_disagree(mon
     patch.setattr(graphs[-1].model, "layer_types", model.config.layer_types[::-1])
     with pytest.raises(ValueError, match="schedule"):
       decoder_fields(raw, model, graphs)
+
+
+def test_hybrid_mixer_rejects_changed_convolution_activations(hybrid, monkeypatch):
+  from llm_dag_tracer import verify
+
+  raw, model, graphs = hybrid
+  layers = model.model.layers
+  nemotron = raw["model_type"] == "nemotron_h"
+  i = max(i for i, t in enumerate(model.config.layer_types) if t in ("linear_attention", "hybrid"))
+  layer = layers[i]
+  mixer = layer.mixer if nemotron else getattr(layer, "mamba_decoder", layer).mamba
+  for graph in graphs:
+    verify.recurrent_geometry(model, graph)
+    kernel = next(n for n in reversed(graph.nodes) if n.op == "aten.conv1d.default")
+    sliced = next(n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == kernel.id)
+    active = next(n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == sliced.id)
+    assert active.op == "aten.silu.default"
+    for obj, key, change in (
+      (active, "op", "aten.relu.default"),
+      (sliced, "attrs", dict(sliced.attrs, arg_2="1")),
+      (mixer, "activation", "relu"),
+      (mixer, "activation", None),
+    ):
+      with monkeypatch.context() as patch:
+        patch.setattr(obj, key, change)
+        with pytest.raises(ValueError, match="convolution"):
+          verify.recurrent_geometry(model, graph)
+    verify.recurrent_geometry(model, graph)
+
+
+def test_hybrid_mixer_settings_are_distinct_from_device_dispatch(hybrid, monkeypatch):
+  from decoder_fields import decoder_fields
+
+  data, _, graphs = hybrid
+  raw: dict = dict(data, use_mamba_kernels=True)
+  family = raw["model_type"]
+  if family == "nemotron_h":
+    raw.update(mamba_hidden_act="silu", num_query_groups=4, rms_norm_eps=raw["layer_norm_epsilon"])
+  elif family == "zamba":
+    raw["hidden_mamba_act"] = "silu"
+  model = full_model(raw).eval()
+  rows = decoder_fields(raw, model, graphs)["selectors"]
+  kernels = rows["use_mamba_kernels"]
+  assert kernels["scope"] == "stored_only" and kernels["control"] is False
+  assert kernels["effective"] == kernels["control_effective"] == "aten.conv1d.default"
+  if family != "bamba":
+    activation = rows["hidden_mamba_act" if family == "zamba" else "mamba_hidden_act"]
+    assert activation["scope"] == "inference"
+    assert (activation["effective"], activation["control_effective"]) == ("silu", "relu")
+  if family == "nemotron_h":
+    for key, canonical in (
+      ("num_query_groups", "num_key_value_heads"),
+      ("rms_norm_eps", "layer_norm_epsilon"),
+    ):
+      assert rows[key]["consumer"] == canonical and rows[key]["scope"] == "stored_only"
+      assert rows[key]["effective"] == rows[key]["control_effective"] == raw[canonical]
+    with monkeypatch.context() as patch:
+      patch.setattr(model.model.layers[-1].norm, "variance_epsilon", 0.125)
+      with pytest.raises(ValueError, match="norm"):
+        decoder_fields(raw, model, graphs)
+  with pytest.raises(ValueError, match="use_mamba_kernels"):
+    decoder_fields(dict(raw, use_mamba_kernels=1), model, graphs)

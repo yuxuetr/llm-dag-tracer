@@ -3192,7 +3192,25 @@ class _Paths:
       raise ValueError(prefix + "projections")
     return norm
 
-  def hybrid_handoffs(self, cfg, mappings) -> None:
+  def convolution_activation(self, prefix: str, path: set[str], activation: str) -> None:
+    # Other SiLU calls gate the scan or the norm. Only follow the live convolution slice.
+    local = [
+      self.nodes[j] for j in path if self.nodes[j].namespace.replace("/", ".") + "." == prefix
+    ]
+    kernel = self.unique(n for n in local if n.op == "aten.conv1d.default")
+    sliced = self.unique(n for n in local if self.links.get((n.id, 0)) is kernel)
+    active = self.unique(n for n in local if self.links.get((n.id, 0)) is sliced)
+    length = self.trace.seq_len
+    start, end = (-length, 2**63 - 1) if self.trace.mode == "decode" else (0, length)
+    op = "silu" if activation == "swish" else activation
+    if (
+      self.unary(sliced, "slice.Tensor", 2, start, end) is not kernel
+      or self.unary(active, op + ".default") is not sliced
+      or active.outputs[0].shape != [self.trace.batch_size, kernel.inputs[1].shape[0], length]
+    ):
+      raise ValueError(prefix)
+
+  def hybrid_handoffs(self, cfg, mappings, conv_activation: str | None) -> None:
     """Walk each traced residual backwards, independent of the order of the graph nodes."""
     lfm = self.family in ("lfm2", "lfm2_moe")
     granite = self.family == "granitemoehybrid"
@@ -3275,6 +3293,11 @@ class _Paths:
       path = self.ancestors(branch, {norm.id})
       if any(self.source(p) is not norm for p in projections) or projections[0].id not in path:
         raise ValueError(op + "input")
+      if conv_activation is not None and kind in ("linear_attention", "hybrid"):
+        try:
+          self.convolution_activation(op, path, conv_activation)
+        except (KeyError, IndexError, ValueError) as exc:
+          raise ValueError(op + "convolution activation") from exc
       if self.trace.mode == "prefill" and kind not in ("full_attention", "mlp") and not lfm:
         try:
           if zamba:

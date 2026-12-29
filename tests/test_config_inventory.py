@@ -692,3 +692,53 @@ def test_review_zamba_requires_both_schedules_and_every_owner():
       assert not supported_scope(
         "decoders", key, row, dict(item, **{field: item[field][::-1]}), inputs
       )
+
+
+def test_review_mixer_checks_owners_and_canonical_settings():
+  from config_inventory import typed
+  from config_review import supported_scope
+
+  row = {
+    "architecture": "NemotronHForCausalLM",
+    "checks": {"layers": {"status": "verified", "observed": 56}},
+  }
+  inputs = {
+    "/num_hidden_layers": typed(56),
+    "/num_key_value_heads": typed(8),
+    "/layer_norm_epsilon": typed(1e-5),
+  }
+  for key, value, effective, consumer in (
+    ("use_mamba_kernels", True, "aten.conv1d.default", "meta"),
+    ("num_query_groups", 8, 8, "num_key_value_heads"),
+    ("rms_norm_eps", 1e-5, 1e-5, "layer_norm_epsilon"),
+  ):
+    item = {
+      "scope": "stored_only",
+      "expected": value,
+      "effective": effective,
+      "control": False if value is True else 2 * value,
+      "control_effective": effective,
+      "consumer": consumer,
+    }
+    assert supported_scope("decoders", key, row, item, inputs)
+    for edit in (
+      {"consumer": "gpu"},
+      {"scope": "inference"},
+      {"control_effective": None},
+      {"effective": None},
+    ):
+      assert not supported_scope("decoders", key, row, {**item, **edit}, inputs)
+    if consumer != "meta":
+      assert not supported_scope("decoders", key, row, item, {**inputs, "/" + consumer: typed(1)})
+  act = {
+    "scope": "inference",
+    "expected": "silu",
+    "control": "relu",
+    "effective": "silu",
+    "control_effective": "relu",
+  }
+  assert supported_scope("decoders", "mamba_hidden_act", row, act, inputs)
+  assert not supported_scope("decoders", "hidden_mamba_act", row, act, inputs)
+  assert not supported_scope(
+    "decoders", "mamba_hidden_act", row, dict(act, control_effective="silu"), inputs
+  )

@@ -37,6 +37,11 @@ MAMBA_EXTRAS = {
   "pad_vocab_size_multiple": "vocab_size",
   "ssm_cfg": "state_size",
 }
+MIXER_EXTRAS = {
+  "use_mamba_kernels": "meta",
+  "num_query_groups": "num_key_value_heads",
+  "rms_norm_eps": "layer_norm_epsilon",
+}
 
 
 def selector(raw, key, observed, scope, effective, control, control_effective, **evidence) -> dict:
@@ -71,7 +76,7 @@ def control_value(key, value, effective=None):
     while effective % multiple == 0:
       multiple *= 2
     return multiple
-  if key in ("fused_add_norm", "rms_norm") and type(value) is not bool:
+  if key in ("fused_add_norm", "rms_norm", "use_mamba_kernels") and type(value) is not bool:
     raise ValueError(f"invalid {key}")
   if isinstance(value, str):
     return {"mlp_type": "gated", "norm_type": "rms_norm", "activation_function": "relu"}[key]
@@ -107,7 +112,14 @@ def retained(raw, model, graphs, names, observe):
     alternate = full_model(changed).eval()
     if not verify._same_value(control, getattr(alternate.config, key, None), ""):
       raise ValueError(f"wrong /{key} control")
-    pair = control_graphs(changed, graphs) if key in MAMBA_EXTRAS else graphs
+    pair = control_graphs(changed, graphs) if key in MAMBA_EXTRAS or key in MIXER_EXTRAS else graphs
+    if key in MIXER_EXTRAS:
+      for before, after in zip(graphs, pair, strict=True):
+        if before.edges != after.edges or any(
+          (a.op, a.namespace, a.attrs) != (b.op, b.namespace, b.attrs)
+          for a, b in zip(before.nodes, after.nodes, strict=True)
+        ):
+          raise ValueError(f"unexpected graph change for /{key}")
     actual = observe(changed, alternate, pair)
     if not verify._same_value(original, actual, ""):
       raise ValueError(f"unexpected effect of /{key}")
@@ -599,6 +611,64 @@ def zamba_schedule(raw, model, graphs):
   return rows
 
 
+def mixer_fields(raw, model, graphs):
+  family = raw["model_type"]
+  nemotron = family == "nemotron_h"
+  extras = MIXER_EXTRAS if nemotron else {"use_mamba_kernels": "meta"}
+  key = "mamba_hidden_act" if nemotron else "hidden_mamba_act"
+
+  def observe(data, current, pair):
+    cfg = current.config
+    values = {}
+    for graph in pair:
+      verify.layer_structure(current, graph)
+      verify.recurrent_geometry(current, graph)
+      conv = next((n for n in graph.nodes if n.op == "aten.conv1d.default"), None)
+      if conv is None:
+        raise ValueError("missing mixer convolution")
+      values["use_mamba_kernels"] = conv.op
+      if nemotron and (
+        not verify.attention_geometry(current, graph)
+        or not verify.normalization_paths(current, graph)
+      ):
+        raise ValueError("missing Nemotron H projections or norms")
+    if nemotron:
+      for name in ("num_query_groups", "rms_norm_eps"):
+        canonical = extras[name]
+        actual = getattr(cfg, canonical)
+        if not verify._same_value(actual, data[canonical], ""):
+          raise ValueError(f"wrong /{canonical}")
+        values[name] = actual
+    return values
+
+  rows = retained(raw, model, graphs, extras, observe)
+  if family != "bamba" and key in raw:
+    if raw[key] != "silu" or getattr(model.config, key) != raw[key]:
+      raise ValueError(f"wrong /{key}")
+    data = dict(raw, **{key: "relu"})
+    alternate = full_model(data).eval()
+    observe(data, alternate, control_graphs(data, graphs))
+    if getattr(alternate.config, key) != "relu":
+      raise ValueError(f"wrong /{key} control")
+
+    def activation(current):
+      # recurrent_geometry checked every owner against the live convolution on both paths.
+      i = current.config.layer_types.index("linear_attention")
+      layer = current.model.layers[i]
+      return (layer.mixer if nemotron else layer.mamba).activation
+
+    rows[key] = selector(
+      raw,
+      key,
+      getattr(model.config, key),
+      "inference",
+      activation(model),
+      data[key],
+      activation(alternate),
+    )
+  return rows
+
+
 def hybrid_fields(raw, model, graphs):
   check_config_scalars(raw)
   forward = []
@@ -607,10 +677,10 @@ def hybrid_fields(raw, model, graphs):
       not verify._same_value(getattr(graph.trace, k), v, "") for k, v in request.items()
     ):
       raise ValueError("wrong generation request")
-    verify.layer_structure(model, graph)
     verify.output_projection(model, graph)
     forward.append(next(t.shape[1] for t in graph.outputs if t.name == "logits"))
   rows = zamba_schedule(raw, model, graphs) if raw["model_type"] == "zamba" else {}
+  rows.update(mixer_fields(raw, model, graphs))
   key = "num_logits_to_keep"
   if key in raw:
     caller = 5

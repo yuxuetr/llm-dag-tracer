@@ -24903,3 +24903,44 @@ Repeat T793 plus `tests/test_config.py` with
 preceded the fix. Both builds passed 46 tests (285 deselected), Ruff
 and Pyright, with 67 selectors on 15 releases. Reconciliation rejected
 1,488 edits. There are 43 remaining inputs.
+
+### T795 results
+
+Before this change a ReLU substitution immediately after the
+convolution passed recurrent_geometry on both paths of rows 20, 40
+and 69. Check each original mixer's activation and the unique live
+convolution, time slice and activation in each traced representative.
+Other SiLU calls in the scan or norm cannot supply that evidence.
+
+Repeat [T793](#t793-results). Seven single-input changes generated
+14 fresh graphs per build. The decoder audit reached 74 selectors
+on 15 releases. Nemotron H mamba_hidden_act and Zamba hidden_mamba_act
+switched their convolution outputs from SiLU to ReLU on both paths.
+All three use_mamba_kernels changes retained the same ATen convolution,
+operator sequence, namespaces, attributes and edges. This observation
+is limited to the local meta implementation. Device dispatch is unknown.
+
+On row 40, doubling num_query_groups or rms_norm_eps left the same
+projections and normalization. As additional positive controls,
+rebuild the model and both graphs with control_graphs after changing
+each of the following settings alone. Check layer_structure,
+attention_geometry, normalization_paths and recurrent_geometry on each
+graph. Both environments agreed.
+
+| Input | Width of K and V each | Convolution channels | Norm epsilon |
+| --- | ---: | ---: | ---: |
+| Original | 1,024 | 12,288 | 1e-5 |
+| num_key_value_heads 8 → 4 | 512 | 12,288 | 1e-5 |
+| n_groups 8 → 4 | 1,024 | 11,264 | 1e-5 |
+| layer_norm_epsilon 1e-5 → 2e-5 | 1,024 | 12,288 | 2e-5 |
+
+Each projection has 128 channels per K/V head. The convolution has
+128 × 80 + 2 × n_groups × 128 channels. The norm check covers 84
+modules and five representative calls. The three positive controls
+do not count as additional declarations.
+
+Seven new cases failed initially. In test_decoder_fields,
+test_config_inventory, test_recurrent_fields and test_generative_cohort
+run `-k 'mixer or test_recurrent_fields or hybrid_attention or zamba or hybrid_cache_owners or grouped_arithmetic'`.
+Both builds passed 43 tests (249 deselected), Ruff and Pyright.
+Reconciliation rejected 1,530 edits and left 36 inputs unresolved.

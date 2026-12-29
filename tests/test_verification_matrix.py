@@ -943,10 +943,17 @@ def test_planned_paths_without_graphs():
 
 
 def mixed_matrix():
-  from matrix_controls import observation
-
+  doc = {
+    "evidence": {"/width": {"state": "known", "sources": [{"kind": "graph", "locator": "width"}]}}
+  }
   rows = [
-    observation("trace", "width", {"mode": mode}, 8, actual, "units", "graph", "/width")
+    matrix.cell(
+      doc,
+      "text",
+      "trace",
+      [matrix._row(doc, "width", "/width", actual, 8, "graph", "units")],
+      profile={"mode": mode},
+    )
     for mode, actual in (("prefill", 8), ("decode", 7))
   ]
   rows.append(
@@ -1012,6 +1019,93 @@ def test_require_field_rejects_unbacked_verdict():
     view(data, **options)
   cell["comparisons"] = old
   assert not view(data, **options)["failures"]
+
+
+@pytest.mark.parametrize(
+  "expected, actual, unit, valid",
+  [
+    (8, 9, "channels", False),
+    (8, 8.0, "channels", False),
+    (1, True, "base", False),
+    ({"shape": [1]}, {"shape": [True]}, "shape", False),
+    ([{"a": 1}], [{"a": 1.0}], "epsilon", False),
+    ({"rotary_width": 1}, {"rotary_width": 1.0}, "settings", False),
+    ({"factor": 1}, {"factor": True}, "settings", False),
+    ({"short_factor": [1]}, {"short_factor": [1.0]}, "settings", True),
+    ({"local": {"factor": 1.0}}, {"local": {"factor": 1}}, "settings", True),
+    ({"a": 1, "b": []}, {"b": [], "a": 1}, "settings", True),
+    (10000, 10000.0, "base", True),
+    (1.0, 1, "epsilon", True),
+  ],
+)
+def test_verified_values_match_in_producer_and_reader(expected, actual, unit, valid):
+  from matrix_controls import observation
+  from matrix_report import view
+
+  proof = {"state": "known", "sources": [{"kind": "config", "locator": "width"}]}
+  doc = {"evidence": {"/width": proof}}
+  check = matrix._row(doc, "width", "/width", actual, expected, "graph", unit)
+  control = observation("control", "width", {}, expected, actual, unit, "graph", "/width")
+  data = mixed_matrix()
+  case = data["cases"][0]
+  for row in (control, matrix.cell(doc, "text", "trace", [check])):
+    correct = row["status"]
+    case["cells"] = [row]
+    row["status"] = "verified"
+    row["comparisons"][0].update(status="match", reason="exact")
+    if not valid:
+      with pytest.raises(ValueError, match="/cases/0/cells/0"):
+        view(data, details=True)
+      row["comparisons"][0]["observed"] = expected
+    assert not view(data, model="org/a", require_field=[row["group"] + ".width"])["failures"]
+    assert correct == ("verified" if valid else "mismatch")
+
+
+def test_verified_comparison_needs_consistent_sources_and_units():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  row = data["cases"][0]["cells"][0]
+  original = row["comparisons"][0]
+  proof = original["evidence"]
+  for change in (
+    {"unit": "tokens"},
+    {"field": "height"},
+    {"source": " "},
+    {"source": ["graph"]},
+    {"pointer": None},
+    {"reason": "different_value"},
+    {"evidence": dict(proof, state="unknown")},
+    {"evidence": dict(proof, sources=[])},
+    {"evidence": dict(proof, sources=[{}])},
+    {"evidence": None},
+    {"observed": 9},
+  ):
+    row["comparisons"] = [original, dict(original, **change)]
+    with pytest.raises(ValueError, match="/cases/0/cells/0"):
+      view(data, require_field=["trace.width"])
+    assert not view(data, model="org/b")["totals"]["total"]
+    row["comparisons"] = [original]
+    assert view(data)["totals"]["counts"]["verified"] == 1
+  row["comparisons"] = [
+    {k: v for k, v in original.items() if k not in ("unit", "field", "evidence")}
+  ]
+  with pytest.raises(ValueError, match="/cases/0/cells/0"):
+    view(data)
+
+
+def test_verified_header_requires_digest_and_shard_count():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  inventory = {"header_sha256": "a" * 64, "shards": 1, "issues": {}}
+  row: dict = next(matrix.storage_cells({"inventory": inventory}))
+  data["cases"][0]["cells"] = [row]
+  assert view(data)["totals"]["counts"]["verified"] == 1
+  for change in ({"header_sha256": "bad"}, {"shards": True}, {"shards": 0}):
+    row["comparisons"][0]["evidence"] = dict(inventory, **change)
+    with pytest.raises(ValueError, match="/cases/0/cells/0"):
+      view(data)
 
 
 def test_matrix_drift_checks_individual_cells():

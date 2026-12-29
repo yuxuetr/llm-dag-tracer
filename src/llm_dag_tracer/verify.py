@@ -19,6 +19,8 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConf
 from llm_dag_tracer import arithmetic, deepseek_fp8, indexed_attention
 from llm_dag_tracer.schema import (
   NON_ROTARY_TEXT_FAMILIES,
+  ROTARY_ARRAYS,
+  ROTARY_NUMBERS,
   SCHEMA_VERSION,
   GraphIR,
   ParamBreakdown,
@@ -116,6 +118,30 @@ def _field_evidence(doc: dict, pointer: str, observed: Any) -> dict:
   return doc["evidence"].get(target, {})
 
 
+def _same_value(expected: Any, observed: Any, unit: str, key: str = "") -> bool:
+  """Preserve numeric RoPE conversions without letting True stand in for 1."""
+  if type(expected) is not type(observed):
+    numeric = unit in ("base", "epsilon") or (
+      unit == "settings" and (key in ROTARY_NUMBERS or key in ROTARY_ARRAYS)
+    )
+    return (
+      numeric
+      and type(expected) in (float, int)
+      and type(observed) in (float, int)
+      and expected == observed
+    )
+  nested = unit if unit == "settings" else ""
+  if isinstance(expected, dict):
+    return expected.keys() == observed.keys() and all(
+      _same_value(v, observed[k], nested, k) for k, v in expected.items()
+    )
+  if isinstance(expected, (list, tuple)):
+    return len(expected) == len(observed) and all(
+      _same_value(a, b, nested, key) for a, b in zip(expected, observed)
+    )
+  return expected == observed
+
+
 def _row(
   doc: dict, field: str, pointer: str, observed: Any, expected: Any, source: str | None, unit: str
 ) -> dict:
@@ -128,12 +154,7 @@ def _row(
   elif observed is None or state != "known" or not entry.get("sources"):
     status, reason = "unknown", entry.get("reason", "missing_observation")
   else:
-    numeric = (
-      unit in {"epsilon", "base"}
-      and type(expected) in (float, int)
-      and type(observed) in (float, int)
-    )
-    equal = (numeric or type(expected) is type(observed)) and observed == expected
+    equal = _same_value(expected, observed, unit)
     status, reason = ("match", "exact") if equal else ("mismatch", "different_value")
   return {
     "field": field,
@@ -2797,23 +2818,9 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
       elif k in {
         "rope_type",
         "type",
-        "factor",
-        "partial_rotary_factor",
-        "original_max_position_embeddings",
-        "low_freq_factor",
-        "high_freq_factor",
-        "beta_fast",
-        "beta_slow",
-        "attention_factor",
-        "mscale",
-        "mscale_all_dim",
-        "short_mscale",
-        "long_mscale",
-        "long_factor",
-        "short_factor",
-        "mrope_section",
+        *ROTARY_NUMBERS,
+        *ROTARY_ARRAYS,
         "mrope_interleaved",
-        "rope_theta",
       }:
         expected[k], observed[k] = v, actual.get(k)
     return expected, observed

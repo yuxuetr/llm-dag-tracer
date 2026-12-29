@@ -1146,6 +1146,10 @@ The SmolLM query verifies tensor shapes and byte counts while reporting
 Each observation links to its matrix cell and retains the source pointers.
 Use `--cohort public` to count pinned releases separately from fixtures.
 Fractions apply only to selected cells. Empty scopes return null.
+The reader checks the values, types, units and source records behind
+each selected verified cell. A stale match fails with its matrix pointer.
+Use `--baseline` for changes to the whole archive, including coordinated
+edits to both sides of a comparison.
 
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish

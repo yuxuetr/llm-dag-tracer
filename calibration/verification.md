@@ -23021,3 +23021,35 @@ The same tests emitted 18 export assignment warnings and one legacy
 weight normalization warning. Both builds passed Pyright, 93 Rust
 CLI/PyO3 tests and Clippy. Standalone Rust passed 51 tests, Clippy
 and the wasm32 check. Ruff, Rustfmt and whitespace checks passed.
+
+### T758 results
+
+Use the [T757 matrices](#t757-results) with the same offline environments
+and `PYTHONPATH=tests:src`. For each of the 69 public native passes, copy
+the case, select `architecture.hidden_size`, and increment only the first
+comparison's `observed` by one. Leave both verdicts intact. Before the
+change `view` accepted 69/69 altered cases per build. Now it rejects
+69/69 at the cell pointer and accepts 69/69 restorations. With all 69
+in one file the following exits 0, 2, 0 for the clean, changed and
+restored copies. Both successful JSON outputs match byte for byte.
+
+```sh
+python tests/matrix_report.py "$COPY" --group architecture --field hidden_size \
+  --details --require-field architecture.hidden_size
+python -m pytest -q tests/test_verification_matrix.py tests/test_verify.py tests/test_schema.py
+```
+
+The reader rechecks each comparison behind a selected verified cell.
+It requires consistent field and unit information, a source and pointer,
+and the producer's evidence form. The checkpoint form needs a header
+digest and positive shard count. Nested booleans cannot stand in for
+numbers. Numeric bases, epsilons and the schema's numeric RoPE settings
+retain integer/float equivalence. In particular, a first attempt rejected
+valid short-factor arrays. The existing RoPE regression caught it.
+
+Both T738 and T757 archives still read without edits. T757 retains 5,878
+verified of 7,518 total cells across all cohorts per build. The 476 open
+native checks are unchanged. The reader checks internal consistency only.
+Use an independently saved baseline for provenance and coordinated edits.
+The verifier, matrix and schema tests passed in both environments along
+with Pyright on the affected modules. Ruff and whitespace checks passed.

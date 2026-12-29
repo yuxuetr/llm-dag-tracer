@@ -2,23 +2,73 @@
 
 import argparse
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from evidence_drift import matrix_delta
 
 from llm_dag_tracer.schema import read_json_unique
+from llm_dag_tracer.verify import _same_value
 
 
 def canonical(value):
   return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
+def nonblank(value):
+  return isinstance(value, str) and bool(value.strip())
+
+
 def measured(check):
   return (
-    bool(check.get("source"))
+    nonblank(check.get("source"))
     and check.get("expected") is not None
     and check.get("observed") is not None
+  )
+
+
+def backed_match(row: dict, check: dict) -> bool:
+  if not (
+    isinstance(check, dict)
+    and check.get("status") == "match"
+    and check.get("reason") == "exact"
+    and measured(check)
+    and nonblank(check.get("pointer"))
+    and nonblank(row.get("unit"))
+    and _same_value(check["expected"], check["observed"], row["unit"])
+  ):
+    return False
+  # Direct observations store field and unit only on the enclosing cell.
+  if not check.keys() & {"field", "unit", "evidence"}:
+    return row["group"] in ("control", "paths", "runtime") or (
+      row["group"] == "architecture"
+      and row["field"] == "rope_scaling"
+      and row.get("scope") == "effective"
+    )
+  proof = check.get("evidence")
+  if (
+    check.get("field") != row["field"]
+    or check.get("unit") != row["unit"]
+    or not isinstance(proof, dict)
+  ):
+    return False
+  if row["group"] == "checkpoint":
+    return (
+      isinstance(proof.get("header_sha256"), str)
+      and re.fullmatch("[0-9a-f]{64}", proof["header_sha256"]) is not None
+      and type(proof.get("shards")) is int
+      and proof["shards"] > 0
+    )
+  sources = proof.get("sources")
+  return (
+    proof.get("state") == "known"
+    and isinstance(sources, list)
+    and bool(sources)
+    and all(
+      isinstance(s, dict) and nonblank(s.get("kind")) and nonblank(s.get("locator"))
+      for s in sources
+    )
   )
 
 
@@ -100,8 +150,9 @@ def view(
       ):
         continue
       if row["status"] == "verified" and (
-        not row["comparisons"]
-        or not all(r["status"] == "match" and measured(r) for r in row["comparisons"])
+        not isinstance(row.get("comparisons"), list)
+        or not row["comparisons"]
+        or not all(backed_match(row, r) for r in row["comparisons"])
       ):
         raise ValueError(f"missing or conflicting evidence at /cases/{i}/cells/{j}")
       selected.append(row)
@@ -161,6 +212,9 @@ if __name__ == "__main__":
     raise SystemExit(int(bool(delta["changes"])))
   if options["require_field"] and (options["status"] or options["reason"]):
     parser.error("a required field cannot be filtered by its outcome")
-  result = view(data, **options)
+  try:
+    result = view(data, **options)
+  except ValueError as error:
+    parser.error(str(error))
   print(canonical(result))
   raise SystemExit(int(bool(result["failures"])))

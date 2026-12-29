@@ -194,6 +194,24 @@ def phimoe_longrope_limit(config) -> int:
   return rotary
 
 
+ROTARY_ARRAYS = ("long_factor", "short_factor", "mrope_section")
+ROTARY_NUMBERS = (
+  "rope_theta",
+  "factor",
+  "partial_rotary_factor",
+  "original_max_position_embeddings",
+  "low_freq_factor",
+  "high_freq_factor",
+  "beta_fast",
+  "beta_slow",
+  "attention_factor",
+  "mscale",
+  "mscale_all_dim",
+  "short_mscale",
+  "long_mscale",
+)
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -211,24 +229,10 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       elif key == "mrope_interleaved":
         if type(value) is bool:
           continue
-      elif key in ("long_factor", "short_factor", "mrope_section"):
+      elif key in ROTARY_ARRAYS:
         if isinstance(value, (list, tuple)) and all(number(x) for x in value):
           continue
-      elif key in (
-        "rope_theta",
-        "factor",
-        "partial_rotary_factor",
-        "original_max_position_embeddings",
-        "low_freq_factor",
-        "high_freq_factor",
-        "beta_fast",
-        "beta_slow",
-        "attention_factor",
-        "mscale",
-        "mscale_all_dim",
-        "short_mscale",
-        "long_mscale",
-      ):
+      elif key in ROTARY_NUMBERS:
         if number(value) and (key != "rope_theta" or value > 0):
           continue
       else:

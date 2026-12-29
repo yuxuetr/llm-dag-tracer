@@ -11,20 +11,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from llm_dag_tracer.schema import read_json_unique
-from llm_dag_tracer.verify import _pinned_inventory
+from llm_dag_tracer.verify import _pinned_inventory, _same_value
 
 
 def observation(
   group: str, field: str, scope: dict, expected, actual, unit: str, source: str, locator: str
 ):
-  numeric = (
-    unit in ("base", "epsilon") and type(expected) in (int, float) and type(actual) in (int, float)
-  )
   status = (
     "unknown"
     if actual is None
     else "verified"
-    if (numeric or type(expected) is type(actual)) and expected == actual
+    if _same_value(expected, actual, unit)
     else "mismatch"
   )
   return {

@@ -461,12 +461,11 @@ def test_partial_rotary_width_and_evidence(factor):
   assert scaling() == good
 
 
-def test_recurrent_inactivity_needs_both_paths_and_full_inventory():
-  import torch
+def recurrent_capture(family):
   from recurrent_numerics import tiny_config
 
-  cfg = tiny_config("mamba").to_dict()
-  cfg["architectures"] = ["MambaForCausalLM"]
+  cfg = tiny_config(family).to_dict()
+  cfg["architectures"] = ["MambaForCausalLM" if family == "mamba" else "FalconMambaForCausalLM"]
   raw, doc, _, graphs = causal_capture(cfg)
   config = json.loads(raw)
   item = doc["components"][0]
@@ -477,6 +476,42 @@ def test_recurrent_inactivity_needs_both_paths_and_full_inventory():
     "state": "unknown",
     "reason": "unavailable_metadata",
   }
+  return config, doc, graphs
+
+
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba"])
+def test_recurrent_length_is_not_a_context_limit(family):
+  config, doc, graphs = recurrent_capture(family)
+  key = "max_position_embeddings"
+  config["model_max_length"] = int(1e30)
+  baseline = list(matrix.runtime_cells(config, doc, graphs))
+  limit = next(
+    r for r in matrix.architecture(config, doc, 0, runtime=baseline) if r["field"] == key
+  )
+  assert limit["status"] == "unknown" and limit["comparisons"][0]["expected"] is None
+  for mode in ("prefill", "decode"):
+    graph = matrix.GraphIR.model_validate_json(graphs[mode])
+    assert graph.model.max_position_embeddings is None
+    for value in (graph.trace.cache_len + graph.trace.seq_len, 2048, config["model_max_length"]):
+      graph.model.max_position_embeddings = value
+      altered = {**graphs, mode: graph.model_dump_json().encode()}
+      with pytest.raises(ValueError, match="context"):
+        list(matrix.runtime_cells(config, doc, altered))
+  assert list(matrix.runtime_cells(config, doc, graphs)) == baseline
+  config[key] = 6
+  with pytest.raises(ValueError, match="context"):
+    list(matrix.runtime_cells(config, doc, graphs))
+  for mode, blob in graphs.items():
+    graph = matrix.GraphIR.model_validate_json(blob)
+    graph.model.max_position_embeddings = config[key]
+    graphs[mode] = graph.model_dump_json().encode()
+  assert list(matrix.runtime_cells(config, doc, graphs)) == baseline
+
+
+def test_recurrent_inactivity_needs_both_paths_and_full_inventory():
+  import torch
+
+  config, doc, graphs = recurrent_capture("mamba")
   inventory = "/components/0/parameters/breakdown"
   doc["evidence"][inventory] = {"state": "known", "sources": [{"kind": "framework_model"}]}
   runtime = list(matrix.runtime_cells(config, doc, graphs))

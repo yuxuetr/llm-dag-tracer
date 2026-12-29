@@ -22515,3 +22515,30 @@ have stack and paired graph evidence. The 69 native passes now have
 the result is 5,300 of 6,296, including the six native blockers with
 520 open checks. Neither the original captures nor the public schemas
 changed.
+
+### T748 results
+
+Rows 61–64 and 66 retain five unknown limits. The bound configs, full
+official configs, paired graphs and reports supply no maximum. Neither
+Mamba implementation has a position table or a model-specific forward
+limit. The shared generation logic can consume an explicit
+`max_position_embeddings`, so absence alone cannot establish inactivity.
+
+Run `python -m pytest -q tests/test_verification_matrix.py`. Both T747
+installations passed 34 tests and the changed files passed Pyright.
+Recompute `runtime_cells` and `architecture` for the five original cases.
+On each of the ten graphs replace the missing limit with the total
+request length (8 or 14), 2048, or the tokenizer sentinel `int(1e30)`.
+Before the fix these substitutions escaped the runtime check. All 30
+failed per build and the original pairs passed. Comparing the complete
+matrices after replacing the recomputed cells gave zero changes.
+
+As a separate CPU boundary control, instantiate the two families with
+`recurrent_numerics.tiny_config` and `AutoModelForCausalLM.from_config`.
+For seven input tokens, `_prepare_generated_length` maps a default
+length of 20 to 27. Setting the config limit to 8 reduces the default
+to 8, while explicitly requesting two new tokens still yields 9.
+Both forward methods returned 7, 8 and 9 logits positions for inputs of
+those lengths in both environments. This measures synthetic behavior.
+It supplies neither a published limit nor a claim of unlimited context.
+476 original checks remain open.

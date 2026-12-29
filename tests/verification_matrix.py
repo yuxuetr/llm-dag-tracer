@@ -728,6 +728,15 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
     mode = t["mode"]
     scope = profile(t)
     graph = GraphIR.model_validate_json(graphs[mode])
+    if config["model_type"] in _UNKNOWN_CONTEXT:
+      # A successful request and the tokenizer sentinel are not position limits.
+      bound = config.get("max_position_embeddings")
+      if (
+        (bound is not None and (type(bound) is not int or bound <= 0))
+        or getattr(model.config, "max_position_embeddings", None) != bound
+        or graph.model.max_position_embeddings != bound
+      ):
+        raise ValueError(f"{mode} unproven context limit")
     path = f"/components/0/traces/{i}"
     for key in ("batch_size", "seq_len", "cache_len", "granularity", "export_strategy"):
       row = _row(

@@ -22251,3 +22251,37 @@ case is Olmo-3-1025-7B. All six declared YaRN values occur under
 layers use full attention and 24 use the sliding default. The original
 comparison looks for the six keys at the root. T743 must test the scope
 and negative controls before changing that verdict.
+
+### T740 results
+
+Row 60 at `3aef520` could pass batch 1 with no prefill state, or
+with a missing returned plane. Both negative controls initially failed
+to detect the omission on both installations. Require five
+[batch, hidden width, depth] planes before and after the step.
+
+On each [T738](#t738-results) installation run the following. Repeat
+the last test on an isolated copy with the [RWKV patch](rwkv-batch.patch)
+as in [T642](#t642-results).
+
+```sh
+python -m pytest -q tests/test_verification_matrix.py tests/test_recurrent_numerics.py \
+  tests/test_upstream.py -k "rwkv or verification_matrix"
+python -m pytest -q tests/test_upstream.py -k rwkv_single_token
+```
+
+Replayed `verification_matrix.runtime_cells` with the pinned RWKV and
+SmolLM-135M configs, reports and graph pairs. On the original RWKV
+task with history 13 the first attention input was [B,1,768]. The
+shifted state slice was [B,768]. Their broadcast produced [B,B,768]
+at the first key projection and [B,B,50277] logits instead of
+[B,1,50277]. Batch 1 verified. Batches 2 and 3 remain mismatches.
+Replacing just the runtime results in each complete T738 matrix and
+running `matrix_delta` yielded zero changes.
+
+The seeded CPU test compared the five state planes and logits of
+isolated rows with full histories of 7 and 13 plus one token. Across
+all permutations of two and three rows, even taking the last logit
+after the native expansion disagreed with each isolated row. Both
+isolated patch copies matched every permutation including state.
+Each build passed 50 native tests and two patched cases. The synthetic
+control gives no credit to the original task. Both gaps remain.

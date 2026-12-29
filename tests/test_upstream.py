@@ -2237,8 +2237,11 @@ def test_rwkv_fixed_state_decode_matches_official_step(dtype):
       assert before.dtype == after.dtype == str(ref.dtype).split(".")[-1]
 
 
+@pytest.mark.parametrize("history", [7, 13])
 @torch.no_grad()
-def test_rwkv_single_token_decode_checks_independent_rows():
+def test_rwkv_single_token_decode_checks_independent_rows(history):
+  from itertools import permutations
+
   from llm_dag_tracer import trace_model, verify
 
   cfg = tf.RwkvConfig(
@@ -2250,18 +2253,44 @@ def test_rwkv_single_token_decode_checks_independent_rows():
 
   def step(ids):
     state = model(input_ids=ids[:, :-1], use_cache=True).state
-    return model(input_ids=ids[:, -1:], state=state, use_cache=True).logits
+    attention = model.get_submodule("rwkv.blocks.0.attention")
+    shapes = []
+
+    def record(module, args):
+      shapes.append(tuple(args[0].shape))
+
+    with (
+      attention.register_forward_pre_hook(record),
+      attention.get_submodule("key").register_forward_pre_hook(record),
+    ):
+      out = model(input_ids=ids[:, -1:], state=state, use_cache=True)
+    assert shapes == [(len(ids), 1, 32), (*out.logits.shape[:2], 32)]
+    return out
 
   for batch in (1, 2, 3):
-    ids = torch.arange(batch * 8).reshape(batch, 8)
-    expected = model(input_ids=ids, use_cache=False).logits[:, -1:]
-    isolated = torch.cat([step(row[None]) for row in ids])
-    torch.testing.assert_close(isolated, expected, atol=2e-5, rtol=1e-5)
-    logits = step(ids)
-    graph = trace_model(cfg, mode="decode", batch_size=batch, cache_len=7, enrich=False)
+    ids = torch.arange(batch * (history + 1)).reshape(batch, history + 1)
+    expected = model(input_ids=ids, use_cache=True)
+    isolated = [step(row[None]) for row in ids]
+    reference = torch.cat([row.logits for row in isolated])
+    torch.testing.assert_close(reference, expected.logits[:, -1:], atol=2e-5, rtol=1e-5)
+    planes = [torch.cat([row.state[i] for row in isolated]) for i in range(5)]
+    for plane, target in zip(planes, expected.state, strict=True):
+      torch.testing.assert_close(plane, target, atol=2e-5, rtol=1e-5)
+    logits = step(ids).logits
+    graph = trace_model(cfg, mode="decode", batch_size=batch, cache_len=history, enrich=False)
     assert graph.outputs[0].shape == list(logits.shape)
-    if logits.shape == expected.shape:
-      torch.testing.assert_close(logits, expected, atol=2e-5, rtol=1e-5)
+    for order in permutations(range(batch)):
+      rows = list(order)
+      out = step(ids[rows])
+      assert out.logits.shape == logits.shape
+      if logits.shape == reference.shape:
+        torch.testing.assert_close(out.logits, reference[rows], atol=2e-5, rtol=1e-5)
+        for actual, target in zip(out.state, planes, strict=True):
+          torch.testing.assert_close(actual, target[rows], atol=2e-5, rtol=1e-5)
+      else:
+        for i, row in enumerate(rows):
+          assert not torch.allclose(out.logits[i, -1], reference[row, 0])
+    if logits.shape == reference.shape:
       assert verify.output_projection(model, graph) is cfg.tie_word_embeddings
       assert verify.recurrent_geometry(model, graph) == "rwkv_state"
       continue
@@ -2270,7 +2299,7 @@ def test_rwkv_single_token_decode_checks_independent_rows():
     assert batch > 1 and logits.shape == (batch, batch, cfg.vocab_size)
     changed = ids.clone()
     changed[-1, :-1] += 31
-    assert not torch.allclose(step(changed)[0, -1], logits[0, -1])
+    assert not torch.allclose(step(changed).logits[0, -1], logits[0, -1])
     with pytest.raises(ValueError, match="decode wrong output projection shape or dtype"):
       verify.output_projection(model, graph)
     with pytest.raises(ValueError, match="rwkv_state"):

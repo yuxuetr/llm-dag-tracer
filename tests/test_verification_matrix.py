@@ -417,6 +417,36 @@ def test_numerical_controls_cannot_grant_release_credit():
   assert numerical_group("recurrent", "native", source, 1) == result
 
 
+@pytest.mark.parametrize("stage", ["prefill", "decode"])
+def test_rwkv_decode_needs_real_state(stage):
+  from recurrent_numerics import tiny_config
+  from transformers import RwkvForCausalLM
+
+  cfg = tiny_config("rwkv").to_dict()
+  cfg["architectures"] = ["RwkvForCausalLM"]
+  doc = {"components": [{"id": "text", "traces": []}]}
+
+  def first_row():
+    return next(matrix.runtime_cells(cfg, doc, {}))
+
+  clean = first_row()
+  assert clean["status"] == "verified"
+  forward = RwkvForCausalLM.forward
+
+  def incomplete(self, *args, **kwargs):
+    output = forward(self, *args, **kwargs)
+    assert not isinstance(output, tuple) and output.state is not None
+    if (kwargs.get("state") is None) == (stage == "prefill"):
+      output.state = None if stage == "prefill" else output.state[:-1]
+    return output
+
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setattr(RwkvForCausalLM, "forward", incomplete)
+    with pytest.raises(ValueError, match=f"RWKV {stage} state"):
+      first_row()
+  assert first_row() == clean
+
+
 def test_planned_paths_without_graphs():
   case = {"cohort": "public", "report": "missing", "cells": []}
   matrix.plan_paths(case)

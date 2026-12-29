@@ -664,13 +664,25 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
             row.update(status="unknown", reason="missing_layer_evidence", indices=missing)
         yield cell(doc, "text", "cache", [row], profile=scope)
   if config["model_type"] == "rwkv":
-    # Test the public model itself with a one-token suffix on each row.
+    # Missing prefill state silently starts a new sequence in the official model.
+    def check_state(state, batch: int, stage: str) -> None:
+      shape = (batch, model.config.hidden_size, model.config.num_hidden_layers)
+      if (
+        not isinstance(state, (list, tuple))
+        or len(state) != 5
+        or any(not isinstance(plane, torch.Tensor) or plane.shape != shape for plane in state)
+      ):
+        raise ValueError(f"RWKV {stage} state requires five planes of shape {shape}")
+
     with torch.device("meta"), torch.no_grad():
       model.eval()
       for batch in (1, 2, 3):
         ids = torch.ones((batch, 13), dtype=torch.long)
         state = model(input_ids=ids, use_cache=True).state
-        logits = model(input_ids=ids[:, :1], state=state, use_cache=True).logits
+        check_state(state, batch, "prefill")
+        step = model(input_ids=ids[:, :1], state=state, use_cache=True)
+        check_state(step.state, batch, "decode")
+        logits = step.logits
         scope = {
           "mode": "decode",
           "batch_size": batch,

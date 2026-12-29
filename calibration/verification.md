@@ -24482,3 +24482,23 @@ the two neighboring releases. Next check the 11 StarCoder2 inputs
 on rows 06–08, including the FP32 softmax switches, against live
 normalization and attention. Keep the 11 pretraining_tp values and
 four remaining FP8 settings unresolved without specific evidence.
+
+### T784 results
+
+On `9dde06a`, the declaration comparison returned unknown even for
+a known weight pair and matching tie_embedding. The locked build
+failed all four new true/false cases for LFM2 and LFM2-MoE. Both
+official classes pop the alias in __post_init__. The loader and
+verifier now reject non-boolean or contradictory declarations and
+retain the exact component pointer. Missing observations stay
+unknown. A nested text config cannot borrow its parent's flag.
+An unrelated Llama extra does not create sharing evidence.
+
+```sh
+python -m pytest -q --tb=short tests/test_verify.py tests/test_config.py -k 'lfm2 or tying or t5_decoder_raw or tie_word_embeddings'
+```
+
+Both Transformers 5.26.0 and 5.28.0.dev0 (source 810061e9, PyTorch
+2.15.0) passed 40 tests, with 794 deselected. Ruff and Pyright
+passed for the changed files. The official release checks and matrix
+comparison follow separately. No report schema changes.

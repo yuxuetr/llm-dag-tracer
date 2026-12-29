@@ -9156,10 +9156,13 @@ def verify_sources(
       ):
         rows.extend(_qwen4_ple_rows(doc, item, scope, index))
     key = "tie_word_embeddings"
-    expected = scope.get(key)
+    # LFM2 consumes this alias in __post_init__, outside the class attribute map.
+    alias = family in ("lfm2", "lfm2_moe") and "tie_embedding" in scope
+    declared_key = "tie_embedding" if alias else key
+    expected = scope.get(declared_key)
     path = f"/components/{doc['components'].index(item)}/parameters/{key}"
     observed = item.get("parameters", {}).get(key)
-    source = f"{prefix}/{key}" if expected is not None else None
+    source = f"{prefix}/{declared_key}" if expected is not None else None
     # T5 variants force sharing even when older configs serialize false.
     # The observed value still requires an actual input/output weight pair.
     normalized = (

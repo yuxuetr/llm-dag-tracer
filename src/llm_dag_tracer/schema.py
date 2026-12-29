@@ -344,6 +344,12 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {prefix}{key}: expected a positive finite number")
   if data.get("tie_word_embeddings") is not None and type(data["tie_word_embeddings"]) is not bool:
     raise ValueError(f"Invalid {prefix}tie_word_embeddings")
+  if family in ("lfm2", "lfm2_moe") and "tie_embedding" in data:
+    tied = data["tie_embedding"]
+    if type(tied) is not bool:
+      raise ValueError(f"Invalid {prefix}tie_embedding")
+    if "tie_word_embeddings" in data and data["tie_word_embeddings"] is not tied:
+      raise ValueError(f"Conflicting {prefix}tie_embedding and {prefix}tie_word_embeddings")
   for key in ("rope_parameters", "rope_scaling"):
     if data.get(key) is not None:
       if not isinstance(data[key], dict):

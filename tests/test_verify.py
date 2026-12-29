@@ -4390,6 +4390,44 @@ def test_t5_decoder_raw_false_still_requires_observed_sharing(pair, family):
       assert row["declared"] is False and row["source"] == "/tie_word_embeddings"
 
 
+@pytest.mark.parametrize("family", ["lfm2", "lfm2_moe"])
+@pytest.mark.parametrize("tied", [True, False])
+def test_lfm2_tie_alias(pair, family, tied):
+  import hashlib
+
+  from llm_dag_tracer.meta_loader import load_config
+
+  _, doc = pair
+  path = "/components/0/parameters/tie_word_embeddings"
+  doc["evidence"][path] = {"state": "known", "sources": [{"kind": "framework_model"}]}
+
+  def row(cfg, observed):
+    raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
+    doc["identity"]["config_sha256"] = hashlib.sha256(raw).hexdigest()
+    doc["components"][0]["parameters"]["tie_word_embeddings"] = observed
+    return verify.verify_sources(raw, doc, "text")["rows"][-1]
+
+  cfg = {"model_type": family, "tie_embedding": tied}
+  assert load_config(cfg)[0].tie_word_embeddings is tied
+  for value, status in ((tied, "match"), (not tied, "mismatch"), (None, "unknown")):
+    result = row(cfg, value)
+    assert result["status"] == status and result["source"] == "/tie_embedding"
+  assert row(dict(cfg, tie_word_embeddings=tied), tied)["status"] == "match"
+  nested = {"model_type": "lfm2_vl", "text_config": cfg, "tie_embedding": not tied}
+  assert row(nested, tied)["source"] == "/text_config/tie_embedding"
+  assert row(dict(cfg, model_type="llama"), tied)["status"] == "unknown"
+  for bad in (
+    dict(cfg, tie_word_embeddings=not tied),
+    dict(cfg, tie_embedding=int(tied)),
+    dict(cfg, tie_embedding=None),
+    dict(cfg, tie_embedding="false"),
+  ):
+    with pytest.raises(ValueError, match="tie_embedding"):
+      load_config(bad)
+    with pytest.raises(ValueError, match="tie_embedding"):
+      row(bad, tied)
+
+
 def test_tying_requires_a_measured_pair_even_when_declared(pair):
   cfg, doc = pair
   params = doc["components"][0]["parameters"]

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P533–P536](#p533p536-design-and-acceptance) — **0/4 tasks complete** (T784–T787).
+[P533–P536](#p533p536-design-and-acceptance) — **1/4 tasks complete** (T784–T787).
 Review 40 LFM2 and StarCoder2 declarations from the 110 remaining at T783.
 
 [P528–P532](#p528p532-design-and-acceptance) — **5/5 tasks complete** (T779–T783).
@@ -4773,9 +4773,9 @@ pretraining_tp and FP8 activation settings when a consumer can be exercised.
 
 ## P533 — Verify the LFM2 weight sharing alias
 
-**Progress** — **0/1 engine tasks complete** (T784). **P0**
+**Progress** — **1/1 engine tasks complete** (T784). **P0**
 
-- [ ] **T784** *(TODO)* T783. Test true, false, wrong types, contradictory aliases and missing observations in the loader and verifier. Bind the original pointer only on official consuming families and keep adjacent decoders unchanged.
+- [x] **T784** *(DONE)* T783. Test true, false, wrong types, contradictory aliases and missing observations in the loader and verifier. Bind the original pointer only on official consuming families and keep adjacent decoders unchanged. — Both builds passed 40 tests including wrong types, missing evidence and nested scopes. [T784](calibration/verification.md#t784-results).
 
 ## P534 — Verify LFM2 controls against live consumers
 

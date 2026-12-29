@@ -22609,3 +22609,47 @@ changed config hashes and same-count file substitutions failed. Local
 conversion reports supplied no credit. Restored projections passed.
 Repeat T749's four-case replay. Only rows 39 and 60 gained file details
 relative to T749, with zero cell changes. 476 original checks remain open.
+
+### T751 results
+
+On row 59 prefill, reducing the group selector repeat from 61 to 60
+silently changed candidates from 125,416 to 125,408 and selected pairs
+from 4,392 to 4,384. The final expert assignments were unchanged.
+The matrix now calls `operator_gaps.check_router_work` on the full
+official meta model for each routed path. Intercept ATen top-k calls
+from each original router on a flattened token batch. Compare the
+ordered shapes, dtypes, arguments, owners and repeat counts, including
+LFM2's parent bias. Keep attention selection separate. The existing
+graph checks still bind the output ports to the expert products.
+
+Use the T750 graphs in rows 05, 09, 12–14, 21, 25, 29, 37–38, 41,
+52–53 and 56–59. Run the controls once in both environments.
+
+```sh
+python tests/check_warnings.py -q tests/test_operator_work.py \
+  tests/test_verification_matrix.py tests/test_generative_cohort.py \
+  -k 'operator_work or verification_matrix or expert_activity or indexed_ or binary_mask_compaction'
+```
+
+Recompute `compute_cells` once per profile. Each top-k entry under
+`opaque_flops.sites[].calls` gives one representative call. Multiply
+by its repeat count once. Independently, per routed layer and token,
+start with N candidates and K assignments from the gate weight rows and
+selection width. For grouped V2 add G candidates and the group budget
+in selected pairs. For Dots and V3 also add N candidates and 2G selected
+pairs for within-group ranking. Here G is the original router group count.
+
+| Mode | Nodes | Expanded calls | Candidates | Selected pairs | Expert assignments |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 27 | 1,189 | 1,228,712 | 63,200 | 41,760 |
+| Decode | 27 | 1,189 | 153,589 | 7,900 | 5,220 |
+
+Replacing a selector with sort or adding one repeat failed for every
+site, 108 mutations per build. The restored cases passed. The small CPU
+router checked equal scores at the cutoff without prescribing the tied
+ID. Repeated pairs changed the union of experts independently of work.
+The Dots control also rejected a missing final router. Both builds passed
+130 tests and Pyright. The only T750 matrix differences were added call
+details on 36 opaque cells, including the two mixed cases covered by T752.
+Logical input and result bytes do not measure transfers. Comparisons and
+internal FLOPs stay unknown. 476 original checks remain open.

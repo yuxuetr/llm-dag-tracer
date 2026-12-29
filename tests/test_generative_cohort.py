@@ -559,6 +559,11 @@ def test_expert_activity_binds_packed_axes_and_real_gate_selections():
   with torch.no_grad():
     for gate in (a.gate, b.gate):
       gate.weight.copy_(torch.eye(4, 32))
+      # With a tie at the cutoff the winning ID can vary. Check the selected scores.
+      tied = torch.tensor([[3.0, 2.0, 2.0, 0.0]]).expand(4, -1)
+      _, _, chosen = gate(torch.nn.functional.pad(tied, (0, 28)))
+      assert tied.gather(1, chosen).tolist() == [[3.0, 2.0]] * 4
+      assert all(len(set(row)) == 2 for row in chosen.tolist())
     for shifts in ((0, 0), (0, 1), (0, 2), (1, 1), (2, 2)):
       # Both gates see repeated, partially overlapping or disjoint pairs.
       ids = {}

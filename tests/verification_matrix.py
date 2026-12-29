@@ -18,6 +18,7 @@ from generative_cohort import check_cache_step, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
 from operator_gaps import audit as operator_audit
+from operator_gaps import check_router_work
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
@@ -798,6 +799,7 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
     )
     roles = item["parameters"]["breakdown"]
     if roles["moe_routed"]:
+      check_router_work(model, graph)
       paths = check_paths(graph, router_config=model.config)
       for kind in ("expert_routing", "shared_expert_aggregation"):
         if kind == "expert_routing" or roles["moe_shared"]:

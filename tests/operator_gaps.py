@@ -278,6 +278,80 @@ def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
   }
 
 
+def check_router_work(model, graph: GraphIR) -> None:
+  """Replay every original router, including group choices before the final expert IDs."""
+  import torch
+  from torch.utils._python_dispatch import TorchDispatchMode
+
+  calls = []
+
+  class RecordTopK(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      result = func(*args, **(kwargs or {}))
+      if func == torch.ops.aten.topk.default:
+        scores = args[0]
+        attrs = {f"arg_{i}": str(v) for i, v in enumerate(args[1:], 1)}
+        calls.append((list(scores.shape), str(scores.dtype).removeprefix("torch."), attrs))
+      return result
+
+  layers = model.model.layers
+  groups = graph.layer_folding.mappings
+  owners = {g.traced_layer_idx: g for g in groups}
+  if (
+    len(owners) != len(groups)
+    or sorted(i for g in groups for i in g.original_layer_indices) != list(range(len(layers)))
+    or any(
+      not g.original_layer_indices or g.repeat_count != len(g.original_layer_indices)
+      for g in groups
+    )
+  ):
+    raise ValueError("incomplete topk layer schedule")
+  recorded: dict[str, list] = {}
+  for node in graph.nodes:
+    if node.op != "aten.topk.default":
+      continue
+    if graph.model.model_type == "deepseek_v32" and node.namespace.endswith(
+      ("/self_attn/indexer", "/self_attn/indexer/selector")
+    ):
+      continue
+    if len(node.inputs) != 1 or node.kind != "op":
+      raise ValueError(f"invalid topk input at {node.id}")
+    scores = node.inputs[0]
+    recorded.setdefault(node.namespace, []).append(
+      (scores.shape, scores.dtype, node.attrs, node.repeat_count)
+    )
+
+  tokens = graph.trace.batch_size * graph.trace.seq_len
+  checked: Counter[str] = Counter()
+  with torch.no_grad():
+    for idx, group in owners.items():
+      for original in group.original_layer_indices:
+        layer = layers[original]
+        for name, gate in layer.named_modules():
+          if not name.endswith((".gate", ".router")) or not hasattr(gate, "top_k"):
+            continue
+          namespace = f"model/layers.{idx}/" + name.replace(".", "/")
+          kwargs = {}
+          if getattr(gate, "use_expert_bias", False):
+            kwargs["expert_bias"] = layer.get_submodule(name.rsplit(".", 1)[0]).expert_bias
+          hidden = gate.weight.new_empty((tokens, model.config.hidden_size), device="meta")
+          calls.clear()
+          with RecordTopK():
+            _, _, ids = gate(hidden, **kwargs)
+          if (
+            not calls
+            or list(ids.shape) != [tokens, graph.model.num_experts_per_tok]
+            or [(*call, group.repeat_count) for call in calls] != recorded.get(namespace)
+          ):
+            raise ValueError(f"wrong topk calls at {namespace}, layer {original}")
+          checked[namespace] += 1
+  if not checked:
+    raise ValueError("missing topk routers")
+  for namespace, sites in recorded.items():
+    if checked[namespace] != sites[0][-1]:
+      raise ValueError(f"wrong topk router count at {namespace}")
+
+
 def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
   """Recount the visible items for the reviewed overloads, leaving kernel work unknown."""
   error = f"unverified operator {node.op} at {path}/{node.id}"
@@ -484,6 +558,10 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
           links = _Paths(graph)
         measured = row.setdefault("expanded_work", {"flops": None})
         units = _kernel_work(node, links, path)
+        if node.op == "aten.topk.default":
+          row.setdefault("calls", []).append(
+            dict(path=path, id=node.id, namespace=node.namespace, repeat_count=repeat, **units)
+          )
         if node.op == "aten.baddbmm.default":
           expected = units["output_additions"] + units["output_scales"]
           if kind != "counted" or detail["expanded_flops"] != repeat * expected:

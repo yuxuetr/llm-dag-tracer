@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from operator_gaps import audit, capture, replay
+from operator_gaps import audit, capture, check_router_work, replay
 
 from llm_dag_tracer import GraphIR, trace_nn_module, verify
 
@@ -679,6 +679,47 @@ def test_bloom_attention_output_work(mode, queries, keys):
   else:
     assert fused["matrix_flops"] == 4 * scores * 64
     assert not any(r["op"] == "aten.baddbmm.default" for r in work["rows"])
+
+
+def test_router_topk_includes_group_calls_on_every_original_layer():
+  from pathlib import Path
+
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = AutoConfig.from_pretrained(Path(__file__).parent / "fixtures/configs/dots1.json")
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, batch_size=2, seq_len=3, enrich=False)
+  first, group, final = [n for n in graph.nodes if n.op == "aten.topk.default"]
+  census = audit([("dots", graph)])
+  row = next(r for r in census["operators"] if r["op"] == first.op)
+  assert row["expanded_work"]["flops"] is None
+  # Rank two per group, select one group, then choose two of the four experts.
+  assert row["expanded_work"]["candidates"] == 3 * 6 * (4 + 2 + 4)
+  assert row["expanded_work"]["selected_pairs"] == 3 * 6 * (4 + 1 + 2)
+  assert census["recorded_expert_bmm"]["dots/text/prefill"]["expanded_assignments"] == 3 * 6 * 2
+  assert [(r["id"], r["repeat_count"], r["selected_pairs"]) for r in row["calls"]] == [
+    (first.id, 3, 24),
+    (group.id, 3, 6),
+    (final.id, 3, 12),
+  ]
+  check_router_work(model, graph)
+  for node, key, value in (
+    (group, "op", "aten.sort.default"),
+    (first, "namespace", "model/layers.0/mlp/gate"),
+    (group, "repeat_count", 2),
+    (first, "attrs", dict(first.attrs, arg_4="False")),
+    (model.model.layers[-1].mlp.gate, "topk_group", 2),
+    (model.model.layers[-1].mlp, "gate", torch.nn.Identity()),
+  ):
+    old = getattr(node, key)
+    setattr(node, key, value)
+    with pytest.raises(ValueError, match="topk"):
+      check_router_work(model, graph)
+    setattr(node, key, old)
+  check_router_work(model, graph)
 
 
 def test_opaque_work_distinguishes_items_from_output_volume():

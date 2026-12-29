@@ -3,10 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **4/16 tasks complete** (T758–T773).
-Strict field queries now check values and planned profiles. Continue
-with configuration and runtime boundaries on the 69 pinned releases.
-Track new checks separately from the 476 open at T757.
+[P507–P522](#p507p522-design-and-acceptance) — **5/16 tasks complete** (T758–T773).
+Field queries, the raw config inventory, cache switches and sliding
+window measurements are complete. Next check batched continuation on
+the 69 pinned releases. Keep additions separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
@@ -4554,9 +4554,9 @@ in [verification.md](calibration/verification.md).
 
 ## P511 — Measure cache growth across sliding windows
 
-**Progress** — **0/1 engine tasks complete** (T762). **P0**
+**Progress** — **1/1 engine tasks complete** (T762). **P0**
 
-- [ ] **T762** *(TODO)* T761. Measure retained K/V bytes before and after one token at histories 13, W−2, W−1, W and W+1 within the configured limit. Compare each layer against independent head, width, dtype and retention calculations. Reproduce row 04's change from 512 to 128 KiB per step and zero growth after saturation on rows 06–08 and 31. On row 33 check up to 131,072 tokens and leave the 262,144 window boundary untested. Reject an off-by-one eviction and a swapped layer type. Keep logical bytes separate from device allocation.
+- [x] **T762** *(DONE)* T761. Measure retained K/V bytes before and after one token at histories 13, W−2, W−1, W and W+1 within the configured limit. Compare each layer against independent head, width, dtype and retention calculations. Reproduce row 04's change from 512 to 128 KiB per step and zero growth after saturation on rows 06–08 and 31. On row 33 check up to 131,072 tokens and leave the 262,144 window boundary untested. Reject an off-by-one eviction and a swapped layer type. Keep logical bytes separate from device allocation. — Both builds matched on 28 profiles and 966 layer transitions. Five saturation boundaries verified. Row 33 stays outside the configured limit. [T762](calibration/verification.md#t762-results).
 
 ## P512 — Verify batched and consecutive decode
 

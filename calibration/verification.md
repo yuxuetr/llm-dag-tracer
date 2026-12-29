@@ -21815,3 +21815,34 @@ and 2/3/1 on source. The fixture runner reserializes the Qwen3 embedding
 config. Verify the pinned bytes before reproducing that transformation.
 Missing files kept their planned slots. Duplicate and foreign results,
 invalid exclusions and wrong reference scopes failed.
+
+### T728 results
+
+Run [T727](#t727-results)'s pytest command on both builds. All four tests
+passed. One zero-byte cache field verified against zero. False against
+zero mismatched. Removing evidence or a reference produced unknown.
+A more specific child overrode the parent. GPT-2 alias conflicts kept
+both declarations. A mismatch survived a matching comparison, duplicate
+comparisons did not multiply credit and incompatible units failed.
+
+The offline audit uses a versioned JSON object with cases for the original
+task, config digest, pinned revision, cohort, input digest and build.
+Within each case identify cells by component, group, field and profile.
+Each comparison retains the verifier row (expected, observed, unit,
+status, reason, source and pointer) and the applicable evidence entry.
+Use the [field inventory](../docs/model-evidence-v1.md#field-and-source-matrix)
+for units and applicability. A match needs a reference. A conflict or
+mismatch survives other successes. Inactive fields require the disabled
+routing check or a verified module inventory. Preserve unavailable checks
+as unsupported and missing proof as unknown. Mixed coverage is partial.
+Do not combine distinct phases or builds into the same claim.
+
+| Field group | Required check |
+| --- | --- |
+| Identity, versions, declared and resolved task | Manifest, validated report, exact input and framework class |
+| Architecture, schedule, rotary settings | Scoped config aliases and independent module checks |
+| Layer ownership, parameters, buffers, shared objects and parent totals | Full-depth inventory including projections and heads |
+| Inputs, outputs, dtype, strategy, folding, history and cache | Bound graph per mode and corresponding live ports |
+| Arithmetic, activation bytes and coverage | Per-operator recount with the original counting convention |
+| Weight inventory, dtype and physical bytes | Pinned headers and shard ranges, separate from the native trace |
+| Numerical behavior | Independent execution under recorded conditions |

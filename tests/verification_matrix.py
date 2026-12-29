@@ -9,7 +9,7 @@ from generative_cohort import load_pins
 from test_upstream import FIXTURES, SOURCES
 
 from llm_dag_tracer.schema import read_json_unique
-from llm_dag_tracer.verify import bind_config
+from llm_dag_tracer.verify import _field_evidence, bind_config
 
 
 def public_cases(pins: list[dict], rows: list[dict]) -> list[dict]:
@@ -106,3 +106,65 @@ def captures(binary: Path, first: Path, second: Path, reference: Path):
       raise ValueError(f"unexpected reports {sorted(extra)}")
     for case in cases:
       yield case, read_capture(case, binary, root / (case["name"] + ".json"))
+
+
+def cell(
+  doc: dict, component: str, group: str, rows: list[dict], *, profile: dict | None = None
+) -> dict:
+  """Combine verifier comparisons for a single claim. Keep all underlying observations."""
+  if not rows:
+    raise ValueError("missing verification rows")
+  field, unit = rows[0]["field"], rows[0]["unit"]
+  comparisons = []
+  states = set()
+  for row in rows:
+    if (row["field"], row["unit"]) != (field, unit):
+      raise ValueError(f"incompatible comparisons for {field}")
+    proof = _field_evidence(doc, row["pointer"], row["observed"])
+    detail = dict(row, evidence=proof)
+    if detail not in comparisons:
+      comparisons.append(detail)
+    state = row["status"]
+    if state not in {
+      "match",
+      "unknown",
+      "conflict",
+      "mismatch",
+      "unsupported",
+      "partial",
+      "not_applicable",
+    }:
+      raise ValueError(f"unexpected verification state {state}")
+    if state == "match":
+      state = "verified" if row["source"] and row["expected"] is not None else "unknown"
+    if state == "not_applicable" and not (
+      row["reason"] == "routing_disabled"
+      or (
+        row["expected"] is None
+        and row["observed"] is None
+        and (row["source"] or "").startswith("framework_model:")
+      )
+    ):
+      state = "unknown"
+    states.add(state)
+  if "conflict" in states or {"not_applicable", "verified"} <= states:
+    status = "conflict"
+  elif "mismatch" in states:
+    status = "mismatch"
+  elif "partial" in states or ("verified" in states and len(states) > 1):
+    status = "partial"
+  elif "unknown" in states:
+    status = "unknown"
+  elif "unsupported" in states:
+    status = "unsupported"
+  else:
+    (status,) = states
+  return {
+    "group": group,
+    "component": component,
+    "field": field,
+    "unit": unit,
+    "profile": profile or {},
+    "status": status,
+    "comparisons": comparisons,
+  }

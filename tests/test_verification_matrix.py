@@ -57,3 +57,50 @@ def test_reference_binding():
     with pytest.raises(ValueError):
       matrix.check_reference(case, dict(doc, components=[]))
     matrix.check_reference(case, doc)
+
+
+def test_cell_decisions():
+  from llm_dag_tracer.verify import _row
+
+  path = "/components/0/traces/0/cache/fixed_state_bytes"
+  root = path.rsplit("/", 1)[0]
+  proof = {"state": "known", "sources": [{"kind": "graph", "locator": "cache"}]}
+  doc = {"evidence": {root: proof}}
+
+  def compare(observed, expected, mode="decode", extra=()):
+    row = _row(doc, "fixed_state_bytes", path, observed, expected, "GraphIR", "bytes")
+    return matrix.cell(doc, "text", "cache", [row, *extra], profile={"mode": mode})
+
+  zero = compare(0, 0)
+  assert zero["status"] == "verified"
+  assert zero["comparisons"][0]["evidence"] == proof
+  assert compare(False, 0)["status"] == "mismatch"
+  assert compare(False, False)["status"] == "verified"
+  assert compare(None, 0)["status"] == "unknown"
+  assert compare(0, None)["status"] == "unknown"
+  other = compare(1, 0, "prefill")
+  assert other["status"] == "mismatch" and zero["profile"] != other["profile"]
+  assert compare(0, 0, extra=compare(0, 1)["comparisons"])["status"] == "mismatch"
+  for state in ("unknown", "conflict", "unsupported", "not_applicable"):
+    doc["evidence"][path] = {"state": state, "reason": "child"}
+    assert compare(0, 0)["status"] == ("unknown" if state == "not_applicable" else state)
+  doc["evidence"].pop(path)
+  assert compare(0, 0) == zero
+  assert compare(0, 0, extra=zero["comparisons"]) == zero
+  with pytest.raises(ValueError):
+    compare(0, 0, extra=[dict(zero["comparisons"][0], unit="tokens")])
+
+
+def test_cell_keeps_alias_conflicts():
+  from llm_dag_tracer.verify import compare_config
+
+  doc = {
+    "components": [{"id": "text", "model_type": "gpt2", "architecture": {"hidden_size": 12}}],
+    "evidence": {},
+  }
+  rows = compare_config({"model_type": "gpt2", "n_embd": 12, "hidden_size": 13}, doc, "text")
+  conflict = matrix.cell(
+    doc, "text", "architecture", [r for r in rows if r["field"] == "hidden_size"]
+  )
+  assert conflict["status"] == "conflict"
+  assert len(conflict["comparisons"][0]["declarations"]) == 2

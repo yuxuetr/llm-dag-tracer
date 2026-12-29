@@ -710,6 +710,57 @@ def test_full_products_bind_routed_schedule_and_tied_head():
   assert matrix.expanded_products(model, graph) == clean
 
 
+def test_scalar_products_and_fused_attention_stay_separate(capture):  # noqa: F811
+  raw, doc, _, graphs = capture
+  graph = matrix.GraphIR.model_validate_json(graphs["prefill"])
+  counts = matrix.operator_audit([("graph", graph)])
+  model = matrix.full_model(json.loads(raw))
+  scalar = next(
+    r for r in matrix.compute_cells(doc, graph, model=model) if r["field"] == "scalar_flops"
+  )
+  assert scalar["status"] == "partial"
+  work = scalar["explicit_flops"]
+  assert work["nn.Linear"] == 2 * 4 * (32 + 16 + 16)
+  assert work["aten.silu.default"] == 2 * 4 * 64 * 3
+  assert work["aten.mean.dim"] == 5 * 4 * 32
+  assert sum(work.values()) == scalar["subtotal"]
+  assert scalar["other"]["rsqrt"] == 5 * 4
+  assert scalar["sdpa"]["exp"] == 2 * 4 * 4 * 4
+  assert scalar["sdpa"]["scalar_flops"] == 2 * 4 * 4 * (4 * 4 - 1)
+  for addition in (work["nn.Linear"], scalar["sdpa"]["scalar_flops"]):
+    with pytest.raises(ValueError, match="scalar"):
+      matrix.scalar_work(graph, dict(counts, scalar_flops=scalar["subtotal"] + addition))
+  for key in ("other", "sdpa"):
+    with pytest.raises(ValueError, match=key):
+      matrix.scalar_work(graph, dict(counts, **{key: {}}))
+  for op in ("nn.Linear", "aten.scaled_dot_product_attention.default"):
+    site = next(n for n in graph.nodes if n.op == op)
+    duplicate = deepcopy(site)
+    duplicate.id += "_other"
+    edges = [
+      e.model_copy(update={"dst_node": duplicate.id}) for e in graph.edges if e.dst_node == site.id
+    ]
+    graph.edges.extend(edges)
+    graph.nodes.append(duplicate)
+    graph.summary.num_ops += 1
+    with pytest.raises(ValueError, match="duplicate"):
+      matrix.scalar_work(graph, counts)
+    duplicate.fx_name += "_other"
+    with pytest.raises(ValueError, match="duplicate"):
+      matrix.scalar_work(graph, counts)
+    del graph.edges[-len(edges) :]
+    graph.summary.num_ops -= 1
+    graph.nodes.pop()
+  active = next(n for n in graph.nodes if n.op == "aten.silu.default")
+  edge = next(e for e in graph.edges if e.dst_node == active.id)
+  graph.edges.remove(edge)
+  assert matrix.operator_audit([("graph", graph)])["scalar_flops"] == scalar["subtotal"]
+  with pytest.raises(ValueError, match=active.id):
+    matrix.scalar_work(graph, counts)
+  graph.edges.append(edge)
+  assert matrix.scalar_work(graph, counts) == {"explicit_flops": work}
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 

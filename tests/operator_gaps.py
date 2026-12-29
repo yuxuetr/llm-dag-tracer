@@ -482,6 +482,141 @@ def expanded_products(model, graph: GraphIR) -> dict[str, int]:
   return dict(roles)
 
 
+def scalar_work(graph: GraphIR, counts: dict) -> dict:
+  """Recount the public paths by output elements, reduction rows and attention scores."""
+  nodes = [n for n in graph.nodes if n.kind == "op"]
+  sites = {n.fx_name for n in nodes if n.fx_name}
+  if len(sites) != len(nodes) or len(nodes) != graph.summary.num_ops:
+    raise ValueError("missing or duplicate scalar input sites")
+  paths = _Paths(graph)
+  explicit: Counter[str] = Counter()
+  other: Counter[str] = Counter()
+  fused: Counter[str] = Counter()
+  updates: Counter[str] = Counter()
+  charged = set()
+  counted = 0
+  for node in nodes:
+    out = node.outputs[0]
+    if not out.dtype.startswith(("float", "bfloat", "complex")):
+      continue
+    op = node.op.removeprefix("aten.")
+    if _category(node, None) in ("data", "layout", "mask", "matrix") or op in (
+      "topk.default",
+      "index_put_.default",
+    ):
+      continue
+    repeat = node.repeat_count
+    if not repeat or not all(
+      verify._bound_operator_input(paths, node, i) for i in range(len(node.inputs))
+    ):
+      raise ValueError(f"unbound scalar work at {node.id}")
+    size = math.prod(out.shape) * repeat
+    x = node.inputs[0]
+    source = math.prod(x.shape) * repeat
+    amount = 0
+    if op in (
+      "nn.Linear",
+      "linear.default",
+      "conv1d.default",
+      "scaled_dot_product_attention.default",
+    ):
+      # These captures have one bias or fused call per owner and operand tuple.
+      key = (
+        node.namespace,
+        op,
+        tuple((t.weight_id, t.source_node_id, t.source_output_index) for t in node.inputs),
+      )
+      if key in charged:
+        raise ValueError(f"duplicate bias or fused work at {node.id}")
+      charged.add(key)
+    if op == "scaled_dot_product_attention.default":
+      # Dense reference only. Each query reduces one row of scores.
+      rows = math.prod(x.shape[:-1]) * repeat
+      scores = rows * node.inputs[1].shape[-2]
+      scale = float(node.attrs["scale"]) if "scale" in node.attrs else x.shape[-1] ** -0.5
+      bias = len(node.inputs) == 4 and node.inputs[3].dtype != "bool"
+      fused["matrix_flops"] += 2 * scores * (x.shape[-1] + node.inputs[2].shape[-1])
+      fused["comparisons"] += scores - rows
+      fused["exp"] += scores
+      fused["scalar_flops"] += scores * (2 + (scale != 1) + bias) + scores - rows
+      continue
+    if op == "div_.Tensor" and x.role == "weight" and graph.model.model_type == "rwkv":
+      # Rescaling mutates the parameter. It is outside the per-token subtotal.
+      updates[node.attrs["arg_1"]] += size
+      continue
+    if op in ("nn.Linear", "linear.default", "conv1d.default"):
+      amount = size  # Only the bias survives the matrix-only filter above.
+    elif op in (
+      "add.Tensor",
+      "add_.Tensor",
+      "sub.Tensor",
+      "rsub.Scalar",
+      "mul.Tensor",
+      "div.Tensor",
+      "div_.Tensor",
+      "reciprocal.default",
+      "square.default",
+    ):
+      amount = size
+      if out.dtype.startswith("complex"):
+        amount *= 6 if len(node.inputs) == 2 else 2
+    elif op == "polar.default":
+      amount = 2 * size
+      other["sin"] += size
+      other["cos"] += size
+    elif op == "pow.Tensor_Scalar":
+      amount = size * (int(float(node.attrs["arg_1"])) - 1)
+    elif op == "pow.Scalar":
+      other["pow"] += size
+    elif op in (
+      "sin.default",
+      "cos.default",
+      "neg.default",
+      "exp.default",
+      "rsqrt.default",
+      "tanh.default",
+    ):
+      other[op.partition(".")[0]] += size
+    elif op == "layer_norm.default":
+      rows = source // math.prod(read_json_unique(node.attrs["arg_1"]))
+      # Two means, centering, squaring, epsilon, standardization, optional affine.
+      amount = 2 * (source - rows) + 3 * rows + 3 * size
+      if len(node.inputs) == 3:
+        amount += 2 * size
+      other["rsqrt"] += rows
+    elif op == "mean.dim":
+      amount = source
+    elif op == "sum.dim_IntList":
+      amount = source - size
+    elif op == "softmax.int":
+      rows = source // x.shape[int(node.attrs["arg_1"])]
+      other["comparisons"] += source - rows
+      other["exp"] += source
+      amount = (source - rows) + 2 * size
+    elif op == "gelu.default":
+      tanh = node.attrs.get("approximate") == "'tanh'"
+      other["tanh" if tanh else "erf"] += size
+      amount = (8 if tanh else 4) * size
+    elif op in ("sigmoid.default", "silu.default"):
+      other["exp"] += size
+      amount = (2 + (op == "silu.default")) * size
+    elif op in ("max.dim", "relu.default", "maximum.default"):
+      other["comparisons"] += source - size if op == "max.dim" else size
+    else:
+      raise ValueError(f"unreviewed scalar operator {node.op} at {node.id}")
+    explicit[node.op] += amount
+    counted += 1
+  if counted != counts["nodes"]["counted"] or explicit.total() != counts["scalar_flops"]:
+    raise ValueError("wrong explicit scalar subtotal")
+  for name, reference in (("other", other), ("sdpa", fused)):
+    if dict(reference) != counts[name]:
+      raise ValueError(f"wrong {name} subtotal")
+  result = {"explicit_flops": dict(explicit)}
+  if updates:
+    result["weight_divisions_by_divisor"] = dict(updates)
+  return result
+
+
 def check_router_work(model, graph: GraphIR) -> None:
   """Replay every original router, including group choices before the final expert IDs."""
   import torch

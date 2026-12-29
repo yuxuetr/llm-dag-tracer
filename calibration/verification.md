@@ -22795,3 +22795,47 @@ Add `tests/test_generative_cohort.py` to the T753 command. Both builds
 passed 925 tests and full Pyright. Ruff passed. The controls include
 a missing late-layer projection and same-shape weight and bias swaps.
 All 138 full totals remain partial, with 476 open checks per build.
+
+### T755 results
+
+An activation with its input edge removed still contributed its full
+output volume to the arithmetic report. The public matrix now requires
+a bound operand for every explicit scalar and fused site. Recount
+these graphs from the number of output elements, reduction widths and
+attention score rows. Compare explicit arithmetic, special functions
+and comparisons, and the dense SDPA reference independently. Keep
+`nn.Linear` bias additions out of the matrix subtotal. A scalar count
+of zero on a cosine, for example, still has to match its function count.
+
+Replay `operator_gaps.scalar_work` with `operator_gaps.audit` on the
+57 T754 rows marked explicit, separately for each mode. These are the
+inputs to `compute_cells` with the official model. Exclude the 24
+conditional paths until T756. Both builds reproduced the following
+expanded subtotals from 8,705 explicit and 126 fused sites.
+
+| Work on the 57 releases | Prefill | Decode |
+| --- | ---: | ---: |
+| Explicit FLOPs | 2,701,088,392 | 337,737,465 |
+| Of which linear bias additions | 49,717,248 | 6,214,656 |
+| Explicit exponentials | 228,125,888 | 28,523,800 |
+| Explicit comparisons | 3,259,128 | 407,391 |
+| Separate SDPA scalar FLOPs | 24,148,752 | 5,355,570 |
+| SDPA exponentials | 6,231,936 | 1,363,236 |
+| SDPA comparisons | 5,452,944 | 1,265,862 |
+
+The 48 RWKV weight updates across both graphs are now visible by
+divisor. In each capture the first six blocks divide 17,694,720
+elements by one, the final six divide the same number by two. These
+are inference setup operations. A warmed model can skip them. Keep
+them separate from token arithmetic. The 46 top-k sites, masks,
+integer work and actual fused implementation costs also remain
+outside the explicit subtotal.
+
+Remove one operand edge, add one scalar FLOP and erase the separate
+function counts on every path. Clone each bias and SDPA node with
+fresh IDs and matching input edges. All 572 mutations per build failed.
+Restored inputs reproduced the results. Against T754 only the 114
+scalar breakdowns changed, including the two weight update records.
+Both builds passed 143 tests using the T753 command without
+`tests/test_verify.py`, plus full Pyright and Ruff. All 114 remain
+partial. There are 476 open checks per build.

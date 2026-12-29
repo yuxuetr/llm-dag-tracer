@@ -18,7 +18,7 @@ from generative_cohort import check_cache_step, expert_activity, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
 from operator_gaps import audit as operator_audit
-from operator_gaps import check_router_work, expanded_products, traced_products
+from operator_gaps import check_router_work, expanded_products, scalar_work, traced_products
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
@@ -926,6 +926,7 @@ def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False, m
     "status": "partial",
     "reason": "explicit_operators_only",
     "subtotal": counts["scalar_flops"],
+    **(scalar_work(graph, counts) if model is not None and not counts["conditional"] else {}),
     "conditional": counts["conditional"],
     "expert_products": list(counts["recorded_expert_bmm"].values()),
     "other": counts["other"],

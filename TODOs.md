@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **9/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **10/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4185,9 +4185,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P485 — Expose reproducible model and field views
 
-**Progress** — **0/1 engine tasks complete** (T736). **P1**
+**Progress** — **1/1 engine tasks complete** (T736). **P1**
 
-- [ ] **T736** *(TODO)* T735. Document one offline command to generate deterministic JSON and inspect a release, field, profile or unresolved reason. Derive both model and field summaries from the same cells. Reconcile totals across views, cover empty and all-inactive selections, and fail explicit required-field checks on missing evidence. Include a mixed-result example with links back to the exact observations.
+- [x] **T736** *(DONE)* T735. Document one offline command to generate deterministic JSON and inspect a release, field, profile or unresolved reason. Derive both model and field summaries from the same cells. Reconcile totals across views, cover empty and all-inactive selections, and fail explicit required-field checks on missing evidence. Include a mixed-result example with links back to the exact observations. — Both builds reconciled four views. SmolLM shapes passed and required storage dtype failed. [T736](calibration/verification.md#t736-results).
 
 ## P486 — Detect lost evidence and changed verdicts
 

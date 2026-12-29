@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P523–P527](#p523p527-design-and-acceptance) — **0/5 tasks complete** (T774–T778).
+Validate the inputs to window, rotation and expert schedules on both builds.
+
 [P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
 [T773 results](calibration/verification.md#t773-results) — All 5,995 native
 cells reproduced, with 476 still open. Separate configuration checks
@@ -4623,6 +4626,66 @@ in [verification.md](calibration/verification.md).
 **Progress** — **1/1 engine tasks complete** (T773). **P2**
 
 - [x] **T773** *(DONE)* T758–T772. Repeat the [T757 audit](calibration/verification.md#t757-results) twice per build using locked dependencies and the local Transformers checkout at `/Users/hal/build/google-ai/transformers`. Record actual imports and revisions. Reconcile all 5,995 original keys, including the 476 open, with changes explained per release and field. List additions and regressions separately. Report configuration completeness, architecture accuracy, parameter accuracy, path coverage and compute coverage with explicit numerators, denominators and exclusions. Retain the six blockers, gated exclusion, references and numerical controls separately. Repeat Python, Rust, standalone reader, mutation and drift checks and document reproduction commands. — Both builds repeated byte for byte. All original cells matched T757, with no verdict changes. Each build passed 3,710 Python and 93 Rust integration tests. Standalone Rust passed 51 tests. [T773](calibration/verification.md#t773-results).
+
+## P523–P527 design and acceptance
+
+### Baseline and scope
+
+Use the [T773 sample](calibration/verification.md#t773-results) at
+`d61c167` and the [69 original identities](#per-model-worklist).
+Keep the 5,995 original cells, 476 open cells and 2,526 raw config
+pointers frozen. Of 2,234 non-excluded declarations, 1,939 have a
+verified link, four only inactive evidence and 291 still need review.
+A match for a combined result cannot by itself validate its inputs.
+
+On both builds the cache comparison accepts an integer Qwen3-MoE
+switch and malformed SmolLM3 flags rejected by the loader. The
+cache audit also accepts a changed Qwen2 cutoff with stale layers
+and rejects a disabled SmolLM3 window retained in the config. Fix
+the verdicts first. Then trace controls to individual layers. Preserve
+the distinction between active dependencies, disabled or overridden
+values and settings only stored by the official class.
+
+Use [the cell procedure](#how-to-work-one-cell) offline on Transformers
+5.26.0 and the checkout at `/Users/hal/build/google-ai/transformers`.
+Use real pins, official full-depth meta modules and existing captures.
+Keep synthetic counterexamples separate. Require typed declarations,
+missing-evidence and mutation tests, restoration and neighboring controls.
+Link each result to release, revision, config digest, report, build and
+exact source pointer. No new public schema, weight downloads or remote
+execution. The six native blockers, five missing contexts, RWKV batch
+errors and incomplete FLOPs remain independently visible. Reopen their
+verdicts only with new evidence on the affected profiles.
+
+## P523 — Align raw schedule validation with model loading
+
+**Progress** — **0/1 engine tasks complete** (T774). **P0**
+
+- [ ] **T774** *(TODO)* T773. Reject non-boolean Qwen3-MoE switches and malformed SmolLM3 rotation schedules in independent comparisons before cache credit. Reuse loader rules. Test missing, explicit and derived lists, nested scope, conflicting disabled selectors and valid neighboring families.
+
+## P524 — Verify sliding selectors against cache owners
+
+**Progress** — **0/1 engine tasks complete** (T775). **P0**
+
+- [ ] **T775** *(TODO)* T774. Resolve 21 switches and 19 cutoffs by family and original layer. Compare declarations, effective settings, schedule and actual K/V layers. Exercise late, zero and beyond-depth cutoffs, explicit overrides and retained disabled windows. Never credit an inactive threshold or a foreign extra as a measured window.
+
+## P525 — Bind rotation settings to both paths
+
+**Progress** — **0/1 engine tasks complete** (T776). **P1**
+
+- [ ] **T776** *(TODO)* T774. Check each of row 19's 36 rotation flags against its original module and folded prefill and decode owners. Separate the fallback interval. Bind declared partial widths and original context settings only where supported by the official grids, transitions and paired paths. Require exact layer diagnostics for late changes and missing selectors.
+
+## P526 — Check expert placement inputs by family
+
+**Progress** — **0/1 engine tasks complete** (T777). **P1**
+
+- [ ] **T777** *(TODO)* T774. Verify six dense prefixes, six sparse steps, five dense exception lists and one LFM2-MoE prefix against effective inputs, actual expert positions and both graphs. Test a changed input yielding the same schedule. Distinguish explicit DeepSeek V3.2 lists, unrelated controls and six legacy frequency declarations from consumed inputs.
+
+## P527 — Reconcile the original configuration review list
+
+**Progress** — **0/1 engine tasks complete** (T778). **P2**
+
+- [ ] **T778** *(TODO)* T775–T777. Replay both builds and reconcile by original identity and typed pointer. Show newly linked, inactive, stored, overridden and still unresolved declarations separately. Reject missing, duplicate, cross-build and stale evidence. Keep the original 291 review pointers and 476 open matrix cells independently auditable. Record commands, totals and remaining priorities.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

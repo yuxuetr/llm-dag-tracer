@@ -175,3 +175,80 @@ def test_star_controls_reject_wrong_layers_and_missing_softmax(star, monkeypatch
     with pytest.raises(ValueError, match="eager"):
       decoder_fields(*star)
   assert decoder_fields(*star)["selectors"]["norm_type"]["effective"] == "LayerNorm"
+
+
+@pytest.fixture(scope="module")
+def mamba():
+  return paired(
+    {
+      "model_type": "mamba",
+      "architectures": ["MambaForCausalLM"],
+      "vocab_size": 120,
+      "hidden_size": 32,
+      "num_hidden_layers": 2,
+      "state_size": 8,
+      "layer_norm_epsilon": 1e-5,
+      "rms_norm": True,
+      "fused_add_norm": True,
+      "pad_vocab_size_multiple": 8,
+      "ssm_cfg": {},
+    }
+  )
+
+
+def test_mamba_retained_inputs_do_not_establish_padding_or_fusion(mamba):
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = mamba
+  before = model.config.to_dict()
+  rows = decoder_fields(*mamba)["selectors"]
+  assert len(rows) == 4
+  for key, (control, effective) in {
+    "rms_norm": (False, "MambaRMSNorm"),
+    "fused_add_norm": (False, "separate_add"),
+    "pad_vocab_size_multiple": (16, 120),
+    "ssm_cfg": ({"d_state": 16}, 8),
+  }.items():
+    item = rows[key]
+    assert item["scope"] == "stored_only" and item["control"] == control
+    assert item["effective"] == item["control_effective"] == effective
+  assert model.config.to_dict() == before and raw["ssm_cfg"] == {}
+  missing = {k: v for k, v in raw.items() if k not in ("ssm_cfg", "rms_norm", "fused_add_norm")}
+  assert set(decoder_fields(missing, full_model(missing), graphs)["selectors"]) == {
+    "pad_vocab_size_multiple"
+  }
+
+
+def test_mamba_controls_require_typed_inputs_and_intact_paths(mamba, monkeypatch):
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = mamba
+  for key, bad in (
+    ("ssm_cfg", {"d_state": 8}),
+    ("rms_norm", 1),
+    ("fused_add_norm", "true"),
+    ("pad_vocab_size_multiple", 0),
+  ):
+    changed = dict(raw, **{key: bad})
+    with pytest.raises(ValueError, match=key):
+      decoder_fields(changed, full_model(changed), graphs)
+  layer = model.backbone.layers[-1]
+  for module, key, bad, error in (
+    (layer, "residual_in_fp32", False, "block"),
+    (layer.mixer, "ssm_state_size", 2, "Mamba"),
+    (model.backbone.norm_f, "variance_epsilon", 0.1, "norm|backbone"),
+  ):
+    with monkeypatch.context() as patch:
+      patch.setattr(module, key, bad)
+      with pytest.raises(ValueError, match=error):
+        decoder_fields(*mamba)
+  for graph in graphs:
+    add = next(
+      n for n in graph.nodes if n.op == "aten.add.Tensor" and n.namespace == "backbone/layers.0"
+    )
+    with monkeypatch.context() as patch:
+      patch.setattr(add, "op", "aten.sub.Tensor")
+      with pytest.raises(ValueError, match="residual"):
+        decoder_fields(*mamba)
+  with pytest.raises(ValueError, match="vocab_size"):
+    decoder_fields(dict(raw, vocab_size=128), model, graphs)

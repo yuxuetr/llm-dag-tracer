@@ -6,7 +6,7 @@ import torch
 from position_fields import position_fields
 from torch.overrides import TorchFunctionMode
 
-from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer import GraphIR, trace_model, verify
 from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import check_config_scalars
 
@@ -29,6 +29,12 @@ STAR_EXTRAS = {
   "scale_attention_softmax_in_fp32": "scores_and_softmax",
   "scale_attn_weights": "self_attn.scaling",
 }
+MAMBA_EXTRAS = {
+  "rms_norm": "backbone.norm_f",
+  "fused_add_norm": "residual",
+  "pad_vocab_size_multiple": "vocab_size",
+  "ssm_cfg": "state_size",
+}
 
 
 def selector(raw, key, observed, scope, effective, control, control_effective, **evidence) -> dict:
@@ -50,10 +56,39 @@ def selector(raw, key, observed, scope, effective, control, control_effective, *
   )
 
 
-def control_value(key, value):
+def control_value(key, value, effective=None):
+  if key == "ssm_cfg":
+    if value != {} or type(effective) is not int or effective <= 0:
+      raise ValueError("expected empty ssm_cfg and a positive state width")
+    return {"d_state": 2 * effective}
+  if key == "pad_vocab_size_multiple":
+    if type(value) is not int or value <= 0 or type(effective) is not int or effective <= 0:
+      raise ValueError("invalid pad_vocab_size_multiple or vocabulary")
+    # A second divisor would also fit a constructor that rounds the table up.
+    multiple = 2 * value
+    while effective % multiple == 0:
+      multiple *= 2
+    return multiple
+  if key in ("fused_add_norm", "rms_norm") and type(value) is not bool:
+    raise ValueError(f"invalid {key}")
   if isinstance(value, str):
     return {"mlp_type": "gated", "norm_type": "rms_norm", "activation_function": "relu"}[key]
   return not value if type(value) is bool else value * 2
+
+
+def control_graphs(raw, graphs):
+  return [
+    trace_model(
+      deepcopy(raw),
+      mode=g.trace.mode,
+      batch_size=g.trace.batch_size,
+      seq_len=g.trace.seq_len,
+      cache_len=g.trace.cache_len,
+      dtype=g.model.dtype,
+      enrich=False,
+    )
+    for g in graphs
+  ]
 
 
 def retained(raw, model, graphs, names, observe):
@@ -65,12 +100,13 @@ def retained(raw, model, graphs, names, observe):
     value = raw[key]
     if not verify._same_value(value, getattr(model.config, key, None), ""):
       raise ValueError(f"wrong /{key} value")
-    control = control_value(key, value)
+    control = control_value(key, value, original[key])
     changed = dict(raw, **{key: control})
     alternate = full_model(changed).eval()
     if not verify._same_value(control, getattr(alternate.config, key, None), ""):
       raise ValueError(f"wrong /{key} control")
-    actual = observe(changed, alternate, graphs)
+    pair = control_graphs(changed, graphs) if key in MAMBA_EXTRAS else graphs
+    actual = observe(changed, alternate, pair)
     if not verify._same_value(original, actual, ""):
       raise ValueError(f"unexpected effect of /{key}")
     rows[key] = selector(
@@ -275,6 +311,26 @@ def star_consumers(raw, model, graphs):
   return observed
 
 
+def mamba_consumers(raw, model, graphs):
+  stack = model.backbone
+  for graph in graphs:
+    # Walk each residual add from the final norm back to the input table.
+    verify.recurrent_geometry(model, graph)
+    verify.normalization_paths(model, graph)
+    verify.output_projection(model, graph)
+  vocab = stack.embeddings.weight.shape[0]
+  state = stack.layers[0].mixer.A_log.shape[1]
+  for key, observed in (("vocab_size", vocab), ("state_size", state)):
+    if not verify._same_value(raw.get(key), observed, ""):
+      raise ValueError(f"wrong /{key}")
+  return {
+    "rms_norm": type(stack.norm_f).__name__,
+    "fused_add_norm": "separate_add",
+    "pad_vocab_size_multiple": vocab,
+    "ssm_cfg": state,
+  }
+
+
 def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
@@ -283,6 +339,11 @@ def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if raw["model_type"] == "lfm2":
     check_config_scalars(raw)
     return lfm2_fields(raw, model, graphs)
+  if raw["model_type"] == "mamba":
+    return {
+      "selectors": retained(raw, model, graphs, MAMBA_EXTRAS, mamba_consumers),
+      "checks": {"layers": {"observed": len(model.backbone.layers), "status": "verified"}},
+    }
   if raw["model_type"] == "starcoder2":
     return {
       "selectors": retained(raw, model, graphs, STAR_EXTRAS, star_consumers),

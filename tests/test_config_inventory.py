@@ -338,6 +338,31 @@ def test_review_rejects_unsupported_softmax_precision():
     assert not supported_scope("decoders", key, row, dict(evidence, **bad), {})
 
 
+def test_mamba_review_binds_state_control_to_declared_width():
+  from config_inventory import typed
+  from config_review import supported_scope
+  from decoder_fields import selector
+
+  key = "ssm_cfg"
+  row = {
+    "architecture": "MambaForCausalLM",
+    "checks": {"layers": {"observed": 48, "status": "verified"}},
+  }
+  inputs = {"/state_size": typed(16), "/num_hidden_layers": typed(48)}
+  item = selector({key: {}}, key, {}, "stored_only", 16, {"d_state": 32}, 16, consumer="state_size")
+  assert supported_scope("decoders", key, row, item, inputs)
+  for edit in (
+    {"control": {"d_state": True}},
+    {"effective": 8, "control_effective": 8},
+    {"scope": "inference"},
+  ):
+    assert not supported_scope("decoders", key, row, dict(item, **edit), inputs)
+  for field in inputs:
+    assert not supported_scope(
+      "decoders", key, row, item, {k: v for k, v in inputs.items() if k != field}
+    )
+
+
 def test_review_checklist_matches_the_frozen_pointer_set():
   from config_review import checklist
 

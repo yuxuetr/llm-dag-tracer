@@ -11,7 +11,14 @@ import attention_fields
 import cache_profiles
 import config_inventory
 from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
-from decoder_fields import LFM2_EXTRAS, STAR_EXTRAS, control_value, decoder_fields, expected_width
+from decoder_fields import (
+  LFM2_EXTRAS,
+  MAMBA_EXTRAS,
+  STAR_EXTRAS,
+  control_value,
+  decoder_fields,
+  expected_width,
+)
 from position_fields import position_fields
 from recurrent_fields import TIME_STEPS, recurrent_fields
 from router_fields import router_fields
@@ -31,6 +38,7 @@ DECODERS = {
     "tie_embedding",
   },
   "Starcoder2ForCausalLM": set(STAR_EXTRAS),
+  "MambaForCausalLM": set(MAMBA_EXTRAS),
 }
 CONTROLS = {
   "decoders": DECODERS,
@@ -181,6 +189,18 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
   ):
     return False
   extras = LFM2_EXTRAS if liquid else STAR_EXTRAS
+  if architecture == "MambaForCausalLM":
+    extras = MAMBA_EXTRAS
+    expected = {
+      "ssm_cfg": inputs.get("/state_size", {}).get("value"),
+      "pad_vocab_size_multiple": inputs.get("/vocab_size", {}).get("value"),
+      "rms_norm": "MambaRMSNorm",
+      "fused_add_norm": "separate_add",
+    }
+    if not _same_value(
+      observed, inputs.get("/num_hidden_layers", {}).get("value"), ""
+    ) or not _same_value(effective, expected[key], ""):
+      return False
   if key in extras:
     if key == "attention_softmax_in_fp32" and effective != {"sdpa": "unknown", "eager": "float32"}:
       return False
@@ -194,7 +214,7 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     return (
       scope == "stored_only"
       and check.get("consumer") == extras[key]
-      and _same_value(control_value(key, value), control, "")
+      and _same_value(control_value(key, value, effective), control, "")
       and _same_value(effective, alternate, "")
     )
   if key == "tie_embedding":

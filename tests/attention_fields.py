@@ -340,7 +340,7 @@ if __name__ == "__main__":
     dest="inspect",
     action="store_const",
     const=decoder_fields,
-    help="check LFM2 and StarCoder2 controls against the original modules and paired paths",
+    help="check decoder controls against the original modules and paired paths",
   )
   scope.add_argument(
     "--requests",
@@ -408,7 +408,7 @@ if __name__ == "__main__":
     raise SystemExit(int(result["counts"] != {"verified": 143}))
   if args.inspect is decoder_fields:
     raise SystemExit(
-      int(result["counts"] != {"verified": 6} or result["selector_counts"] != {"verified": 40})
+      int(result["counts"] != {"verified": 10} or result["selector_counts"] != {"verified": 55})
     )
   if args.inspect is generation_fields:
     raise SystemExit(int(result["counts"] != {"verified": 621}))

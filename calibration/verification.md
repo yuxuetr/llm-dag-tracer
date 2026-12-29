@@ -24677,3 +24677,35 @@ Both builds passed 79 tests with 1,000 deselected, including nested
 text paths, invalid scalar and container types, omitted modes and
 unrelated BERT. Ruff and Pyright passed on changed files. This
 tightens invalid inputs without changing the public schema.
+
+### T789 results
+
+Use the two [T787 environments](#t787-results) and T773 inputs offline.
+
+```sh
+python -m pytest -q tests/test_decoder_fields.py tests/test_config_inventory.py
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --decoders > decoders.json
+```
+
+Both builds passed 25 tests, Ruff and Pyright. The decoder audit
+checked ten releases and 55 selectors. Mamba rows 61–64 contributed
+15 stored-only declarations. Each build checked 48 + 64 + 48 + 48
+original blocks and four final norms against the pinned FP32 graphs.
+Each single-field change rebuilt the full official meta model and
+exported two fresh folded graphs (batch 1, prefill 8, decode 1
+after 13). All 30 control graphs passed per build.
+
+| Declaration | Changed input | Observation on both paths |
+| --- | --- | --- |
+| rms_norm | false | MambaRMSNorm at each block and final output |
+| fused_add_norm | false | Separate residual add connected to the mixer output |
+| pad_vocab_size_multiple | 16 | 50,280 input and output rows, indivisible by 16 |
+| ssm_cfg | `{"d_state":32}` | A_log and recurrent state keep 16 columns |
+
+The 2.8B release omits ssm_cfg and gets no such selector. The empty
+object result is limited to the tested nested edit. Graph operations
+cannot establish whether a device compiler later fuses kernels.
+Tests break each request's add, the last block, final norm and state
+width and reject malformed or missing controls. Combining these rows
+with the previous supplemental audits rejected 1,416 single-selector
+changes per build and left 55 original pointers open.

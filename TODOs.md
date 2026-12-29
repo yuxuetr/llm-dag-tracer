@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **1/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **2/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4137,9 +4137,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P477 — Define field identity and evidence decisions
 
-**Progress** — **0/1 engine tasks complete** (T728). **P0**
+**Progress** — **1/1 engine tasks complete** (T728). **P0**
 
-- [ ] **T728** *(TODO)* T727. Document the field list and JSON record. Map existing evidence states and verifier rows to the decisions above. Bind sources with the existing locks and most specific evidence pointers. Test zero, false, null, omitted legacy fields, aliases, incomparable scopes and conflicting observations. A matching prefill and mismatching decode must yield two independently addressable cells.
+- [x] **T728** *(DONE)* T727. Document the field list and JSON record. Map existing evidence states and verifier rows to the decisions above. Bind sources with the existing locks and most specific evidence pointers. Test zero, false, null, omitted legacy fields, aliases, incomparable scopes and conflicting observations. A matching prefill and mismatching decode must yield two independently addressable cells. — Both builds passed four tests including disagreement, zero, unknown and alias controls. [T728](calibration/verification.md#t728-results).
 
 ## P478 — Produce the first configuration matrix
 

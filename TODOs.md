@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P546–P549](#p546p549-design-and-acceptance) — **0/4 tasks complete** (T797–T800).
+
 [P541–P545](#p541p545-design-and-acceptance) — **5/5 tasks complete** (T792–T796).
 [T796 results](calibration/verification.md#t796-results) — 12 inputs classified on Bamba,
 Nemotron H and Zamba. 36 remain across 21 releases. The next priorities
@@ -4900,6 +4902,52 @@ or cache tests fail after an upstream change.
 **Progress** — **1/1 engine tasks complete** (T796). **P1**
 
 - [x] **T796** *(DONE)* T793–T795. Challenge controls and graph identities, replay the original and regenerated matrices on both builds, publish counts by scope and prioritize remaining fields. Next candidates are Falcon-40B attention and residual switches, then DeepSeek V2 Lite greedy versus grouped routing. — All 291 items agree. Both builds rejected 4,742 edits. 36 inputs remain across 21 releases. [T796](calibration/verification.md#t796-results).
+
+## P546–P549 Design and acceptance
+
+At T796, 36 declarations in 21 releases lack a classification. On both
+builds the loader accepts all 16 combinations of two Falcon layout flags
+and null, one, two or three norms. Six fail in the official one-layer
+forward. In particular, disabling parallel attention on Falcon-40B
+leaves no ln_attn. In the old parallel layout two norms instead leave
+no input_layernorm. Reject these combinations before model construction.
+
+For row 65 use B1 prefill 8 and decode 1 after 13. Expect packed
+width (Q + 2 × KV) × head width, cached heads 8 versus 1 and an actual
+bias operand when enabling ALiBi. A failed forward earns no credit.
+For row 13 greedy routing ignores group selection on the observed paths.
+Two groups with one retained change a synthetic selection under grouped
+routing. Requiring both positive and negative controls protects against
+treating a stored setting as an active router decision.
+
+Use the existing decoder and router reports, without extending the
+public protocol. Keep numeric behavior of released weights, distributed
+execution and the 476 open native cells separate. Run focused red/green
+tests, offline regressions and replay with both Transformers builds.
+
+## P546 — Validate Falcon decoder layouts
+
+**Progress** — **0/1 engine tasks complete** (T797). **P0**
+
+- [ ] **T797** *(TODO)* T796. Check the constructor and forward truth table on both builds. Reject incompatible norm layouts, wrong scalar types and missing branches before tracing, including nested, comparison and object inputs. Retain working legacy layouts.
+
+## P547 — Verify Falcon-40B attention and residual controls
+
+**Progress** — **0/1 engine tasks complete** (T798). **P0**
+
+- [ ] **T798** *(TODO)* T797. Check the original stack and both graphs. Trace independent changes to ALiBi, architecture and the residual flag. Compare parallel and serial residuals on the valid legacy layout. Separate the required new-layout constructor decision from the legacy forward control.
+
+## P548 — Distinguish greedy and grouped DeepSeek V2 routing
+
+**Progress** — **0/1 engine tasks complete** (T799). **P1**
+
+- [ ] **T799** *(TODO)* T798. Bind both greedy controls to all original gates, graph representatives and a synthetic tie-free CPU probe. Vary each group setting separately under both methods. Require a positive grouped effect and reject stale, missing or mistyped evidence.
+
+## P549 — Reconcile the six reviewed declarations
+
+**Progress** — **0/1 engine tasks complete** (T800). **P1**
+
+- [ ] **T800** *(TODO)* T798–T799. Replay the frozen and regenerated matrices on both builds. Challenge identities, requests, selectors and control details. Recount distinct pointers, compare unrelated releases and record remaining priorities.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

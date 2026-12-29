@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **12/16 tasks complete** (T758–T773).
-The P0 and P1 checks are complete. Next separate verified computation
-subtotals across the 138 original profiles. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **13/16 tasks complete** (T758–T773).
+The P0 and P1 checks and computation subtotals are complete.
+Next cross-check fused and conditional work. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4602,9 +4602,9 @@ in [verification.md](calibration/verification.md).
 
 ## P519 — Report verified computation subtotals separately
 
-**Progress** — **0/1 engine tasks complete** (T770). **P2**
+**Progress** — **1/1 engine tasks complete** (T770). **P2**
 
-- [ ] **T770** *(TODO)* T759, T769. For all 138 paths expose the evidence and coverage of traced products, expanded products, explicit arithmetic, functions, comparisons, setup work and conditional bounds. Keep the 36 opaque profiles visible by site. Reject double counting across scopes and missing components. Preserve the original 450 open compute cells unless the entire corresponding claim gains independent evidence.
+- [x] **T770** *(DONE)* T759, T769. For all 138 paths expose the evidence and coverage of traced products, expanded products, explicit arithmetic, functions, comparisons, setup work and conditional bounds. Keep the 36 opaque profiles visible by site. Reject double counting across scopes and missing components. Preserve the original 450 open compute cells unless the entire corresponding claim gains independent evidence. — Both builds reproduced all 1,002 compute cells and rejected 3,008 edits each. Scoped subtotals are separate from 414 partial and 36 unknown FLOP claims. [T770](calibration/verification.md#t770-results).
 
 ## P520 — Cross-check fused and conditional work
 

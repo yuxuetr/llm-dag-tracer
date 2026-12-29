@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **19/24 tasks complete** (T703–T726).
-Continue with [OpenELM](#p471--test-openelm-full-model-equivalence).
+[P452–P475](#p452p475-design-and-acceptance) — **20/24 tasks complete** (T703–T726).
+Continue with [xLSTM](#p472--check-xlstm-kernel-equivalence).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4032,9 +4032,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P471 — Test OpenELM full-model equivalence
 
-**Progress** — **0/1 engine tasks complete** (T722). **P1**
+**Progress** — **1/1 engine tasks complete** (T722). **P1**
 
-- [ ] **T722** *(TODO)* T721. Extend the nonuniform Apple schedule and unrotated stored-key checks through the full stack, final norm and head. Compare cached suffixes and rotated storage alternatives.
+- [x] **T722** *(DONE)* T721. Extend the nonuniform Apple schedule and unrotated stored-key checks through the full stack, final norm and head. Compare cached suffixes and rotated storage alternatives. — Both builds matched 204 FP32 and 153 rotated-cache comparisons and rejected all 376 graph edits. Original task execution remains unknown. [T722](calibration/verification.md#t722-results).
 
 ## P472 — Check xLSTM kernel equivalence
 

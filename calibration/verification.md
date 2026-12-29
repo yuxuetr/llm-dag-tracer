@@ -24657,3 +24657,23 @@ against actual embeddings and state dimensions. For rows 24–25
 check whether either Granite stack uses rotary position inputs.
 The 11 pretraining_tp values, three ep_size settings and four FP8
 runtime or encoding claims still need independent evidence.
+
+### T788 results
+
+At `0b94dff` both Transformers builds accepted the misspelling
+`"roep"` and disabled rotation. A constructed config also bypassed
+the raw declaration checks. Reject unsupported Granite Hybrid modes
+during raw loading, component comparison, object loading and layer
+folding. The upstream default is null. The Micro and Tiny releases
+explicitly use `"nope"`. Preserve both and the active `"rope"` mode.
+
+With the [T787 environments](#t787-results), run offline in each build.
+
+```sh
+python -m pytest -q tests/test_config.py tests/test_verify.py tests/test_generative_cohort.py -k 'granite or hybrid'
+```
+
+Both builds passed 79 tests with 1,000 deselected, including nested
+text paths, invalid scalar and container types, omitted modes and
+unrelated BERT. Ruff and Pyright passed on changed files. This
+tightens invalid inputs without changing the public schema.

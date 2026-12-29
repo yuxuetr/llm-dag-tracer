@@ -235,6 +235,12 @@ def check_smollm3_schedule(data: dict, cls: type, prefix: str) -> None:
     raise ValueError(f"Sliding attention conflicts with {prefix}use_sliding_window")
 
 
+def check_granite_position(value: Any, prefix: str = "") -> None:
+  # Only "rope" enables rotation. Official Hybrid releases also explicitly use "nope".
+  if value is not None and (not isinstance(value, str) or value not in ("rope", "nope")):
+    raise ValueError(f"Invalid {prefix}position_embedding_type={value!r}")
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -263,6 +269,8 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if family == "granitemoehybrid":
+    check_granite_position(data.get("position_embedding_type"), prefix)
   if family in (
     "olmoe",
     "mixtral",

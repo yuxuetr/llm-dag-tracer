@@ -73,6 +73,7 @@ from llm_dag_tracer.schema import (
   Seq2SeqParams,
   TraceMode,
   check_config_scalars,
+  check_granite_position,
   check_smollm3_schedule,
   declared_label_count,
   find_folded_layer_segment,
@@ -470,7 +471,9 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
   return tuple(k for k in candidates if aliases.get(k, k) in targets)
 
 
-def _check_hybrid_heads(config: PretrainedConfig) -> None:
+def _check_hybrid_config(config: PretrainedConfig) -> None:
+  if config.model_type == "granitemoehybrid":
+    check_granite_position(config.position_embedding_type)
   # Bamba derives layer_types from indices, Nemotron H can decode a pattern,
   # and legacy Granite names only become comparable after config construction.
   active = HYBRID_ATTENTION_TYPES.get(config.model_type)
@@ -701,7 +704,7 @@ def load_config(
 ) -> tuple[PretrainedConfig, str]:
   """Loads a Hugging Face PretrainedConfig without downloading model weights."""
   cfg, model_id, *_ = _load_config_with_source(model_source, trust_remote_code)
-  _check_hybrid_heads(cfg)
+  _check_hybrid_config(cfg)
   return cfg, model_id
 
 
@@ -1676,7 +1679,7 @@ def plan_layer_folding(
   Whisper), only that specific stack attribute is read and folded.
   """
   _check_dimensions(vars(config), type(config))
-  _check_hybrid_heads(config)
+  _check_hybrid_config(config)
   if getattr(config, "model_type", None) == "gpt_neo":
     config = copy.copy(config)
     config.layer_types = _gpt_neo_layer_types(config)

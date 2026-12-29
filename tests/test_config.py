@@ -1063,6 +1063,41 @@ def test_granite_requires_exact_disabled_routing_pair(experts, top_k):
     compare_config(cfg, doc, "text")
 
 
+@pytest.mark.parametrize("mode", ["roep", "RoPE", "", False, 1, [], {}])
+def test_granite_hybrid_rejects_unknown_positions_before_fallback(mode):
+  from llm_dag_tracer.verify import compare_config
+
+  cfg = {"model_type": "granitemoehybrid", "position_embedding_type": mode}
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  for data, prefix in ((cfg, ""), ({"model_type": "llama", "text_config": cfg}, "text_config.")):
+    with pytest.raises(ValueError, match=prefix + "position_embedding_type"):
+      load_config(data)
+    with pytest.raises(ValueError, match=prefix + "position_embedding_type"):
+      compare_config(data, doc, "text")
+
+
+def test_granite_hybrid_position_typo_in_a_constructed_config():
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+
+  cfg = tf.GraniteMoeHybridConfig(position_embedding_type="roep")
+  with pytest.raises(ValueError, match="position_embedding_type"):
+    load_config(cfg)
+  with pytest.raises(ValueError, match="position_embedding_type"):
+    plan_layer_folding(cfg, True)
+
+
+def test_granite_hybrid_position_modes_are_family_specific():
+  from llm_dag_tracer.verify import compare_config
+
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  for options in ({}, *({"position_embedding_type": val} for val in (None, "nope", "rope"))):
+    raw = {"model_type": "granitemoehybrid", **options}
+    assert load_config(raw)[0].position_embedding_type == options.get("position_embedding_type")
+    compare_config(raw, doc, "text")
+  bert, _ = load_config({"model_type": "bert", "position_embedding_type": "absolute"})
+  assert bert.position_embedding_type == "absolute"
+
+
 def test_granite_shared_mlp_width_is_always_positive():
   for n, k in [(0, 0), (4, 2)]:
     raw = {

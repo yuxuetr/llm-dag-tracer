@@ -415,3 +415,86 @@ def test_numerical_controls_cannot_grant_release_credit():
   with pytest.raises(ValueError):
     numerical_group("recurrent", "public", source, 1)
   assert numerical_group("recurrent", "native", source, 1) == result
+
+
+def test_planned_paths_without_graphs():
+  case = {"cohort": "public", "report": "missing", "cells": []}
+  matrix.plan_paths(case)
+  assert len(case["cells"]) == 39
+  assert all(x["status"] == "unknown" and x["reason"] == "missing_report" for x in case["cells"])
+  assert {x["profile"]["mode"] for x in case["cells"] if x["group"] == "cache"} == {"decode"}
+  case["cells"][0]["status"] = "verified"
+  matrix.plan_paths(case)
+  assert len(case["cells"]) == 39 and case["cells"][0]["status"] == "verified"
+
+
+def mixed_matrix():
+  from matrix_controls import observation
+
+  rows = [
+    observation("trace", "width", {"mode": mode}, 8, actual, "units", "graph", "/width")
+    for mode, actual in (("prefill", 8), ("decode", 7))
+  ]
+  rows.append(
+    dict(
+      rows[0], field="inactive", status="not_applicable", comparisons=[], reason="routing_disabled"
+    )
+  )
+  base = {
+    "cohort": "public",
+    "name": "a",
+    "repo": "org/a",
+    "revision": "a" * 40,
+    "sha256": "0" * 64,
+    "cells": rows,
+  }
+  return {
+    "version": 1,
+    "transformers_version": "pin",
+    "cases": [
+      base,
+      dict(base, name="b", repo="org/b", cells=[]),
+      dict(base, name="c", repo="org/c", excluded="gated"),
+    ],
+  }
+
+
+def test_matrix_views():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  report = view(data, require_field=["trace.width"])
+  assert report["totals"]["eligible"] == 2
+  assert report["totals"]["compared"] == 2
+  assert report["totals"]["verified_fraction"] == 0.5
+  assert [x["repo"] for x in report["excluded"]] == ["org/c"]
+  assert len(report["failures"]) == 2
+  for key in ("models", "fields", "groups", "profiles"):
+    assert sum(x["total"] for x in report[key]) == 3
+  for field in ("inactive", "absent"):
+    assert view(data, field=field)["totals"]["verified_fraction"] is None
+  assert view(data, model="missing", require_field=["trace.width"])["failures"]
+  assert not view(data, model="org/a", profile={"mode": "prefill"}, require_field=["trace.width"])[
+    "failures"
+  ]
+  assert view(data, model="org/a", profile={"mode": "other"}, require_field=["trace.width"])[
+    "failures"
+  ]
+  filtered = view(data, reason="different_value", details=True)
+  assert filtered["totals"]["counts"] == {"mismatch": 1}
+  assert filtered["observations"][0]["pointer"] == "/cases/0/cells/1"
+  assert filtered["observations"][0]["cell"]["comparisons"][0]["observed"] == 7
+
+
+def test_require_field_rejects_unbacked_verdict():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  options = {"model": "org/a", "profile": {"mode": "prefill"}, "require_field": ["trace.width"]}
+  cell = data["cases"][0]["cells"][0]
+  old = cell["comparisons"]
+  cell["comparisons"] = []
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **options)
+  cell["comparisons"] = old
+  assert not view(data, **options)["failures"]

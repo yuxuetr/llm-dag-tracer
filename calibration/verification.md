@@ -21968,3 +21968,31 @@ Implicit positions were 0 twice (0.9208). Keep this probe outside the 145.
 Separately replayed the OpenELM, xLSTM, Phi MoE, DeepSeek V4.1 and OCR,
 operator work, attention and multimodal tests for T714–T724. No synthetic
 result verifies trained logits or promotes a blocked public task.
+
+### T736 results
+
+Use the [matrix commands](../README.md#per-release-field-verification)
+with [T726](#t726-results)'s inputs. Set `TRACER_AUDIT_GRAPHS="$GRAPHS"`
+before running each cohort and conformance capture. Keep each batch's
+stdout as `result.json` beside its `reports/` inside `$FIRST` or `$SECOND`.
+Use the conformance reports as `$REFERENCE` and its separate paired-header
+run as `$PAIRED`. Use the same environment and unmodified graph bytes
+and digest manifests for each repeat. Sorting JSON keys preserves
+typed values. The audit is independent of the public evidence protocol.
+
+Both builds passed the SmolLM shape requirement and failed the dtype
+requirement. Inspect the returned cell pointers, then the comparison's
+`/archive/inventory` relative to that case. The archive has three
+applicable checks, two verified and one mismatch. Two index fields are
+inactive. Group, model, field and profile sums agreed. Verification and
+comparison use the same denominator, excluding gated releases and
+proven inactive cells. Missing public paths retain 39 planned checks per
+release. Omitted graph and archive inputs give explicit gaps. Conditional
+architecture paths and supplementary controls are reported where tested.
+
+Use `--revision` and `--component` to narrow the scope. A repeated
+`--require-field GROUP.FIELD` requires every selected case to have a
+verified observation for every requested field and all returned profiles
+of that field. Empty selections fail this gate. Outcome filters are
+disabled for requirements. Synthetic suites remain outside the release
+counts. No filtered fraction certifies a whole model.

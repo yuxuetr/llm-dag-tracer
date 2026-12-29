@@ -480,6 +480,66 @@ def profile(trace: dict) -> dict:
   return {key: trace[key] for key in ("mode", "batch_size", "seq_len", "cache_len", "dtype")}
 
 
+def plan_paths(case: dict):
+  """Keep the two pinned public requests in scope even without captures."""
+  if case["cohort"] != "public":
+    return
+  required = {
+    "trace": {
+      "inputs": "tensors",
+      "outputs": "tensors",
+      "dtype": "dtype",
+      "folded": "boolean",
+      "batch_size": "sequences",
+      "seq_len": "tokens",
+      "cache_len": "tokens",
+      "granularity": "setting",
+      "export_strategy": "setting",
+    },
+    "paths": {"output_tied": "boolean"},
+    "compute": {
+      "full_flops": "FLOPs",
+      "traced_flops": "FLOPs",
+      "scalar_flops": "FLOPs",
+      "coverage": "coverage",
+      "flops_per_mac": "FLOPs/MAC",
+      "traced_activation_bytes": "bytes",
+      "full_activation_bytes": "bytes",
+    },
+    "cache": {
+      "cache_kind": "layout",
+      "per_layer_elems_per_token": "elements",
+      "total_elems_per_token": "elements",
+      "total_bytes_per_token": "bytes",
+      "fixed_state_bytes": "bytes",
+    },
+  }
+  present = {(r["group"], r["field"], r["profile"].get("mode")) for r in case["cells"]}
+  for mode, length, history in (("prefill", 8, 0), ("decode", 1, 13)):
+    scope = {"mode": mode, "batch_size": 1, "seq_len": length, "cache_len": history}
+    for group, fields in required.items():
+      if group == "cache" and mode == "prefill":
+        continue
+      for key, unit in fields.items():
+        if (group, key, mode) not in present:
+          case["cells"].append(
+            {
+              "component": "text",
+              "group": group,
+              "field": key,
+              "unit": unit,
+              "profile": scope,
+              "comparisons": [],
+              "status": "unknown",
+              "reason": "missing_report"
+              if case["report"] == "missing"
+              else "missing_measurement"
+              if "graph_sha256" in case
+              else "graphs_not_requested",
+            }
+          )
+
+
 def trace_cells(doc: dict, checks: dict):
   item = doc["components"][0]
   for i, trace in enumerate(item["traces"]):
@@ -784,6 +844,8 @@ def build(
           raise ValueError("wrong build for operator reference")
         compute_report(case, doc, binary, graphs)
       cases.append(case)
+  for case in cases:
+    plan_paths(case)
   if controls:
     release_controls(cases, binary)
   result: dict = {"version": 1, "transformers_version": transformers.__version__, "cases": cases}

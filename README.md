@@ -1117,6 +1117,27 @@ passed 69 of 75 pinned releases in both environments. The
 have partial evidence. Synthetic runs do not establish the values of
 pretrained weights.
 
+### Per-release field verification
+
+With the [offline inputs](calibration/verification.md#t736-results) for
+one build, generate a local matrix and inspect individual observations.
+
+```sh
+export HF_HUB_OFFLINE=1 PYTHONPATH=tests:src OMP_NUM_THREADS=1
+python tests/verification_matrix.py "$BIN" "$FIRST" "$SECOND" "$REFERENCE" "$EXPANSION_CACHE" \
+  --graphs "$GRAPHS" --paired "$PAIRED" --controls --patched-numerics > matrix.json
+python tests/matrix_report.py matrix.json --cohort public --model HuggingFaceTB/SmolLM-135M \
+  --group checkpoint --details --require-field checkpoint.tensor_shapes
+python tests/matrix_report.py matrix.json --field outputs --profile '{"mode":"decode","batch_size":1}'
+python tests/matrix_report.py matrix.json --reason index_range_disagreement --details
+```
+
+The SmolLM query verifies tensor shapes and byte counts while reporting
+272 dtype differences. Requiring `checkpoint.storage_dtype` exits 1.
+Each observation links to its matrix cell and retains the source pointers.
+Use `--cohort public` to count pinned releases separately from fixtures.
+Fractions apply only to selected cells. Empty scopes return null.
+
 ### Offline attention and routing checks
 
 Run the [synthetic decoder checks](calibration/verification.md#t613-results)

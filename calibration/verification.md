@@ -23762,3 +23762,61 @@ python -m pytest -q tests/test_operator_work.py tests/test_verification_matrix.p
 pyright --pythonpath "$VIRTUAL_ENV/bin/python" src/llm_dag_tracer/verify.py \
   tests/{test_operator_work,test_verification_matrix}.py
 ```
+
+### T772 results
+
+Use the [T770](#t770-results) inputs on each build. For each pinned
+release, use batch two and seven prefill tokens. Separately decode
+one token after seven cached tokens. Switch FP32 to BF16 and the
+other original precisions to FP32. Add decode at the window size on
+each of the five releases where the next token is within context.
+As in [T762](#t762-results), row 33 cannot reach its window.
+
+```sh
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$EXPANSION_CACHE/../graphs" \
+  --requests > requests.json  # expect exit 1 on the row 60 mismatch
+python -m pytest -q tests/test_request_profiles.py tests/test_batched_decode.py \
+  tests/test_cache_profiles.py tests/test_attention_fields.py
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/{attention_fields,request_profiles,test_request_profiles}.py
+```
+
+Compare new folded exports with the original normalized config digest,
+parameter names, shapes and aliases. Count unique objects and the
+per-token active slots from original expert banks and routers. Verify
+original owners on each graph and compare before and after the cast.
+Measure the live full model's retained tensors without a mask. Match
+names, dimensions and dtypes to the expanded past and present ports,
+including mixed precision fixed state. The per-token rate in the
+summary is for one sequence before clipping. Keep it separate from
+whole-batch retained bytes. Recompute the two product scopes with
+[T753](#t753-results) and [T754](#t754-results).
+
+| New profile | Verified | Mismatch |
+| --- | ---: | ---: |
+| Prefill, length 7 | 69 | 0 |
+| Decode, history 7 | 68 | 1 |
+| Decode, history 4,096 or 2,047 | 5 | 0 |
+
+Both builds verified 117 FP32 and 25 BF16 paths. The 69 inventories
+retain 37 alias groups. Every verified output head, dense MLP,
+routed and shared MLP and router subtotal present in the original
+breakdown scales by 14/8 for prefill and two for decode. The only
+cross-build difference in scoped counts is the [row 15](#t753-results)
+traced operator split. Row 04 adds 524,288 bytes at saturation.
+Rows 06–08 and 31 add none. Row 61 retains 28,311,552 bytes across
+the decode. Row 69 grows from 101,085,184 to 102,629,376 bytes,
+including its fixed state and shared transformer calls.
+
+Row 60 retains 294,912 bytes on BF16. Both graph and official meta
+return [2,2,50277] instead of [2,1,50277]. As a separate diagnostic,
+run the official model with two seven-token prefixes, pass its state
+to the single step and wrap only that step in PyTorch FlopCounterMode.
+Its 1,045,002,240 product FLOPs match the malformed trace. Withhold
+expanded credit for the intended request. This confirms the same
+[RWKV failure](#t763-results) at a second precision.
+
+Each build passed 41 tests and Pyright. Ruff passed. The controls
+include equal-shaped precision swaps, wrong batch factors, repeated
+expansion, missing aliases, active count edits, shifted cache ports,
+mixed sliding and full attention, and BF16 convolution with FP32
+recurrent state. All 143 new requests are outside the T757 denominator.

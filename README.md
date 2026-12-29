@@ -1306,6 +1306,18 @@ and category, with source pointers relative to the matrix case.
 `no_sites` means no matching sites in that capture. The original
 FLOP verdicts remain in `claims`. No overall FLOP total is implied.
 
+To [compare batch, sequence, cache and precision changes](calibration/verification.md#t772-results),
+use the same offline inputs with `--requests`.
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --requests > requests.json
+```
+
+Each new check includes its own request. The outer `profiles` identify
+the original pair. `retained_bytes` describes the entire batch before
+and after decode. Active parameters are per token. The command exits 1
+for incomplete checks, including RWKV's batch-two output mismatch.
+
 For the 69 public captures, `traced_flops` includes a `product_flops`
 breakdown from [independent PyTorch replay](calibration/verification.md#t753-results).
 It counts each traced product once, with two FLOPs per MAC.

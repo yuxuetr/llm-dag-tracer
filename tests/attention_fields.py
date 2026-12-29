@@ -15,6 +15,7 @@ from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_report import trace_dtype, view
 from position_fields import position_fields
 from recurrent_fields import recurrent_fields
+from request_profiles import request_profiles
 from router_fields import router_fields
 from verification_matrix import compute_cells, compute_subtotals, export_capture, graph_bytes
 
@@ -334,6 +335,13 @@ if __name__ == "__main__":
   scope = parser.add_mutually_exclusive_group()
   parser.set_defaults(inspect=attention_fields)
   scope.add_argument(
+    "--requests",
+    dest="inspect",
+    action="store_const",
+    const=request_profiles,
+    help="cross-check batch, length, precision and cache changes on fresh meta graphs",
+  )
+  scope.add_argument(
     "--compute",
     type=Path,
     metavar="BINARY",
@@ -384,6 +392,8 @@ if __name__ == "__main__":
   print(json.dumps(result, allow_nan=False, sort_keys=True))
   if args.compute:
     raise SystemExit(0)  # Successful replay leaves the overall FLOP claims partial or unknown.
+  if args.inspect is request_profiles:
+    raise SystemExit(int(result["counts"] != {"verified": 143}))
   if args.inspect is generation_fields:
     raise SystemExit(int(result["counts"] != {"verified": 621}))
   if args.inspect is position_fields:

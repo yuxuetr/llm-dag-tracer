@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P528–P532](#p528p532-design-and-acceptance) — **0/5 tasks complete** (T779–T783).
+[P528–P532](#p528p532-design-and-acceptance) — **1/5 tasks complete** (T779–T783).
 
 [P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
 [T778 results](calibration/verification.md#t778-results) — Of the original
@@ -4717,9 +4717,9 @@ Reconsider legacy parallelism only with a demonstrated dependency.
 
 ## P528 — Observe router outputs on the official causal task
 
-**Progress** — **0/1 engine tasks complete** (T779). **P0**
+**Progress** — **1/1 engine tasks complete** (T779). **P0**
 
-- [ ] **T779** *(TODO)* T778. Check 12 output_router_logits declarations against full-depth prefill and cached decode returns. Match enabled controls by ordered gate tensor identity and shape. Isolate the dense no-router case and reject malformed switches or dropped outputs.
+- [x] **T779** *(DONE)* T778. Check 12 output_router_logits declarations against full-depth prefill and cached decode returns. Match enabled controls by ordered gate tensor identity and shape. Isolate the dense no-router case and reject malformed switches or dropped outputs. — Both builds matched 492 gate tensors per path across 11 releases. One dense setting was inactive. [T779](calibration/verification.md#t779-results).
 
 ## P529 — Bind DeepSeek storage declarations to physical headers
 

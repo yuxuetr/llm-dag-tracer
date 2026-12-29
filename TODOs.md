@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **6/19 tasks complete** (T739–T757).
-Track the [538 original checks on 69 pinned models](#per-model-worklist). **512 remain open** per build.
-Next is [T745, omitted RoPE](#p494--check-omitted-scaling-with-ordinary-rotary-parameters).
+[P488–P506](#p488p506-design-and-acceptance) — **7/19 tasks complete** (T739–T757).
+Track the [538 original checks on 69 pinned models](#per-model-worklist). **490 remain open** per build.
+Next is [T746, partial rotation](#p495--verify-partial-rotation-per-layer).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4409,9 +4409,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P494 — Check omitted scaling with ordinary rotary parameters
 
-**Progress** — **0/1 engine tasks complete** (T745). **P1**
+**Progress** — **1/1 engine tasks complete** (T745). **P1**
 
-- [ ] **T745** *(TODO)* T744. The 22 omitted rows each need one check. Require the exact task defaults and observed rotary use, including Falcon and the three StarCoder2 variants. Test a missing base, a changed base and an alternate schedule. Do not infer inactivity from an absent key or a short prompt.
+- [x] **T745** *(DONE)* T744. The 22 omitted rows each need one check. Require the exact task defaults and observed rotary use, including Falcon and the three StarCoder2 variants. Test a missing base, a changed base and an alternate schedule. Do not infer inactivity from an absent key or a short prompt. — All 22 effective defaults matched on both builds. Falcon and StarCoder2 rejected all 24 base and schedule mutations per build. 490 checks remain open. [T745](calibration/verification.md#t745-results).
 
 ## P495 — Verify partial rotation per layer
 

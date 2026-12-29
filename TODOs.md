@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P528–P532](#p528p532-design-and-acceptance) — **1/5 tasks complete** (T779–T783).
+[P528–P532](#p528p532-design-and-acceptance) — **2/5 tasks complete** (T779–T783).
 
 [P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
 [T778 results](calibration/verification.md#t778-results) — Of the original
@@ -4723,9 +4723,9 @@ Reconsider legacy parallelism only with a demonstrated dependency.
 
 ## P529 — Bind DeepSeek storage declarations to physical headers
 
-**Progress** — **0/1 engine tasks complete** (T780). **P0**
+**Progress** — **1/1 engine tasks complete** (T780). **P0**
 
-- [ ] **T780** *(TODO)* T778. Review 16 nested FP8 leaves and three appended depths against pinned R1, V3 and V3.2 indexes and shard headers. Check block axes independently and separate storage observations from dynamic activation, scale encoding and runtime MTP. Preserve the three byte conflicts.
+- [x] **T780** *(DONE)* T778. Review 16 nested FP8 leaves and three appended depths against pinned R1, V3 and V3.2 indexes and shard headers. Check block axes independently and separate storage observations from dynamic activation, scale encoding and runtime MTP. Preserve the three byte conflicts. — 137,548 pairs per build gave 15 storage links. Four runtime or encoding declarations stay open. [T780](calibration/verification.md#t780-results).
 
 ## P530 — Resolve recurrent width and chunk controls
 

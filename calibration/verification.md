@@ -21549,3 +21549,62 @@ clone failed independently, and each restoration reproduced all five
 observations. Both altered raw auto mappings were rejected. Each
 build passed 717 Phi MoE, sharded-header, verification and shared graph
 tests plus Ruff and Pyright. The public cohort stays at 69/75.
+
+## P474 native execution replay
+
+At 912dce0 repeat [T701](#t701-results). Check the first cached RWKV
+key input and exported logits for two and three rows, single-row
+controls and the first Qwen2.5-VL video continuation with unequal
+times and with padding. Run the four README matrices on the original
+installations and a separate official checkout. Require the conflict
+set as well as the scores. Compare each pinned JSON with T701 and
+repeat attention for determinism. Apply the calibration patches only
+to fresh copies, verify the changed lines and check all profiles again.
+Keep additional synthetic probes outside the 145-profile denominator.
+
+### T725 results
+
+Repeated [T685](#t685-results)'s eight focused controls on the two
+[T702](#t702-results) installations and an unmodified temporary
+[Transformers checkout at 4c65d3e](https://github.com/huggingface/transformers/commit/4c65d3e7283797846c02152f6fcec1d8bc86823c)
+from December 28 UTC. All three passed the controls, which allow the
+specific known conflicts. Both modeling files on that checkout were
+byte-identical to the pinned source at 810061e9e7. All four upstream
+reports matched the pinned source. Python 3.12.9, PyTorch 2.15.0 and
+Diffusers 0.43.0 ran offline on CPU.
+
+| Transformers | Recurrent | Video and image | Attention | Diffusion | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lock 5.26.0 | 55/59 | 2/4 | 50/50 | 32/32 | 139/145 |
+| Pinned 5.28.0.dev0 | 55/59 | 4/4 | 50/50 | 32/32 | 141/145 |
+| Upstream 5.28.0.dev0 | 55/59 | 4/4 | 50/50 | 32/32 | 141/145 |
+| Lock copy with both patches | 59/59 | 4/4 | 50/50 | 32/32 | 145/145 |
+| Pinned copy with RWKV patch | 59/59 | 4/4 | 50/50 | 32/32 | 145/145 |
+
+The recurrent commands returned 1 on the three native builds. The
+unmodified lock also returned 1 on multimodal. All other commands
+returned 0. Every attention repeat matched. The 16 lock and pinned
+reports, including isolated copies, matched T701 byte for byte.
+Reconstruct each changed file by substituting the two removed lines
+in its calibration patch with their replacements. Both RWKV copies
+and the lock video copy matched exactly. Pinned video was unchanged.
+
+The first cached RWKV key input and exported logits expanded from
+[B,1,32] and [B,1,128] to [B,B,32] and [B,B,128] at B=2 and 3. Row
+controls passed. Also repeat [T642](#t642-results)'s public RWKV meta
+probe at history 13. At B=1 all five variants passed. For B=2 and 3
+all three originals returned [B,B,50277], rejected by both output
+projection and RWKV state verification. Both copies returned
+[B,1,50277] with 12 layers, 169,342,464 unique parameters and
+184,320 fixed state bytes per row. No upstream RWKV recovery observed.
+
+The lock still gave [12,12] for [13,16] and a padded [3,2,18]
+position tensor for [3,2,1]. Both native source revisions produced
+[13,16] and padded [12,11]. Explicit position controls passed.
+
+Repeated [T653](#t653-results) on both pins. All 24 direct failures
+matched T702, including the original class and config checks.
+The old source cache was incomplete. Retrieved the 60 public text
+files at the 12 exact commits in the six manifests. All 61 references
+matched and an extra newline invalidated each digest. No external
+model code ran and no pretrained weights were used.

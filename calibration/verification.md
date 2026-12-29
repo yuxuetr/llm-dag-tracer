@@ -22013,3 +22013,170 @@ aggregate counts and returned 1 with exactly those two changes. Restoration
 returned 0. Additional tests remove a release, field, source or numerical
 profile, change mode or revision, add an exclusion and change an integer
 to a float. Each change fails independently of the unaffected neighbor.
+
+### T738 results
+
+At 96294aa both installations gave the same field verdicts. **69/75**
+public releases passed the native task. **0/75** had every applicable
+matrix cell verified. This includes the partial computation checks on
+every successful path. The result concerns the pinned tasks and recorded
+inputs only. It says nothing about untested profiles or trained values.
+
+#### Reproduction
+
+Use the [T726 environments](#t726-results), Python 3.12.9, PyTorch
+2.15.0, Diffusers 0.43.0, the first batch's local snapshots and a fresh
+[T636 expansion cache](#t636-results). Use an empty directory per build.
+Set `BIN` to that build's CLI and `EXPANSION_CACHE` to the cache of
+56 configurations. Keep the default cache for the first batch. Neither
+the weights nor remote implementations are needed.
+
+```sh
+set -e
+export HF_HUB_OFFLINE=1 PYTHONHASHSEED=0 PYTHONPATH=tests:src
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1
+ROOT=$(mktemp -d)
+export TRACER_AUDIT_GRAPHS="$ROOT/graphs"
+mkdir "$ROOT/graphs" "$ROOT/e" "$ROOT/recovered"
+first_rc=0
+python tests/generative_cohort.py "$BIN" "$ROOT/e/reports" \
+  > "$ROOT/e/result.json" || first_rc=$?
+second_rc=0
+HF_HUB_CACHE="$EXPANSION_CACHE" python tests/generative_cohort.py \
+  "$BIN" "$ROOT/recovered/reports" --expansion \
+  > "$ROOT/recovered/result.json" || second_rc=$?
+test "$first_rc" = 1 && test "$second_rc" = 1 || exit 1
+python tests/evidence_conformance.py "$BIN" "$ROOT/reports" > "$ROOT/conformance.json"
+unset TRACER_AUDIT_GRAPHS
+python tests/evidence_conformance.py "$BIN" "$ROOT/paired" --paired-header
+for name in matrix repeat; do
+  python tests/verification_matrix.py "$BIN" "$ROOT/e" "$ROOT/recovered" \
+    "$ROOT/reports" "$EXPANSION_CACHE" --graphs "$ROOT/graphs" \
+    --paired "$ROOT/paired" --controls --patched-numerics > "$ROOT/$name.json"
+done
+cmp "$ROOT/matrix.json" "$ROOT/repeat.json"
+python tests/matrix_report.py "$ROOT/repeat.json" --baseline "$ROOT/matrix.json"
+python tests/matrix_report.py "$ROOT/matrix.json" --cohort public > "$ROOT/public.json"
+python - "$ROOT" <<'CHECK'
+from collections import Counter
+from pathlib import Path
+import json, sys
+
+root = Path(sys.argv[1])
+cases = json.loads((root / "matrix.json").read_bytes())["cases"]
+public = [c for c in cases if c["cohort"] == "public" and not c.get("excluded")]
+assert len(public) == 75
+assert sum(c["native"]["status"] == "passed" for c in public) == 69
+counts = Counter(r["status"] for c in public for r in c["cells"])
+report = json.loads((root / "public.json").read_bytes())
+assert counts == report["totals"]["counts"]
+for view in ("models", "fields", "groups", "profiles"):
+  assert sum((Counter(row["counts"]) for row in report[view]), Counter()) == counts
+print(counts, "eligible", sum(counts.values()) - counts["not_applicable"])
+CHECK
+```
+
+Both batch exit codes are expected for these pins. Check the actual
+failures against [T727](#t727-results). The 69 reports, 32 reference
+reports, two batch summaries and 70 paired-header files matched T726
+byte for byte. Repeating the matrix on the same captures produced
+identical bytes and zero drift on each installation. Fresh captures
+can change graph source paths and digests as described in T726.
+
+| Transformers build | SHA-256 of this run's matrix |
+| --- | --- |
+| 5.26.0 from uv.lock | `144fc6c57748a072269e3d4a1481cf8add16c9fa2de57354827329b793bc3ac6` |
+| 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8` | `1dfe92c8751c4fd3e48b43dfce4a6970b65a07ec7d45fdb8ab08bb79454dd495` |
+
+#### Reconciliation per build
+
+Exclude the gated Llama-3.1-8B-Instruct pin from public counts. Keep
+the six unresolved cases, their missing native fields and their local
+controls. Count each component, field and profile once. The 69 passes
+are a subset of the 75 public cases. The 32 fixtures include five
+operator-only cases. Synthetic suites have their own population.
+
+| Scope | Total | Verified | Unknown | Partial | Unsupported | Mismatch | Conflict | Inactive |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 75 public | 6,618 | 5,248 | 617 | 414 | 12 | 12 | 3 | 312 |
+| 69 native passes | 5,995 | 5,145 | 118 | 414 | 0 | 3 | 3 | 312 |
+| 32 references | 900 | 578 | 39 | 123 | 0 | 0 | 0 | 160 |
+
+Independent recounts agreed with all four views. Of 6,306 applicable
+public cells, 5,539 (87.84%) have a comparison and 5,248 (83.22%)
+verified. Models with more profiles contribute more cells. The 17-field
+historical audit separately reproduced 1,061 primary matches, 158
+supplemental matches, 440 inactive and seven unknown across 1,666
+positions. The 69 native passes retained all 1,477 inventory checks,
+2,770 layer labels, 28 tied and 41 independent outputs, 138 graph
+profiles, 345 cache checks and 126 attention, 36 routing and 18 shared
+expert checks. Header results remain 62 agreements, four discrepancies
+and three unavailable archives. All 16 synthetic suite reports reproduced
+[T735](#t735-results), including both native and patched variants.
+
+#### Remaining evidence
+
+Inspect any row with the [field filters](../README.md#per-release-field-verification)
+and `--details`. For the exact release, component, profile, source and
+observed value behind each gap, run the following once per build.
+
+```sh
+for state in unknown partial unsupported mismatch conflict; do
+  python tests/matrix_report.py "$ROOT/matrix.json" --status "$state" \
+    --details > "$ROOT/$state.json"
+done
+```
+
+| Affected releases | Fields and reason | Evidence needed |
+| --- | --- | --- |
+| Six [native blockers](#t726-results) | Each lacks 83 native checks, including 39 path slots | Original class, full-depth inventory, paired native graphs and corresponding header checks at the pinned revision |
+| DeepSeek-V4.1-Flash | Parent mapping, six kernels and null `vision_max_wh_ratio` | Official root execution, independent kernel comparisons and an explicit value or proof of inactivity |
+| DeepSeek-OCR and Unlimited-SVG | Parent execution is local replay only | Native vision and continuation on the original task. Source rejects the vision config where lock lacks a mapping |
+| OpenELM-270M and xLSTM-7b | OpenELM lacks its native mapping. xLSTM lacks three requested Triton kernels | Native layer schedule and cache replay for OpenELM, actual chunk, sequence and step kernels for xLSTM |
+| Phi-3.5-MoE-instruct | One task class, three position grids and five logits dtype mismatches | Reconcile the declared task with the original LongRoPE transitions and output precision |
+| Mamba 370M, 790M, 1.4B, 2.8B and Falcon-Mamba-7B, plus BLOOM-560M and Mamba-130M fixtures | Missing `max_position_embeddings` | Publisher limit or explicit evidence the field is inactive. A tested length cannot supply that limit |
+| 62 public captures and 26 reference components | Unknown `rope_scaling`, including OLMo 3's nested setting | Bind a scoped declaration to the effective configuration or document inactivity |
+| DeepSeek R1, V3 and V3.2 | `index_total_size` contradicts stored ranges | Reconcile declared bytes against every shard and publisher metadata |
+| SmolLM-135M | 272 FP32 tensors versus a BF16 declaration | Establish the intended scope of that dtype declaration. Shapes and bytes agree |
+| RWKV-4-169M and Nemotron Mini, dots.llm1.base | No safetensors at the first two pins, missing indexed shards at the third | Independently checkable tensor headers and complete shard ownership |
+| RWKV-4-169M | `logits_shape` at batches two and three | Recheck each cached row after the batch expansion is corrected |
+| All 179 observed paths | Three partial FLOP fields per path. 75 opaque sites on 37 paths | Account for fused, conditional and omitted arithmetic, including kernel work, with independent counts |
+| Qwen2.5-Omni and VL fixtures, Qwen3-Embedding | Missing parent totals and sharing for the first two, text tying for all three and VL text model type | Full parent inventory with cross-component identity, task head evidence and scoped VL declaration |
+
+#### Cross-build audit and gates
+
+Comparing the two complete files with `--baseline` returned 1 with
+136 changed records and no added or lost identities. No release-cell
+status changed. Of these records 101 carry changed report, graph and
+framework provenance, five carry changed local control digests, eight
+are numerical suites and one identifies the build. The remaining 21
+are compute cells. Sixteen traced or expanded activation measurements
+differ across eight paths. Graph differences include indexer selection
+on DeepSeek V3.2 and Qwen4, four fewer dtype casts per Nemotron Nano
+path, BART encoder position creation and BLOOM and GPT-Neo prefill
+attention. Three opaque site records moved under the selector namespace.
+BLOOM and GPT-Neo prefill scalar subtotals fell by 144,384 and 35,712.
+The two partial scalar totals are 14,451,777,162 and 14,451,597,066.
+Native Qwen2.5-VL positions account for the two extra numerical passes
+on source. Synthetic scores are 139/145 and 141/145, or 145/145 on
+each isolated copy.
+
+For each of 101 captured cases, independently remove a source and a
+cell, then restore each. All removals were detected and restorations
+matched. Dropping only SmolLM decode removed exactly 23 cells on
+each build. Repeat [T726](#t726-results)'s archive, graph, reader,
+checkpoint and mutation commands using `$ROOT/recovered/reports` as
+the second batch. Both builds rejected 514 report edits, 276 graph
+edits, 232 sign and 56 axis edits. The two evidence mutation reports,
+operator census and checkpoint summary matched T726. Python and
+standalone Rust readers agreed on both batches.
+
+Repeat the T726 test groups with `tests/test_verification_matrix.py`
+added to verification. The five groups passed 702, 638, 1,154, 749
+and 330 tests per build. Their 3,573 unique IDs matched independent
+collection with generation enabled. All 3,549 prior IDs remained,
+with 23 matrix tests and one graph test added. The 18 export warnings
+and one weight normalization warning matched by test, category and
+count. Both builds passed Pyright, 93 Rust CLI/PyO3 tests and Clippy.
+Standalone Rust passed 51 tests, Clippy and wasm32 checking. Ruff
+lint, formatting, Rustfmt and whitespace checks passed.

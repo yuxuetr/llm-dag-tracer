@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **8/19 tasks complete** (T739–T757).
-Track the [538 original checks on 69 pinned models](#per-model-worklist). **484 remain open** per build.
-Next is [T747, rotary inactivity](#p496--prove-rotary-inactivity-where-possible).
+[P488–P506](#p488p506-design-and-acceptance) — **9/19 tasks complete** (T739–T757).
+Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
+Next is [T748, context limits](#p497--separate-context-limits-from-tested-lengths).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4421,9 +4421,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P496 — Prove rotary inactivity where possible
 
-**Progress** — **0/1 engine tasks complete** (T747). **P1**
+**Progress** — **1/1 engine tasks complete** (T747). **P1**
 
-- [ ] **T747** *(TODO)* T743. Rows 40, 60–64, 66, 69, eight checks. Inspect the full official modules, alternate attention branches and graph positions when `rope_parameters` is absent. Prove inactivity for every applicable layer or retain unknown. A hidden rotary path and a missing graph must prevent an unsupported exemption.
+- [x] **T747** *(DONE)* T743. Rows 40, 60–64, 66, 69, eight checks. Inspect the full official modules, alternate attention branches and graph positions when `rope_parameters` is absent. Prove inactivity for every applicable layer or retain unknown. A hidden rotary path and a missing graph must prevent an unsupported exemption. — All eight settings are inactive. Both complete replays changed only the 62 intended scaling verdicts against T738. 52 were verified and 10 inactive. 476 checks remain open. [T747](calibration/verification.md#t747-results).
 
 ## P497 — Separate context limits from tested lengths
 

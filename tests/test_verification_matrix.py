@@ -642,6 +642,60 @@ def test_partial_operation_measurements(capture):  # noqa: F811
   assert recount()["traced_flops"]["status"] == "unknown"
 
 
+def test_separate_replayed_subtotals(capture):  # noqa: F811
+  raw, doc, _, graphs = capture
+  model = matrix.full_model(json.loads(raw))
+  fresh = [
+    row
+    for mode in ("prefill", "decode")
+    for row in matrix.compute_cells(
+      doc, matrix.GraphIR.model_validate_json(graphs[mode]), model=model
+    )
+  ]
+  original = json.loads(json.dumps(fresh))
+
+  def run(rows):
+    return matrix.compute_subtotals(rows, fresh)
+
+  clean = run(original)
+  checks = clean["checks"]
+  assert clean["claims"]["decode"]["full_flops"] == "partial"
+  assert checks["decode/traced_products"]["status"] == "verified"
+  assert checks["decode/expanded_products"]["by_role"]["output_head"] == 2 * 32 * 128
+  assert checks["prefill/sdpa"]["status"] == "reference"
+  assert checks["prefill/opaque"]["status"] == "no_sites"
+  assert checks["prefill/comparisons"]["status"] == "no_sites"
+  assert checks["prefill/functions"]["counts"]["rsqrt"] == 20
+  assert checks["prefill/arithmetic"]["flops"] == sum(
+    checks["prefill/arithmetic"]["by_op"].values()
+  )
+  for key in ("explicit_flops", "other", "conditional", "sdpa", "expert_products"):
+    rows = deepcopy(original)
+    scalar = next(r for r in rows if r["field"] == "scalar_flops")
+    del scalar[key]
+    with pytest.raises(ValueError, match="prefill/scalar_flops"):
+      run(rows)
+  for i, row in enumerate(original):
+    if row["profile"]["mode"] != "decode":
+      continue
+    for changed in (original[:i] + original[i + 1 :], [*original, row]):
+      with pytest.raises(ValueError, match="decode/" + row["field"]):
+        run(changed)
+  rows = deepcopy(original)
+  traced, full = (
+    next(r for r in rows if r["field"] == key) for key in ("traced_flops", "full_flops")
+  )
+  full["expanded_product_flops"]["attention"] += sum(traced["product_flops"].values())
+  with pytest.raises(ValueError, match="prefill/full_flops"):
+    run(rows)
+  rows = deepcopy(original)
+  scalar = next(r for r in rows if r["field"] == "scalar_flops")
+  scalar["subtotal"] += scalar["sdpa"]["scalar_flops"]
+  with pytest.raises(ValueError, match="prefill/scalar_flops"):
+    run(rows)
+  assert run(original) == clean
+
+
 def test_traced_products_are_replayed_independently(capture):  # noqa: F811
   _, doc, _, graphs = capture
   graph = matrix.GraphIR.model_validate_json(graphs["decode"])

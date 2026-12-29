@@ -23,7 +23,7 @@ from generative_cohort import (
 )
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
-from matrix_report import storage_widths
+from matrix_report import canonical, storage_widths
 from operator_gaps import audit as operator_audit
 from operator_gaps import check_router_work, expanded_products, scalar_work, traced_products
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
@@ -952,6 +952,86 @@ def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False, m
     }
 
 
+def compute_subtotals(cells: list[dict], replayed: list[dict]) -> dict:
+  """Compare every saved compute cell with graph replay before exposing its scope."""
+  saved = {}
+  for i, row in enumerate(cells):
+    if row["group"] != "compute":
+      continue
+    key = row["profile"]["mode"] + "/" + row["field"]
+    if key in saved:
+      raise ValueError(f"duplicate compute cell {key}")
+    saved[key] = (i, row)
+  paths = {"prefill": {}, "decode": {}}
+  pointers = {}
+  for row in replayed:
+    mode, field = row["profile"]["mode"], row["field"]
+    key = mode + "/" + field
+    if key not in saved:
+      raise ValueError(f"missing compute cell {key}")
+    i, original = saved.pop(key)
+    if canonical(original) != canonical(row):
+      raise ValueError(f"changed compute cell {key} at cells/{i}")
+    paths[mode][field] = row
+    pointers[key] = f"/cells/{i}"
+  if saved:
+    raise ValueError(f"unexpected compute cells {sorted(saved)}")
+
+  checks, claims = {}, {}
+  for mode, rows in paths.items():
+    claims[mode] = {k: r["status"] for k, r in rows.items() if k.endswith("_flops")}
+    for field in ("traced_flops", "full_flops", "scalar_flops"):
+      if field not in rows or rows[field]["status"] != "partial":
+        raise ValueError(f"expected partial {mode}/{field}")
+    traced = rows["traced_flops"]["product_flops"]
+    expanded = rows["full_flops"]["expanded_product_flops"]
+    scalar = rows["scalar_flops"]
+    checks[mode + "/traced_products"] = {
+      "status": "verified",
+      "flops": sum(traced.values()),
+      "by_op": traced,
+      "source": pointers[mode + "/traced_flops"],
+      "method": "pytorch_product_replay",
+    }
+    checks[mode + "/expanded_products"] = {
+      "status": "verified",
+      "flops": sum(expanded.values()),
+      "by_role": expanded,
+      "source": pointers[mode + "/full_flops"],
+      "method": "full_meta_model",
+      "included_expert_products": scalar["expert_products"],
+    }
+    source = pointers[mode + "/scalar_flops"]
+    checks[mode + "/arithmetic"] = {
+      "status": "verified",
+      "flops": scalar["subtotal"],
+      "by_op": scalar["explicit_flops"],
+      "source": source,
+      "method": "expanded_element_counts",
+    }
+    functions = dict(scalar["other"])
+    comparisons = functions.pop("comparisons", None)
+    for name, value, status in (
+      ("functions", functions, "verified"),
+      ("comparisons", comparisons, "verified"),
+      ("weight_divisions_by_divisor", scalar.get("weight_divisions_by_divisor"), "verified"),
+      ("sdpa", scalar["sdpa"], "reference"),
+      ("conditional", scalar["conditional"], "conditional"),
+    ):
+      checks[mode + "/" + name] = {
+        "status": status if value else "no_sites",
+        "counts": value,
+        "source": source,
+      }
+    opaque = rows.get("opaque_flops")
+    checks[mode + "/opaque"] = {
+      "status": "unknown" if opaque else "no_sites",
+      "sites": opaque["sites"] if opaque else [],
+      "source": pointers.get(mode + "/opaque_flops"),
+    }
+  return {"checks": checks, "claims": claims}
+
+
 def operator_references(binary: Path, root: Path):
   for name, (repo, revision, sha) in (SPEECH_CONFIGS | T5_VARIANTS).items():
     folder = root / ("speech" if name in SPEECH_CONFIGS else "t5-variants")
@@ -969,13 +1049,18 @@ def operator_references(binary: Path, root: Path):
     yield case, read_capture(case, binary, folder / (name + ".json"))
 
 
-def compute_report(case: dict, doc: dict, binary: Path, graphs: Path, config: dict | None = None):
-  directory = graphs / case["report_sha256"]
-  blobs = graph_bytes(directory)
-  paths = [directory / f"{i}.json" for i in range(len(blobs))]
+def export_capture(case: dict, binary: Path, directory: Path, count: int) -> bytes:
+  paths = [directory / f"{i}.json" for i in range(count)]
   exported = subprocess.check_output([binary, "evidence", "export", *paths])
   if hashlib.sha256(exported).hexdigest() != case["report_sha256"]:
     raise ValueError(f"wrong graph export for {case['name']}")
+  return exported
+
+
+def compute_report(case: dict, doc: dict, binary: Path, graphs: Path, config: dict | None = None):
+  directory = graphs / case["report_sha256"]
+  blobs = graph_bytes(directory)
+  export_capture(case, binary, directory, len(blobs))
   case["operator_inputs"] = [hashlib.sha256(data).hexdigest() for data in blobs]
   model = None
   if case["cohort"] == "public":

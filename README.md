@@ -1289,6 +1289,19 @@ claim. Inactive settings require a checked stack and both graphs.
 See the [per-model results](calibration/verification.md#t747-results)
 for the evidence and remaining checks.
 
+To [verify the computation subtotals](calibration/verification.md#t770-results)
+against all 138 graphs, supply the Rust executable from the same build.
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --compute "$BIN" > work.json
+```
+
+The command fails on a missing, duplicated or changed compute cell.
+Exit zero means the scoped results reproduced. Read `checks` by mode
+and category, with source pointers relative to the matrix case.
+`no_sites` means no matching sites in that capture. The original
+FLOP verdicts remain in `claims`. No overall FLOP total is implied.
+
 For the 69 public captures, `traced_flops` includes a `product_flops`
 breakdown from [independent PyTorch replay](calibration/verification.md#t753-results).
 It counts each traced product once, with two FLOPs per MAC.

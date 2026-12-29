@@ -16,7 +16,7 @@ from matrix_report import trace_dtype, view
 from position_fields import position_fields
 from recurrent_fields import recurrent_fields
 from router_fields import router_fields
-from verification_matrix import graph_bytes
+from verification_matrix import compute_cells, compute_subtotals, export_capture, graph_bytes
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.causal_inventory import full_model
@@ -266,6 +266,7 @@ def audit(
   graphs: Path,
   *,
   inspect=attention_fields,
+  compute: Path | None = None,
 ) -> dict:
   if matrix["transformers_version"] != transformers.__version__:
     raise ValueError("wrong Transformers build")
@@ -283,7 +284,17 @@ def audit(
     ):
       raise ValueError(f"row {i}: wrong graph precision")
     try:
-      fields = inspect(raw, full_model(raw).eval(), pair)
+      model = full_model(raw).eval()
+      if compute is None:
+        fields = inspect(raw, model, pair)
+      else:
+        if case.get("operator_inputs") != [case["graph_sha256"][g.trace.mode] for g in pair]:
+          raise ValueError("wrong operator inputs")
+        doc = read_json_unique(
+          export_capture(case, compute, graphs / case["report_sha256"], len(pair))
+        )
+        replayed = [r for g in pair for r in compute_cells(doc, g, model=model)]
+        fields = compute_subtotals(case["cells"], replayed)
     except (ValueError, AttributeError, KeyError) as exc:
       raise ValueError(f"row {i} {case['repo']}: {exc}") from exc
     identity = {
@@ -323,6 +334,12 @@ if __name__ == "__main__":
   scope = parser.add_mutually_exclusive_group()
   parser.set_defaults(inspect=attention_fields)
   scope.add_argument(
+    "--compute",
+    type=Path,
+    metavar="BINARY",
+    help="replay scoped computation with the Rust exporter",
+  )
+  scope.add_argument(
     "--generation",
     dest="inspect",
     action="store_const",
@@ -357,6 +374,7 @@ if __name__ == "__main__":
     args.expansion_cache,
     args.graphs,
     inspect=args.inspect,
+    compute=args.compute,
   )
   result["matrix_sha256"] = hashlib.sha256(original).hexdigest()
   if args.inspect is router_fields:
@@ -364,6 +382,8 @@ if __name__ == "__main__":
       c.get("scope") == "stored_only" for row in result["cases"] for c in row["checks"].values()
     )
   print(json.dumps(result, allow_nan=False, sort_keys=True))
+  if args.compute:
+    raise SystemExit(0)  # Successful replay leaves the overall FLOP claims partial or unknown.
   if args.inspect is generation_fields:
     raise SystemExit(int(result["counts"] != {"verified": 621}))
   if args.inspect is position_fields:

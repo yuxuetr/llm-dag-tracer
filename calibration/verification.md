@@ -23651,3 +23651,50 @@ gave missing and original evidence respectively. Synthetic tests also
 exercise a changed primary stop, nulls, ambiguous names, out-of-range
 IDs and independent changes to each vocabulary axis. Both builds passed
 66 tests and Pyright. Ruff passed.
+
+### T770 results
+
+The ordinary field query could list all 138 partial scalar cells
+after their subtotals were incremented and their function counts
+removed. To check these partial results, replay the [T757](#t757-results)
+captures on each build with the corresponding Rust binary.
+
+```sh
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$EXPANSION_CACHE/../graphs" \
+  --compute "$BIN" > work.json
+python -m pytest -q tests/test_verification_matrix.py tests/test_attention_fields.py tests/test_operator_work.py
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/{attention_fields,verification_matrix,test_verification_matrix}.py
+```
+
+After checking the raw config, graph digests, precision and ordered
+operator inputs, match the Rust export digest. Recompute every compute
+cell including its profile, comparisons, subtotals and sites. Both
+5.26.0 and 5.28.0.dev0 reproduced all 1,002 cells. Nine scope entries per
+path give 604 verified observations, 126 dense SDPA references, 24
+conditional profiles, 36 unknown kernel profiles and 452 entries without
+a matching site. Each of the 138 paths has independent counts for traced
+products, expanded products, explicit arithmetic and functions. Another
+50 paths have comparisons and two have RWKV setup divisions.
+
+| Regression sums across 69 distinct requests | Prefill | Decode |
+| --- | ---: | ---: |
+| [Traced product FLOPs](#t753-results) | 871,437,805,568 | 111,301,080,064 |
+| [Expanded product FLOPs](#t754-results) | 11,680,407,488,512 | 1,528,623,371,520 |
+| [Explicit scalar FLOPs](#t755-results) outside [conditional work](#t756-results) | 6,924,067,080 | 1,190,005,889 |
+| Opaque sites before / after unfolding | 34 / 1,485 | 36 / 1,546 |
+
+These rows have different scopes. Routed products are included in the
+expanded total. The SDPA matrix work is already in the product counts.
+The 64 selection, four search and two indexed-write sites retain their
+owners, repetition and logical work. On row 15 the two builds differ in
+node IDs, the indexer selector namespace and the [matmul versus einsum
+breakdown](#t753-results). All numerical subtotals agree. All 414 partial
+and 36 unknown compute claims stay open.
+
+Against the reproduced cells, delete and duplicate each compute cell
+in turn. On each path add the traced total to the expanded result
+and its two comparison values. Separately inflate one arithmetic
+component and its total together. Remove each explicit, function,
+conditional, SDPA, expert and setup breakdown, then one call per opaque
+profile. Both builds rejected 3,008 edits each, accepted restoration
+and passed 141 tests and Pyright. Ruff passed.

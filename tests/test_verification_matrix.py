@@ -962,7 +962,7 @@ def mixed_matrix():
     )
   )
   base = {
-    "cohort": "public",
+    "cohort": "reference",
     "name": "a",
     "repo": "org/a",
     "revision": "a" * 40,
@@ -1019,6 +1019,122 @@ def test_require_field_rejects_unbacked_verdict():
     view(data, **options)
   cell["comparisons"] = old
   assert not view(data, **options)["failures"]
+
+
+def test_standalone_query_rejects_duplicate_cells_and_cases():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  for rows in (case["cells"], data["cases"]):
+    rows.append(deepcopy(rows[0]))
+    with pytest.raises(ValueError, match="duplicate.*cases/"):
+      view(data, model="org/a", require_field=["trace.width"])
+    rows.pop()
+    assert view(data, model="org/a")["totals"]["total"] == 3
+
+
+def test_required_profiles_follow_the_public_requests():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  case["cohort"] = "public"
+  rows = case["cells"] = []
+  proof = {"state": "known", "sources": [{"kind": "graph", "locator": "trace"}]}
+  doc = {"evidence": {"/trace": proof}}
+  for mode, n, history in (("prefill", 8, 0), ("decode", 1, 13)):
+    profile = {
+      "mode": mode,
+      "batch_size": 1,
+      "seq_len": n,
+      "cache_len": history,
+      "dtype": "float32",
+    }
+    for field, unit, value in (("dtype", "dtype", "float32"), ("seq_len", "tokens", n)):
+      check = matrix._row(doc, field, "/trace", value, value, "GraphIR", unit)
+      rows.append(matrix.cell(doc, "text", "trace", [check], profile=profile.copy()))
+
+  def failures(**profile):
+    return view(
+      data, model="org/a", field="seq_len", profile=profile, require_field=["trace.seq_len"]
+    )["failures"]
+
+  assert not failures() and not failures(batch_size=1) and not failures(mode="decode")
+  decode = rows.pop()
+  assert failures() and failures(batch_size=1) and failures(dtype="float32")
+  assert not failures(mode="prefill") and not failures(cache_len=0)
+  assert failures(mode="decode") and failures(batch_size=True)
+  case["cohort"] = "reference"
+  assert not failures()
+  case["cohort"] = "public"
+  for edit in (
+    {"batch_size": True},
+    {"cache_len": 14},
+    {"mode": "prefill"},
+    {"dtype": "float16"},
+    {"backend": "other"},
+  ):
+    rows.append(dict(decode, profile=dict(decode["profile"], **edit)))
+    assert failures()
+    rows.pop()
+  rows.append(dict(decode, component="vision"))
+  assert failures()
+  rows[-1] = decode
+  assert not failures()
+  decode["profile"]["seq_len"] = 1.0
+  with pytest.raises(ValueError, match="evidence"):
+    failures()
+  decode["profile"]["seq_len"] = 1
+  rows[1]["profile"], decode["profile"] = decode["profile"], rows[1]["profile"]
+  with pytest.raises(ValueError, match="evidence"):
+    failures()
+  rows[1]["profile"], decode["profile"] = decode["profile"], rows[1]["profile"]
+  rows[0]["comparisons"][0]["source"] = None
+  assert failures(mode="prefill") and not failures(mode="decode")
+  rows[1]["profile"]["dtype"] = None
+  assert failures()
+  rows[1]["profile"]["dtype"] = "float32"
+  rows[0]["comparisons"][0]["source"] = "GraphIR"
+  assert not failures()
+  check = matrix._row(doc, "cache_kind", "/trace", "kv", "kv", "graph", "layout")
+  rows.append(matrix.cell(doc, "text", "cache", [check], profile=decode["profile"]))
+  assert not view(data, model="org/a", require_field=["cache.cache_kind"])["failures"]
+
+
+def test_missing_rwkv_batches_cannot_hide_runtime_conflicts():
+  from matrix_controls import observation
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  profile = {
+    "mode": "decode",
+    "batch_size": 1,
+    "seq_len": 1,
+    "cache_len": 13,
+    "dtype": "torch.float32",
+    "backend": "meta",
+  }
+  case.update(
+    cohort="public",
+    family="rwkv",
+    cells=[
+      observation(
+        "runtime",
+        "logits_shape",
+        profile,
+        [1, 1, 32],
+        [1, 1, 32],
+        "shape",
+        "framework_model:RWKV",
+        "logits",
+      )
+    ],
+  )
+  options = {"model": "org/a", "require_field": ["runtime.logits_shape"]}
+  assert view(data, **options)["failures"]
+  assert not view(data, profile={"batch_size": 1}, **options)["failures"]
 
 
 @pytest.mark.parametrize(

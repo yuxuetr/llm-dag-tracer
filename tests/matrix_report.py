@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from evidence_drift import matrix_delta
+from generative_cohort import PUBLIC_REQUESTS, RWKV_BATCHES
 
 from llm_dag_tracer.schema import read_json_unique
 from llm_dag_tracer.verify import _same_value
@@ -37,6 +38,12 @@ def backed_match(row: dict, check: dict) -> bool:
     and nonblank(check.get("pointer"))
     and nonblank(row.get("unit"))
     and _same_value(check["expected"], check["observed"], row["unit"])
+  ):
+    return False
+  if (
+    row["group"] == "trace"
+    and row["field"] in row["profile"]
+    and not _same_value(row["profile"][row["field"]], check["observed"], row["unit"])
   ):
     return False
   # Direct observations store field and unit only on the enclosing cell.
@@ -70,6 +77,62 @@ def backed_match(row: dict, check: dict) -> bool:
       for s in sources
     )
   )
+
+
+def matches(scope: dict, profile: dict) -> bool:
+  return all(k in scope and canonical(scope[k]) == canonical(v) for k, v in profile.items())
+
+
+def trace_dtype(case: dict, request: dict) -> str | None:
+  # Precision comes from the separate graph comparison, never the requested cell's label.
+  rows = [
+    r
+    for r in case["cells"]
+    if r["group"] == "trace"
+    and r["field"] == "dtype"
+    and r["component"] == "text"
+    and matches(r["profile"], request)
+  ]
+  if len(rows) != 1:
+    return None
+  row = rows[0]
+  dtype = row["profile"].get("dtype")
+  if (
+    row["status"] == "verified"
+    and nonblank(dtype)
+    and isinstance(row.get("comparisons"), list)
+    and row["comparisons"]
+    and all(backed_match(row, x) for x in row["comparisons"])
+  ):
+    return dtype
+  return None
+
+
+def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:
+  if case["cohort"] != "public":
+    return None
+  group, _, field = key.partition(".")
+  if group in ("trace", "compute", "paths", "cache"):
+    decode_only = group == "cache" or (
+      group == "paths"
+      and field in ("short_conv", "grouped_state", "delta_state", "rwkv_state", "zamba_state")
+    )
+    # Dtype filters must not hide a deleted request or its missing dtype evidence.
+    filters = {k: v for k, v in profile.items() if k != "dtype"}
+    return [
+      dict(request, dtype=trace_dtype(case, request))
+      for request in PUBLIC_REQUESTS
+      if (not decode_only or request["mode"] == "decode") and matches(request, filters)
+    ]
+  if key == "runtime.logits_shape" and case.get("family") == "rwkv":
+    profiles = [
+      dict(PUBLIC_REQUESTS[1], batch_size=batch, backend="meta", dtype="torch.float32")
+      for batch in RWKV_BATCHES
+    ]
+    return [scope for scope in profiles if matches(scope, profile)]
+  if group in ("task", "architecture", "layers", "parameters", "checkpoint"):
+    return [{"source": "archive"} if group == "checkpoint" else {}]
+  return None
 
 
 def summarize(cells: list) -> dict:
@@ -117,6 +180,10 @@ def view(
 ) -> dict:
   if data["version"] != 1 or (profile is not None and not isinstance(profile, dict)):
     raise ValueError("expected matrix v1 and a profile object")
+  if require_field and (status or reason):
+    raise ValueError("a required field cannot be filtered by its outcome")
+  profile = profile or {}
+  releases = set()
   by_group, by_field, by_profile = defaultdict(list), defaultdict(list), defaultdict(list)
   models, excluded, failures, observations, all_rows = [], [], [], [], []
   for i, case in enumerate(data["cases"]):
@@ -127,10 +194,15 @@ def view(
     ):
       continue
     identity = {k: case[k] for k in ("cohort", "name", "repo", "revision", "sha256")}
+    release = case["cohort"], case["name"], case["repo"]
+    if release in releases:
+      raise ValueError(f"duplicate release at /cases/{i}")
+    releases.add(release)
     if case.get("excluded"):
       excluded.append({**identity, "reason": case["excluded"]})
       continue
     selected = []
+    seen = set()
     for j, row in enumerate(case["cells"]):
       if any(
         value is not None and row[k] != value
@@ -138,15 +210,18 @@ def view(
           ("component", component),
           ("group", group),
           ("field", field),
-          ("status", status),
         )
       ):
         continue
-      if reason and reason not in reasons(row):
+      if not matches(row["profile"], profile):
         continue
-      if any(
-        k not in row["profile"] or canonical(row["profile"][k]) != canonical(v)
-        for k, v in (profile or {}).items()
+      scope = canonical(row["profile"])
+      cell = row["component"], row["group"], row["field"], scope
+      if cell in seen:
+        raise ValueError(f"duplicate cell at /cases/{i}/cells/{j}")
+      seen.add(cell)
+      if (status is not None and row["status"] != status) or (
+        reason and reason not in reasons(row)
       ):
         continue
       if row["status"] == "verified" and (
@@ -158,7 +233,7 @@ def view(
       selected.append(row)
       by_group[row["group"]].append(row)
       by_field[row["group"], row["field"]].append(row)
-      by_profile[canonical(row["profile"])].append(row)
+      by_profile[scope].append(row)
       if details:
         observations.append(
           {
@@ -172,8 +247,17 @@ def view(
     models.append({**identity, **summarize(selected)})
     for key in require_field:
       hits = [r for r in selected if f"{r['group']}.{r['field']}" == key]
-      if not hits or any(r["status"] != "verified" for r in hits):
-        failures.append({**identity, "required": key, "counts": summarize(hits)["counts"]})
+      planned = required_profiles(case, key, profile)
+      incomplete = planned is not None and (
+        any(r["component"] != "text" for r in hits)
+        or any("dtype" in p and p["dtype"] is None for p in planned)
+        or sorted(canonical(r["profile"]) for r in hits) != sorted(map(canonical, planned))
+      )
+      if not hits or incomplete or any(r["status"] != "verified" for r in hits):
+        failure = {**identity, "required": key, "counts": summarize(hits)["counts"]}
+        if incomplete:
+          failure["expected_profiles"] = planned
+        failures.append(failure)
   if not models and require_field:
     failures.append({"reason": "empty_selection"})
   return {
@@ -210,8 +294,6 @@ if __name__ == "__main__":
     delta = matrix_delta(read_json_unique(baseline.read_bytes()), data)
     print(canonical(delta))
     raise SystemExit(int(bool(delta["changes"])))
-  if options["require_field"] and (options["status"] or options["reason"]):
-    parser.error("a required field cannot be filtered by its outcome")
   try:
     result = view(data, **options)
   except ValueError as error:

@@ -14,7 +14,13 @@ from evidence_mutations import (
   SEMANTIC_FIELDS,
   framework_model,
 )
-from generative_cohort import check_cache_step, expert_activity, load_pins
+from generative_cohort import (
+  PUBLIC_REQUESTS,
+  RWKV_BATCHES,
+  check_cache_step,
+  expert_activity,
+  load_pins,
+)
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
 from operator_gaps import audit as operator_audit
@@ -684,8 +690,8 @@ def plan_paths(case: dict):
     },
   }
   present = {(r["group"], r["field"], r["profile"].get("mode")) for r in case["cells"]}
-  for mode, length, history in (("prefill", 8, 0), ("decode", 1, 13)):
-    scope = {"mode": mode, "batch_size": 1, "seq_len": length, "cache_len": history}
+  for request in PUBLIC_REQUESTS:
+    mode = request["mode"]
     for group, fields in required.items():
       if group == "cache" and mode == "prefill":
         continue
@@ -697,7 +703,7 @@ def plan_paths(case: dict):
               "group": group,
               "field": key,
               "unit": unit,
-              "profile": scope,
+              "profile": request.copy(),
               "comparisons": [],
               "status": "unknown",
               "reason": "missing_report"
@@ -857,7 +863,7 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
 
     with torch.device("meta"), torch.no_grad():
       model.eval()
-      for batch in (1, 2, 3):
+      for batch in RWKV_BATCHES:
         ids = torch.ones((batch, 13), dtype=torch.long)
         state = model(input_ids=ids, use_cache=True).state
         check_state(state, batch, "prefill")

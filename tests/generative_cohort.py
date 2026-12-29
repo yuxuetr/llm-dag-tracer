@@ -36,6 +36,12 @@ from llm_dag_tracer.verify import (
   verify_sources,
 )
 
+PUBLIC_REQUESTS = (
+  {"mode": "prefill", "batch_size": 1, "seq_len": 8, "cache_len": 0},
+  {"mode": "decode", "batch_size": 1, "seq_len": 1, "cache_len": 13},
+)
+RWKV_BATCHES = (1, 2, 3)
+
 
 def load_pins(pins: list[dict] | None = None, *, expansion: bool = False) -> list[dict]:
   if pins is None:

@@ -23053,3 +23053,40 @@ native checks are unchanged. The reader checks internal consistency only.
 Use an independently saved baseline for provenance and coordinated edits.
 The verifier, matrix and schema tests passed in both environments along
 with Pyright on the affected modules. Ruff and whitespace checks passed.
+
+### T759 results
+
+Repeat [T758](#t758-results) with all 69 native passes in a copy of
+each T757 archive. The original query accepted each of 69 duplicate
+`architecture.hidden_size` rows, 69 missing decode `trace.seq_len`
+rows and 69 replacements of a 13-token cache by 14. Both builds now
+reject every one. All 69 restorations, 69 prefill-only selections after
+removing decode and 69 decode-only `cache.cache_kind` requirements pass.
+
+```sh
+python tests/matrix_report.py "$COPY" --field hidden_size --require-field architecture.hidden_size
+python tests/matrix_report.py "$COPY" --field seq_len --require-field trace.seq_len
+python tests/matrix_report.py "$COPY" --field seq_len --require-field trace.seq_len \
+  --profile '{"mode":"prefill"}'
+python -m pytest -q tests/test_verification_matrix.py
+```
+
+For the complete copy both fields pass. Duplicating the width exits 2
+with the duplicate pointer. Removing all 69 decode lengths exits 1
+with 69 failures and both expected profiles per case. Prefill alone
+exits 0. Restoration gives the original output byte for byte.
+
+The plan fixes modes, batch, history and length independently of the
+returned rows. Trace precision must agree with that mode's verified
+`trace.dtype` evidence. Explicit filters narrow the requests. Runtime
+RWKV checks still require decode batches 1, 2 and 3 unless filtered.
+Dropping the two mismatches cannot promote the surviving batch.
+Single-mode references and supplementary controls keep their own scopes.
+
+On both builds a per-case query for every distinct field in the native
+set passed exactly the 4,135 release/field combinations whose profiles
+were all verified. Every verified request also passed when selected by
+its complete profile. Duplicate releases, same-count swaps, missing
+sources, scalar type substitutions and empty selections failed controls.
+The 60 matrix tests, two cohort pin checks, Pyright and Ruff passed.
+The T757 file hashes and the 476 open native checks are unchanged.

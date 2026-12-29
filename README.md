@@ -1151,6 +1151,15 @@ each selected verified cell. A stale match fails with its matrix pointer.
 Use `--baseline` for changes to the whole archive, including coordinated
 edits to both sides of a comparison.
 
+`--require-field` checks every selected release against its planned requests.
+For public traces this includes batch 1 with eight prefill tokens and a
+one-token decode after 13 cached tokens. The reader takes the dtype from
+the corresponding graph comparison. Missing or substituted profiles
+appear under `failures` with `expected_profiles`. Cache fields require
+decode only. Use `--profile '{"mode":"prefill"}'` to check prefill alone.
+Reference fixtures retain their own modes. Duplicate releases or cells
+in the selection fail even when their verdicts agree.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

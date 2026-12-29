@@ -17,7 +17,7 @@ from generative_cohort import load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from test_upstream import FIXTURES, SOURCES
 
-from llm_dag_tracer.schema import read_json_unique
+from llm_dag_tracer.schema import ParamBreakdown, read_json_unique
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _config_scope,
@@ -27,6 +27,7 @@ from llm_dag_tracer.verify import (
   bind_source,
   compare_config,
   compare_framework_fields,
+  verify_sources,
 )
 
 
@@ -256,6 +257,82 @@ def architecture(config: dict, doc: dict, index: int):
     yield result
 
 
+def complete_inventory(case: dict) -> None:
+  if case["cohort"] != "public":
+    return
+  present = {(c["group"], c["field"]) for c in case["cells"]}
+  required = {
+    "task": dict.fromkeys(("architectures", "resolved_class", "model_type"), "class"),
+    "layers": {"representative": "indices"},
+    "parameters": {
+      **dict.fromkeys(
+        (*ParamBreakdown.model_fields, "unique", "active_incl_embedding", "active_excl_embedding"),
+        "parameters",
+      ),
+      "tie_word_embeddings": "boolean",
+      **{
+        f"{kind}_{unit}": unit
+        for kind in ("persistent", "non_persistent")
+        for unit in ("bytes", "elements")
+      },
+    },
+  }
+  for group, fields in required.items():
+    for key, unit in fields.items():
+      if (group, key) not in present:
+        case["cells"].append(
+          {
+            "component": "text",
+            "group": group,
+            "field": key,
+            "unit": unit,
+            "profile": {},
+            "comparisons": [],
+            "status": "unknown",
+            "reason": "missing_inventory",
+          }
+        )
+
+
+def inventory(doc: dict, index: int, checks: dict):
+  item = doc["components"][index]
+  groups = {}
+  for row in checks["rows"]:
+    field = row["field"]
+    if field in ("architectures", "resolved_class", "model_type"):
+      group = "task"
+    elif field == "representative":
+      group = "layers"
+    elif row["pointer"].startswith(f"/components/{index}/parameters/"):
+      group = "parameters"
+      if field == "tie_word_embeddings" and row["expected"] is None and row["source"] is None:
+        continue
+    else:
+      continue
+    groups.setdefault((group, field), []).append(row)
+  for (group, _), rows in groups.items():
+    yield cell(doc, item["id"], group, rows)
+
+
+def parent_parameters(doc: dict, inventory: dict):
+  # The official parent counts tied objects once, including a shared LM head.
+  observed = doc.get("parent_parameters") or {}
+  for key in ("unique", "encoder", "decoder", "parent_only", "shared"):
+    origin = {"unique": "parent", "encoder": "text_encoder"}.get(key, key)
+    if origin not in inventory:
+      continue
+    row = _row(
+      doc,
+      key,
+      "/parent_parameters/" + key,
+      observed.get(key),
+      inventory.get(origin),
+      "framework_model:parent",
+      "parameters",
+    )
+    yield cell(doc, "parent", "parameters", [row])
+
+
 def build(binary: Path, first: Path, second: Path, reference: Path, expansion_cache: Path) -> dict:
   import transformers
 
@@ -266,9 +343,11 @@ def build(binary: Path, first: Path, second: Path, reference: Path, expansion_ca
       case["cells"] = [
         cell for component in case["components"] for cell in missing_architecture(component)
       ]
+      complete_inventory(case)
       continue
     if case["provenance"]["transformers_version"] != transformers.__version__:
       raise ValueError(f"wrong build for {case['repo']}")
+    lock = None
     if case["cohort"] == "reference":
       raw = reference_input(case)
       config = read_json_unique(raw)
@@ -285,6 +364,13 @@ def build(binary: Path, first: Path, second: Path, reference: Path, expansion_ca
     case["cells"] = [
       c for i in range(len(case["components"])) for c in architecture(config, doc, i)
     ]
+    for i, item in enumerate(doc["components"]):
+      checks = verify_sources(raw, doc, item["id"], lock)
+      case["cells"].extend(inventory(doc, i, checks))
+      if i == 0 and checks["multimodal"]:
+        case["parent_inventory"] = checks["multimodal"]
+        case["cells"].extend(parent_parameters(doc, checks["multimodal"]))
+    complete_inventory(case)
   return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
 
 

@@ -148,3 +148,70 @@ def test_context_cannot_come_from_tokenizer():
   }
   with pytest.raises(ValueError, match="context"):
     list(matrix.architecture(public_config("bloom-560m"), doc, 0))
+
+
+def test_parameter_swaps_and_layer_ownership():
+  from pathlib import Path
+
+  from test_upstream import FIXTURES
+
+  doc = json.loads((Path(__file__).parents[1] / "examples/qwen3-8b.evidence.json").read_bytes())
+  raw = (FIXTURES / "qwen3-8b.json").read_bytes()
+  case = next(c for c in matrix.references() if c["name"] == "qwen3-8b")
+  lock = {"model_id": case["repo"], "revision": case["revision"], "raw_sha256": case["sha256"]}
+
+  def states():
+    checks = matrix.verify_sources(raw, doc, "text", lock)
+    return {c["field"]: c["status"] for c in matrix.inventory(doc, 0, checks)}
+
+  original = states()
+  item = doc["components"][0]
+  counts = item["parameters"]["breakdown"]
+  assert original["unique"] == original["representative"] == "verified"
+  counts["attention_or_ssm"] += 1
+  counts["dense_ffn"] -= 1
+  after = states()
+  assert after["attention_or_ssm"] == after["dense_ffn"] == "mismatch"
+  assert after["unique"] == "verified"
+  counts["attention_or_ssm"] -= 1
+  counts["dense_ffn"] += 1
+  layer = item["layers"][-1]
+  layer["representative"] += 1
+  assert states()["representative"] == "mismatch"
+  layer["representative"] -= 1
+  doc["evidence"]["/components/0/parameters/unique"] = {"state": "unknown", "reason": "missing"}
+  assert states()["unique"] == "unknown"
+  del doc["evidence"]["/components/0/parameters/unique"]
+  assert states() == original
+
+
+def test_parent_deduplication():
+  doc: dict = {
+    "parent_parameters": {"unique": 100, "shared": 50},
+    "evidence": {
+      "/parent_parameters": {
+        "state": "known",
+        "sources": [{"kind": "framework_model", "locator": "parent"}],
+      }
+    },
+  }
+  inventory = {"parent": 100, "shared": 50, "text_encoder": 60, "decoder": 90, "parent_only": 0}
+
+  def states():
+    return {c["field"]: c["status"] for c in matrix.parent_parameters(doc, inventory)}
+
+  assert states()["unique"] == "verified"
+  doc["parent_parameters"]["unique"] = 150
+  assert states()["unique"] == "mismatch" and states()["shared"] == "verified"
+  del doc["parent_parameters"]["unique"]
+  assert states()["unique"] == "unknown"
+
+
+def test_missing_inventory_keeps_public_slots():
+  case = {"cohort": "public", "cells": []}
+  matrix.complete_inventory(case)
+  keys = {(r["group"], r["field"]) for r in case["cells"]}
+  assert ("layers", "representative") in keys and ("parameters", "unique") in keys
+  assert len(keys) == len(case["cells"]) == 21
+  matrix.complete_inventory(case)
+  assert len(case["cells"]) == 21

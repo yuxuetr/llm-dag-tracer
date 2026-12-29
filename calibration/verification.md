@@ -21867,3 +21867,16 @@ that retained the unknown declaration. Four disabled router fields and
 reference context limits stayed unknown. Removing a width affected one
 cell. Substituting a tokenizer maximum for the unknown BLOOM limit
 failed. Both old scorecards matched T726 byte for byte per build.
+
+### T730 results
+
+Repeat [T729](#t729-results) and select public cases with reports.
+Both builds verified 1,477 task, layer and parameter cells. This is
+21 per capture plus 28 explicit alias lists. The 69 representative
+comparisons checked all 2,770 labels against the original modules.
+Embedding and head weights shared 28 objects and were independent
+in 41 models. Both T5 and BART parent inventories matched. The
+two Qwen reference text towers left parent coverage unknown.
+Paired changes preserving totals, an altered layer representative
+and double charging shared embeddings failed the targeted checks.
+A missing inventory kept its 21 planned public cells.

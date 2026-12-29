@@ -242,7 +242,84 @@ def missing_architecture(component: str):
     }
 
 
-def architecture(config: dict, doc: dict, index: int):
+def effective_rotary(config, item, model, runtime, fields):
+  """Keep the absent declaration separate from what the paired paths actually use."""
+  original = fields["rope_scaling"]
+  if (
+    config.get("rope_scaling", False) is not None
+    or config.get("rope_parameters") is not None
+    or original["status"] != "unknown"
+    or original["comparisons"][0]["reason"] != "missing_declaration"
+    or item["architecture"].get("rope_scaling") is not None
+  ):
+    return original
+  # attention_geometry checks the folded Q/K paths, layer ownership and
+  # the official CPU module against an independent phase grid on each call.
+  paths = [
+    r
+    for r in runtime
+    if r["group"] == "paths" and r["component"] == item["id"] and r["field"] == "attention_geometry"
+  ]
+  profiles = [r["profile"] for r in paths]
+  if (
+    len(paths) != 2
+    or {p["mode"] for p in profiles} != {"prefill", "decode"}
+    or profiles != [profile(t) for t in item["traces"]]
+    or any(
+      r["status"] != "verified"
+      or r["comparisons"][0]["source"] != "framework_model:attention_geometry"
+      for r in paths
+    )
+  ):
+    return original
+  cfg = model.config
+  params = getattr(cfg, "rope_parameters", None)
+  if not isinstance(params, dict) or set(params) != {"rope_type", "rope_theta"}:
+    return original
+  if params["rope_type"] != "default":
+    return original
+  rotary = getattr(model, "rotary_emb", None)
+  if cfg.model_type == "granitemoehybrid" and cfg.position_embedding_type == "nope":
+    proof = fields["rope_theta"]
+    if rotary is not None or proof["status"] != "not_applicable":
+      return original
+    result = dict(
+      original,
+      status="not_applicable",
+      reason="non_rotary_attention",
+      comparisons=proof["comparisons"],
+    )
+  else:
+    arch = item["architecture"]
+    width = arch.get("head_dim")
+    if (
+      rotary is None
+      or type(width) is not int
+      or width <= 0
+      or any(fields[f]["status"] != "verified" for f in ("rope_theta", "head_dim"))
+      or arch.get("rope_theta") != params["rope_theta"]
+    ):
+      return original
+    result = observation(
+      "architecture",
+      "rope_scaling",
+      {},
+      {"rope_type": "default", "rotary_width": width},
+      {"rope_type": rotary.rope_type, "rotary_width": 2 * rotary.inv_freq.numel()},
+      "settings",
+      "framework_model:" + type(rotary).__name__,
+      "rotary_emb/inv_freq",
+    )
+  return dict(
+    result,
+    input="null",
+    scope="effective",
+    declaration=original["comparisons"][0],
+    profiles=profiles,
+  )
+
+
+def architecture(config: dict, doc: dict, index: int, *, runtime: list[dict] | None = None):
   item = doc["components"][index]
   component = item["id"]
   declared = compare_config(config, doc, component)
@@ -256,6 +333,7 @@ def architecture(config: dict, doc: dict, index: int):
   scope, _ = _config_scope(config, component)
   model = framework_model(config if config["model_type"] in _TEXT_TOWERS else scope, component)
   supplemental = {r["field"]: r for r in compare_framework_fields(model, doc, component)}
+  fields = {}
   for field in ARCHITECTURE:
     raw = [r for r in declared if r["field"] == field]
     if not raw:
@@ -281,7 +359,10 @@ def architecture(config: dict, doc: dict, index: int):
       result["declaration"] = raw[0]
     else:
       result = cell(doc, component, "architecture", raw)
-    yield result
+    fields[field] = result
+  if component == "text" and runtime:
+    fields["rope_scaling"] = effective_rotary(scope, item, model, runtime, fields)
+  yield from fields.values()
 
 
 def complete_inventory(case: dict) -> None:
@@ -845,14 +926,17 @@ def build(
         mode: hashlib.sha256(data).hexdigest() for mode, data in pair.items()
       }
     case["input_sha256"] = hashlib.sha256(raw).hexdigest()
+    runtime = list(runtime_cells(config, doc, pair)) if pair else []
     case["cells"] = [
-      c for i in range(len(case["components"])) for c in architecture(config, doc, i)
+      c
+      for i in range(len(case["components"]))
+      for c in architecture(config, doc, i, runtime=runtime)
     ]
     for i, item in enumerate(doc["components"]):
       checks = verify_sources(raw, doc, item["id"], lock, graphs=pair)
       if pair:
         case["cells"].extend(trace_cells(doc, checks))
-        case["cells"].extend(runtime_cells(config, doc, pair))
+        case["cells"].extend(runtime)
       case["cells"].extend(inventory(doc, i, checks))
       if i == 0 and checks["multimodal"]:
         case["parent_inventory"] = checks["multimodal"]

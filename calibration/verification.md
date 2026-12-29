@@ -22370,3 +22370,23 @@ attention factor 1.2079441541679836 and YaRN selector belong to eight
 full-attention layers. The 24 sliding layers retain the default grid.
 Changing either base from 500000 to 500001 failed on each path.
 Restoration passed. The 17-field historical audit excludes this field.
+
+### T744 results
+
+Replay rows 01–03, 05, 16–19, 21–25, 49–57, 59 and 67–68 with
+the T738 command and run `python -m pytest -q tests/test_verification_matrix.py`.
+The pinned installs in T743 each passed 27 tests and Pyright.
+Replacing a decode grid by a linear scale at the same base failed.
+A missing path, a substituted sequence length or missing base evidence
+left the field unknown. Restoring the pair recovered the original result.
+
+Both builds changed exactly 25 scaling cells from T743 when recomputing
+architecture with the original graph pairs. For 23, the official default
+grid, fully rotated head width and reported base agree on both paths.
+The existing attention checks compare the folded schedule and Q/K
+positions with the independent CPU frequency reference. Rows 24 and 25
+use Granite hybrid attention with `nope`, no rotary module and an inactive
+base. Both are inactive. Each cell retains the missing declaration under
+`declaration`, the explicit `null` input and both measured profiles.
+Only the effective behavior receives credit. 512 original checks remain
+open per build.

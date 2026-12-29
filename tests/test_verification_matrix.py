@@ -355,6 +355,43 @@ def test_trace_fields_keep_modes_separate(capture):  # noqa: F811
     fields()
 
 
+def test_explicit_null_needs_both_rotary_paths(capture):  # noqa: F811
+  raw, doc, _, graphs = capture
+  item = doc["components"][0]
+  graph = matrix.GraphIR.model_validate_json(graphs["decode"])
+  cfg = dict(json.loads(raw), rope_scaling=None, rope_theta=graph.model.rope_theta)
+  item["architecture"]["rope_theta"] = graph.model.rope_theta
+  item["architecture"]["head_dim"] = graph.model.head_dim
+  runtime = list(matrix.runtime_cells(cfg, doc, graphs))
+
+  def scaling(paths):
+    cells = matrix.architecture(cfg, doc, 0, runtime=paths)
+    return next(r for r in cells if r["field"] == "rope_scaling")
+
+  assert scaling([])["status"] == "unknown"
+  good = scaling(runtime)
+  assert good["status"] == "verified" and good["scope"] == "effective"
+  assert good["declaration"]["status"] == "unknown" and good["input"] == "null"
+  assert good["comparisons"][0]["observed"] == {"rope_type": "default", "rotary_width": 8}
+  assert scaling([r for r in runtime if r["profile"]["mode"] == "prefill"])["status"] == "unknown"
+  wrong = deepcopy(runtime)
+  next(r for r in wrong if r["field"] == "attention_geometry")["profile"]["seq_len"] += 1
+  assert scaling(wrong)["status"] == "unknown"
+  path = "/components/0/architecture/rope_theta"
+  doc["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+  assert scaling(runtime)["status"] == "unknown"
+  del doc["evidence"][path]
+  graph.model.rope_scaling = {
+    "rope_type": "linear",
+    "factor": 2,
+    "rope_theta": graph.model.rope_theta,
+  }
+  altered = dict(graphs, decode=graph.model_dump_json().encode())
+  with pytest.raises(ValueError, match="rotary"):
+    list(matrix.runtime_cells(cfg, doc, altered))
+  assert scaling(list(matrix.runtime_cells(cfg, doc, graphs))) == good
+
+
 def test_cache_child_evidence_has_priority(capture):  # noqa: F811
   raw, doc, _, graphs = capture
   path = "/components/0/traces/0/cache/per_layer_elems_per_token/0"

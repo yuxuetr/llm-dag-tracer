@@ -21460,3 +21460,92 @@ one of four returned tensors at one of four boundaries. All 16 row
 swaps, 16 FP16 replacements and 16 missing tensors failed at the
 affected field and end position on each installation. Restoring each
 family of changes reproduced the original measurement.
+
+### T724 design
+
+At `5311f98` on both T722 builds, changing the live task's top-k,
+the configured activation, the last MoE block's top-k or training
+flag, or the last expert bank's activation or intermediate width each
+still gives all 1,957 entries. The [T576](#t576-results) generation
+control sees rotary and head handoffs but misses substitutions between
+SparseMixer and the expert banks.
+
+1. Preserve the exact Microsoft declaration and both auto mappings.
+   Validate top-two inference, packing dimensions and SiLU at every
+   layer. Follow each router's input, IDs and weights to its own
+   experts at all five T576 boundaries. Separate observed meta slots
+   from numerical expert decisions.
+2. Exercise the built-in BF16 task on CPU with one synthetic
+   128-channel head, one layer, 16 experts and the pinned LongRoPE
+   factors. Run 4,095–4,098 tokens using generation preparation.
+   Compare delivered SparseMixer choices and weights with a separate
+   two-pass calculation. In an isolated control change only the
+   returned phases to the [Microsoft equation](#t576-results). Check
+   the effect on the last logits separately from the FP32 output cast.
+3. Repeat the original task rejection, paired example and header tests
+   on both builds. No alias, remote imports or new strict pass.
+
+### T724 results
+
+Both T722 environments retained the [T313 Microsoft pin](#t313-results)
+and its `configuration_phimoe.PhiMoEConfig` and
+`modeling_phimoe.PhiMoEForCausalLM` mappings. The unmodified
+declaration still failed exact task selection for prefill and decode
+at lengths 4,095, 4,096, 4,097, 4,098 and 8,193. The separate
+Transformers task is `PhimoeForCausalLM`. Its inventory matched
+1,957 tensor descriptors across 17 shards and 41,873,153,344 unique
+parameters. The source and storage evidence does not justify a class
+alias. No remote implementation or pretrained values ran.
+
+Reproduce with the [T313 paired command](#t313-results) and the
+[Phi MoE tests](../tests/test_phimoe.py). The inventory now checks
+the task and block top-k, inference mode, bank widths and SiLU
+activation. Changing training mode, top-k, intermediate width or
+activation at one layer at a time caused 128 localized failures per
+installation. Each restoration recovered all 1,957 descriptors.
+
+The [T576 built-in replay](#t576-results) now checks both original
+mappings and follows the actual input, integer expert IDs and BF16
+routing weights from each router to its expert call. All 160 handoffs
+matched per build. `sparsemixer_slots` counts 786,496 ID elements
+across 32 layers and five calls, including the 4,097-token rebuild.
+These are meta shapes. Each `matches_publisher_logits_dtype` is
+false because the built-in task returns the BF16 head result
+directly and the publisher explicitly casts it to FP32. The
+unchanged LongRoPE conflicts remain visible. Of the 70 paired files
+per build, 69 matched T576 byte for byte. Removing only these two
+fields from each generation row gave identical Phi diagnostic JSON.
+
+For an independent value check, seed 724 initializes a BF16 one-layer
+built-in task on CPU with SDPA, eager experts, hidden width 128, one
+Q/KV head, 16 experts of intermediate width 32 and a vocabulary of
+128. It retains both published LongRoPE grids, jitter 0.01 and top-two
+selection. The two runs use the same parameters and IDs with separate
+caches. The second run replaces only the emitted phases using the
+[T576 source equation](#t576-results). Generation preparation submitted
+4,095, 1, 4,097 and 1 tokens in both runs.
+
+| Total positions | Changed final logits out of 128 | Maximum absolute difference |
+| ---: | ---: | ---: |
+| 4,095 | 0 | 0 |
+| 4,096 | 0 | 0 |
+| 4,097 | 112 | 0.0123291015625 |
+| 4,098 | 114 | 0.0118408203125 |
+
+Both builds gave these results. The comparison widens the same BF16
+head outputs to FP32 on both sides so the differences above isolate
+the phase change. Widening alone preserves those BF16 values. The
+[synthetic control](../tests/test_phimoe.py) also checked 32,776
+delivered ID and weight pairs per build across the two runs. It
+ordered the observed BF16 scores stably, excluded the first winner,
+recomputed both eligible sets in score precision and summed the
+exponentials in FP64. IDs matched exactly and each weight met
+`rtol=2**-8` and zero absolute tolerance. These observations concern
+the reduced built-in model only.
+
+Three structural tests failed before the change. Replacing only the
+last bank's hidden input, ID tensor or weights with a same-shaped
+clone failed independently, and each restoration reproduced all five
+observations. Both altered raw auto mappings were rejected. Each
+build passed 717 Phi MoE, sharded-header, verification and shared graph
+tests plus Ruff and Pyright. The public cohort stays at 69/75.

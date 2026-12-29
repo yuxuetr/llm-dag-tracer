@@ -3,6 +3,7 @@
 import json
 import math
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -120,6 +121,27 @@ def test_phi_task_head_and_affine_norms_match_the_declared_config(tmp_path):
     with pytest.raises(ValueError, match=reason):
       verify.phimoe_inventory(model)
     setattr(obj, field, old)
+  assert len(verify.phimoe_inventory(model)) == 1957
+
+
+def test_phi_inference_uses_the_declared_sparse_experts(tmp_path):
+  model, _, _ = phi_pair(tmp_path)
+  block = model.model.layers[-1].mlp
+  for obj, field, bad, location in (
+    (model, "num_experts_per_tok", 1, "task"),
+    (model, "num_experts", 15, "task"),
+    (model.config, "hidden_act", "relu", "SiLU"),
+    (block, "top_k", 1, "layers.31"),
+    (block, "training", True, "layers.31"),
+    (block, "ffn_dim", 6399, "layers.31"),
+    (block.experts, "act_fn", torch.nn.ReLU(), "layers.31"),
+    (block.experts, "intermediate_dim", 6399, "layers.31"),
+  ):
+    saved = getattr(obj, field)
+    setattr(obj, field, bad)
+    with pytest.raises(ValueError, match=location):
+      verify.phimoe_inventory(model)
+    setattr(obj, field, saved)
   assert len(verify.phimoe_inventory(model)) == 1957
 
 
@@ -416,6 +438,18 @@ def test_phi_generation_handoffs_reject_same_shape_substitutions(tmp_path):
 
   for module, hook, kwargs, reason in (
     (model.model.layers[31].self_attn, detach_phase, True, "layer 31"),
+    (
+      model.model.layers[31].mlp.experts,
+      lambda _, args: (args[0], args[1].clone(), args[2]),
+      False,
+      "SparseMixer.*31",
+    ),
+    (
+      model.model.layers[0].mlp.experts,
+      lambda _, args: (args[0], args[1], args[2].clone()),
+      False,
+      "SparseMixer.*0",
+    ),
     (model.lm_head, lambda _, args: (args[0].clone(),), False, "head"),
     (model.lm_head, first_token, False, "head"),
   ):
@@ -432,10 +466,34 @@ def phi_generation_control(model, raw: bytes) -> list[dict]:
   """Compare generation on the built-in task with the pinned Microsoft formula."""
   config = json.loads(raw)
   rope = config["rope_scaling"]
-  assert type(model).__name__ == BUILTIN and config["architectures"] == [DECLARED]
+  assert type(model).__name__ == BUILTIN
+  assert model.config.architectures == config["architectures"] == [DECLARED]
+  assert (
+    config["auto_map"]
+    == model.config.auto_map
+    == {
+      "AutoConfig": "configuration_phimoe.PhiMoEConfig",
+      "AutoModelForCausalLM": f"modeling_phimoe.{DECLARED}",
+    }
+  )
   # Only the parameter-free rotary module needs real positions and CPU data.
   rotary = PhimoeRotaryEmbedding(model.config)
   phases, attention, norms, heads = [], [], [], []
+  routes, slots = {}, []
+
+  def route(module, args, result, i):
+    scores, weights, ids = result
+    assert i not in routes and scores.shape == (total - start, 16)
+    assert weights.shape == ids.shape == (total - start, 2)
+    assert ids.dtype == torch.long and weights.dtype == scores.dtype == model.dtype
+    routes[i] = (args[0], ids, weights)
+
+  def dispatch(module, args, i):
+    assert i == len(slots) and i in routes, f"missing SparseMixer result at layer {i}"
+    assert all(a is b for a, b in zip(args, routes.pop(i), strict=True)), (
+      f"unrelated SparseMixer input at layer {i}"
+    )
+    slots.append(args[1].numel())
 
   def capture(module, args, result):
     meta = tuple(t.to("meta") for t in result)
@@ -454,10 +512,12 @@ def phi_generation_control(model, raw: bytes) -> list[dict]:
       rotary.register_forward_pre_hook(lambda _, args: (torch.empty(1, dtype=args[0].dtype),))
     )
     hooks.enter_context(rotary.register_forward_hook(capture))
-    for layer in model.model.layers:
+    for i, layer in enumerate(model.model.layers):
       hooks.enter_context(
         layer.self_attn.register_forward_pre_hook(check_attention, with_kwargs=True)
       )
+      hooks.enter_context(layer.mlp.router.register_forward_hook(partial(route, i=i)))
+      hooks.enter_context(layer.mlp.experts.register_forward_pre_hook(partial(dispatch, i=i)))
     hooks.enter_context(
       model.model.norm.register_forward_hook(lambda _, args, out: norms.append(out))
     )
@@ -483,6 +543,7 @@ def phi_generation_control(model, raw: bytes) -> list[dict]:
       assert output.logits.is_meta and output.logits.shape == (1, 1, 32064)
       assert attention == list(range(32))
       attention.clear()
+      assert len(slots) == 32 and not routes
       (hidden,), ((projected, logits),) = norms, heads
       norms.clear()
       heads.clear()
@@ -528,8 +589,11 @@ def phi_generation_control(model, raw: bytes) -> list[dict]:
           "cosine_differences": differences[expected][0],
           "sine_differences": differences[expected][1],
           "logits_dtype": str(logits.dtype).removeprefix("torch."),
+          "matches_publisher_logits_dtype": logits.dtype == torch.float32,
+          "sparsemixer_slots": sum(slots),
         }
       )
+      slots.clear()
     return steps
 
 
@@ -543,9 +607,107 @@ def test_phi_generation_crosses_boundary_with_full_meta_cache(tmp_path):
     assert step["selected_buffer"] == ("long" if long else "short")
     assert step["emitted_grid"] == "short"
     assert step["logits_dtype"] == "bfloat16"
+    assert step["matches_publisher_logits_dtype"] is False
+    assert step["sparsemixer_slots"] == 32 * step["tokens"] * 2
     assert step["elements_per_phase"] == 128 * step["tokens"]
     for key in ("cosine_differences", "sine_differences"):
       assert (step[key] > 0) == long
+
+
+@torch.no_grad()
+def test_builtin_phi_sparsemixer_and_logits_across_longrope(tmp_path):
+  raw, _, _ = unpack_pair(tmp_path, PHI)
+  config = json.loads(raw)
+  rope = config["rope_scaling"]
+  # Keep the 128-channel rotary grid and all 16 experts. Only the built-in
+  # control runs here, with a small vocabulary and one synthetic layer.
+  cfg = PhimoeConfig.from_dict(
+    dict(
+      config,
+      vocab_size=128,
+      eos_token_id=2,
+      num_hidden_layers=1,
+      num_attention_heads=1,
+      num_key_value_heads=1,
+      hidden_size=128,
+      intermediate_size=32,
+    )
+  )
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(724)
+    model = AutoModelForCausalLM.from_config(
+      cfg, trust_remote_code=False, attn_implementation="sdpa", experts_implementation="eager"
+    ).eval()
+    ids = torch.randint(0, 128, (1, 4098))
+  assert cfg.architectures == [DECLARED] and type(model).__name__ == BUILTIN
+  block = model.model.layers[0].mlp
+  scores, dispatched = [], []
+
+  def check_dispatch(_, args):
+    hidden, indices, weights = args
+    row = scores.pop()
+    assert row.shape == (length, 16)
+    assert hidden.shape == (length, 128)
+    assert indices.shape == weights.shape == (hidden.size(0), 2)
+    assert indices.dtype == torch.long and weights.dtype == row.dtype == torch.bfloat16
+    dispatched.append(indices.numel())
+    # Stable ordering breaks ties by expert index. Each pass has its own
+    # eligible set and softmax denominator, without top-two renormalization.
+    ranking = row.argsort(dim=-1, descending=True, stable=True)
+    assert torch.equal(indices, ranking[:, :2])
+    ordered = row.gather(1, ranking)
+    for rank in (0, 1):
+      remaining = ordered[:, rank:]
+      best = remaining[:, :1]
+      relative = (best - remaining) / torch.maximum(best, remaining.abs())
+      eligible = ~(relative > 2 * config["router_jitter_noise"])
+      mass = (remaining.double() - best.double()).exp().masked_fill(~eligible, 0).sum(-1)
+      torch.testing.assert_close(weights[:, rank].double(), 1 / mass, atol=0, rtol=2**-8)
+
+  def reference_phase(_, args, result):
+    positions = inputs["position_ids"].float()
+    branch = "long" if total > rope["original_max_position_embeddings"] else "short"
+    powers = config["rope_theta"] ** (torch.arange(64).float() / 64)
+    inverse = 1 / (powers * torch.tensor(rope[branch + "_factor"]))
+    angle = (positions[..., None] * inverse).repeat(1, 1, 2)
+    return tuple(
+      (trig(angle) * rope[branch + "_mscale"]).to(model.dtype) for trig in (torch.cos, torch.sin)
+    )
+
+  # Keep each run's own cache. Changing phases does not change the class
+  # or turn the second run into publisher execution.
+  caches = [None, None]
+  calls = []
+  with (
+    block.router.register_forward_hook(lambda _, args, out: scores.append(out[0])),
+    block.experts.register_forward_pre_hook(check_dispatch),
+    model.lm_head.register_forward_hook(lambda _, args, out: calls.append(out)),
+  ):
+    for total, length in ((4095, 4095), (4096, 1), (4097, 4097), (4098, 1)):
+      rows = []
+      for use_reference, cache in enumerate(caches):
+        inputs = model.prepare_inputs_for_generation(
+          ids[:, :total],
+          position_ids=torch.arange(total)[None],
+          cache=cache,
+          next_sequence_length=total - cache.get_seq_length() if cache else None,
+          logits_to_keep=1,
+        )
+        assert inputs["input_ids"].shape == (1, length)
+        with ExitStack() as hooks:
+          if use_reference:
+            hooks.enter_context(model.model.rotary_emb.register_forward_hook(reference_phase))
+          result = model(**inputs)
+        caches[use_reference] = result.cache
+        assert result.cache.get_seq_length() == total
+        assert dispatched == [2 * length] and not scores
+        dispatched.clear()
+        assert len(calls) == 1 and result.logits is calls.pop()
+        assert result.logits.dtype == torch.bfloat16 and result.logits.isfinite().all()
+        rows.append(result.logits)
+      # The publisher's final float() widens the computed values exactly.
+      assert torch.equal(rows[1].float().bfloat16(), rows[1])
+      assert torch.equal(rows[0].float(), rows[1].float()) == (total <= 4096)
 
 
 def test_phi_generation_rebuilds_cache_once(tmp_path):

@@ -671,6 +671,13 @@ own config hash, prefill and direct decode observations at length 4,097.
 The [32-layer generation replay](calibration/verification.md#t576-results)
 records the selected buffer, actual rotations, differences from the
 publisher formula and logits dtype under `built_in_control.generation`.
+It follows the live SparseMixer inputs, expert IDs and weights to
+each of the 32 expert banks. `sparsemixer_slots` counts the ID
+elements passed to those banks on meta tensors. A separate
+[one-layer BF16 test](calibration/verification.md#t724-results)
+checks numerical choices on synthetic CPU inputs. It also measures
+the change in last-token logits when only the rotary phases follow
+the publisher formula.
 At length 4,097 the built-in model rebuilds its cache and switches the
 frequency buffer. Its emitted rotations still match the short factors
 through the final chunk ending at 8,193. The built-in head returns BF16

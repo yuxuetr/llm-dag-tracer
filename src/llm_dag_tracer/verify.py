@@ -5602,11 +5602,14 @@ def phimoe_inventory(model) -> dict[str, list]:
   """Map a full built-in meta model to Microsoft's storage names, preserving task identity."""
   from torch import nn
   from transformers import PhimoeConfig, PhimoeForCausalLM
+  from transformers.activations import SiLUActivation
   from transformers.models.phimoe.modeling_phimoe import (
     PhimoeAttention,
     PhimoeDecoderLayer,
+    PhimoeExperts,
     PhimoeModel,
     PhimoeRotaryEmbedding,
+    PhimoeSparseMoeBlock,
     PhimoeTopKRouter,
   )
 
@@ -5640,6 +5643,12 @@ def phimoe_inventory(model) -> dict[str, list]:
     raise ValueError("expected Phi MoE LongRoPE to use the generation config")
   if len(model.model.layers) != cfg.num_hidden_layers:
     raise ValueError("expected full Phi MoE depth")
+  if cfg.hidden_act != "silu":
+    raise ValueError("expected Phi MoE SiLU experts")
+  if model.num_experts != cfg.num_local_experts or not (
+    model.num_experts_per_tok == cfg.num_experts_per_tok == 2
+  ):
+    raise ValueError("Phi MoE task requires top-2 routing over the configured experts")
   h, heads, kv = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads
   if any(type(x) is not int or x <= 0 for x in (h, heads, kv)) or heads % kv or h % heads:
     raise ValueError("invalid Phi MoE cache head grouping")
@@ -5696,7 +5705,22 @@ def phimoe_inventory(model) -> dict[str, list]:
       raise ValueError(f"model.layers.{i} must be a PhimoeDecoderLayer")
     for field in ("input_layernorm", "post_attention_layernorm"):
       check_norm(getattr(layer, field), f"model.layers.{i}.{field}")
-    router = layer.mlp.router
+    mlp = layer.mlp
+    if (
+      type(mlp) is not PhimoeSparseMoeBlock
+      or mlp.training
+      or mlp.top_k != cfg.num_experts_per_tok
+      or mlp.num_experts != cfg.num_local_experts
+      or mlp.hidden_dim != h
+      or mlp.ffn_dim != cfg.intermediate_size
+      or type(mlp.experts) is not PhimoeExperts
+      or mlp.experts.hidden_dim != h
+      or mlp.experts.intermediate_dim != cfg.intermediate_size
+      or mlp.experts.num_experts != cfg.num_local_experts
+      or type(mlp.experts.act_fn) is not SiLUActivation
+    ):
+      raise ValueError(f"model.layers.{i}.mlp requires the configured top-2 SiLU expert bank")
+    router = mlp.router
     if (
       type(router) is not PhimoeTopKRouter
       or router.training
@@ -5704,11 +5728,10 @@ def phimoe_inventory(model) -> dict[str, list]:
       or router.weight is None
       or router.weight.shape != (cfg.num_local_experts, cfg.hidden_size)
       or router.num_experts != cfg.num_local_experts
-      or layer.mlp.experts.num_experts != cfg.num_local_experts
     ):
       raise ValueError(f"model.layers.{i}.mlp.router requires one inference score per expert")
     # Microsoft's inference code selects two experts even if a config says otherwise.
-    if not (router.top_k == cfg.num_experts_per_tok == 2):
+    if router.top_k != mlp.top_k:
       raise ValueError(f"model.layers.{i}.mlp.router requires top-2 routing")
     if router.router_jitter_noise != cfg.router_jitter_noise:
       raise ValueError(f"model.layers.{i}.mlp.router jitter differs from config")

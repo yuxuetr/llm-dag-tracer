@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **9/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **10/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T748, context limits](#p497--separate-context-limits-from-tested-lengths).
+Next is [T749, the incomplete dots index](#p498--audit-the-incomplete-dots-index).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4427,9 +4427,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P497 — Separate context limits from tested lengths
 
-**Progress** — **0/1 engine tasks complete** (T748). **P1**
+**Progress** — **1/1 engine tasks complete** (T748). **P1**
 
-- [ ] **T748** *(TODO)* T739. Rows 61–64 and 66, five checks. Inspect pinned Mamba and Falcon Mamba declarations, official defaults and any enforced position bound. Use a declared bound or prove field inactivity. Test a tokenizer sentinel, an invented finite maximum and a boundary case. A successful long sequence gives only a lower bound.
+- [x] **T748** *(DONE)* T739. Rows 61–64 and 66, five checks. Inspect pinned Mamba and Falcon Mamba declarations, official defaults and any enforced position bound. Use a declared bound or prove field inactivity. Test a tokenizer sentinel, an invented finite maximum and a boundary case. A successful long sequence gives only a lower bound. — All five limits remain unknown. Both installations rejected 30 invented limits and distinguished default generation lengths from forward behavior. 476 checks remain open. [T748](calibration/verification.md#t748-results).
 
 ## P498 — Audit the incomplete dots index
 

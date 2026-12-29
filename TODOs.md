@@ -2,6 +2,12 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+
+[P507–P522](#p507p522-design-and-acceptance) — **0/16 tasks complete** (T758–T773).
+Start with strict field queries, then check configuration and runtime
+boundaries on the 69 pinned releases. Track new checks separately from
+the 476 open at T757.
+
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
 [T757 results](calibration/verification.md#t757-results) — 52 verified, 10 proven inactive and no new gaps.
@@ -4484,6 +4490,139 @@ either mismatching batch. Row 10 still has six partial checks.
 **Progress** — **1/1 engine tasks complete** (T757). **P1**
 
 - [x] **T757** *(DONE)* T740–T756. Repeat [T738](calibration/verification.md#t738-results) twice per build from clean captures. Reconcile each of the 538 starting keys into verified, proven inactive or still open with its reason and next evidence. List new gaps separately. Recheck the prior 5,145 verified cells and 312 inactive decisions, the six blockers and all control populations. Test omission, equal-count substitution, stale provenance and restoration. Repeat the Python, Rust, reader and drift gates. Report the remaining work per model and field, including any build difference. — Each build reproduced both runs with zero drift. All 538 keys were reconciled and 3,608 tests passed per build. The six native blockers still have 520 additional open fields. [T757](calibration/verification.md#t757-results).
+
+## P507–P522 design and acceptance
+
+### Baseline and scope
+
+Keep the [69 release identities and row numbers](#per-model-worklist) and
+the [T757 results](calibration/verification.md#t757-results) fixed per build.
+At `e9ec719`, 5,197 of 5,673 applicable cells verified (91.61%) and 322
+were inactive. Outside compute, 4,645 of 4,671 verified (99.44%).
+The 18 architecture fields cover a subset of inference settings. The
+standard requests use batch 1, eight prefill tokens and a separate
+one-token decode with 13 cached tokens. Record new fields and profiles
+alongside this baseline so adding a test cannot erase a prior gap.
+
+| Open at T757 | Cells | Follow-up |
+| --- | ---: | --- |
+| Traced, full-depth and scalar FLOPs | 138 each | T770–T772 |
+| Opaque kernel work on 18 releases | 36 | T770–T772 |
+| Context limits on rows 61–64 and 66 | 5 | T767 |
+| Missing storage inventories on rows 39, 59 and 60 | 15 | T768 |
+| RWKV decode at batches 2 and 3 on row 60 | 2 | T763 |
+| SmolLM precision on row 16 and DeepSeek index bytes on rows 09, 14 and 15 | 1 + 3 | T768 |
+
+For each task follow [the cell audit procedure](#how-to-work-one-cell).
+First reproduce the failure or missing observation. Check a clean input,
+one changed value, missing evidence, restoration and an adjacent release.
+Keep evidence tied to the revision, config digest, component, task, full
+request, framework build and source pointer. Use local official models,
+meta graphs and pinned metadata offline. Keep synthetic inputs, patched
+copies and other releases separate. Avoid weight downloads and remote code.
+
+Start in the existing [matrix producer](tests/verification_matrix.py) and
+[reader](tests/matrix_report.py). Reuse the framework and graph checks.
+Keep the public contracts stable. If an observation needs a contract
+change, verify Python, Rust, old reports and downstream readers together.
+Record commands, affected rows, unavailable evidence and build differences
+in [verification.md](calibration/verification.md).
+
+## P507 — Recheck values in standalone field queries
+
+**Progress** — **0/1 engine tasks complete** (T758). **P0**
+
+- [ ] **T758** *(TODO)* T757. Increment only the observed `hidden_size` in copies of all 69 cases. Without a baseline the reader currently accepts all 69 stale match labels on each build. Recheck values, types, units and required sources under the producer's comparison rules. Reject contradictory verdicts, including nested values and boolean versus integer substitutions. Keep valid numeric base and epsilon comparisons. Require a nonzero CLI exit with the affected cell identified and zero after restoration.
+
+## P508 — Require unique cells and complete request coverage
+
+**Progress** — **0/1 engine tasks complete** (T759). **P0**
+
+- [ ] **T759** *(TODO)* T758. Reproduce duplicate `hidden_size` rows and deleted decode `trace.seq_len` rows. Both edits currently pass standalone field requirements. Reject duplicate identities and compare required profiles against the planned requests independently of surviving observations. Cover same-count swaps, missing sources and an empty selection. An explicit prefill query must still pass when only decode is missing. Keep decode-only cache checks and single-mode references valid.
+
+## P509 — Inventory raw configuration fields per release
+
+**Progress** — **0/1 engine tasks complete** (T760). **P0**
+
+- [ ] **T760** *(TODO)* T759. Bind all 69 original configs to their pins. Enumerate nested paths, aliases, explicit nulls and values by type. Map each path to its existing direct or indirect checks, an uncovered inference claim, or a documented exclusion. Include applicable defaults omitted from the file separately. Report per-model denominators and unmapped keys. Adding an unfamiliar key or dropping a nested field must be visible even if the 18 architecture verdicts stay fixed.
+
+## P510 — Distinguish declarations, defaults and observed behavior
+
+**Progress** — **0/1 engine tasks complete** (T761). **P0**
+
+- [ ] **T761** *(TODO)* T760. For each applicable setting retain the raw declaration, framework default, effective value, request override, observation and scoped verdict. Check all 69 `use_cache` declarations and 34 `sliding_window` entries. On row 19 compare default, false and true with the same explicit 4-D mask. Record unsupported meta mask paths separately. On row 48 verify that the declared 131,072 window is disabled. A missing observation cannot prove inactivity.
+
+## P511 — Measure cache growth across sliding windows
+
+**Progress** — **0/1 engine tasks complete** (T762). **P0**
+
+- [ ] **T762** *(TODO)* T761. Measure retained K/V bytes before and after one token at histories 13, W−2, W−1, W and W+1 within the configured limit. Compare each layer against independent head, width, dtype and retention calculations. Reproduce row 04's change from 512 to 128 KiB per step and zero growth after saturation on rows 06–08 and 31. On row 33 check up to 131,072 tokens and leave the 262,144 window boundary untested. Reject an off-by-one eviction and a swapped layer type. Keep logical bytes separate from device allocation.
+
+## P512 — Verify batched and consecutive decode
+
+**Progress** — **0/1 engine tasks complete** (T763). **P0**
+
+- [ ] **T763** *(TODO)* T762. For rows 01–69 plan batches 1, 2 and 3 with two prefix lengths and at least two successive decode steps. Check logits shapes, cache owners, positions, dtypes and growth after each handoff. Record unsupported combinations. Use small CPU controls for row permutations, padding and isolated full-prefix comparisons. Preserve both row 60 mismatches until native continuation and state agree. Test dropped state and a reused stale cache.
+
+## P513 — Verify dense, grouped and latent attention settings
+
+**Progress** — **0/1 engine tasks complete** (T764). **P1**
+
+- [ ] **T764** *(TODO)* T761, T763. Expose individual checks for attention and MLP biases, Q/K normalization, GQA head grouping and applicable Granite attention, embedding, residual and logits scales. For rows 09 and 12–15 check Q/KV ranks and rotary, non-rotary and value widths against projections, cache and graph consumers. Check row 15's index heads, width and selection budget. Reject compensating width swaps that preserve total dimensions.
+
+## P514 — Verify expert routing and scaling per layer
+
+**Progress** — **0/1 engine tasks complete** (T765). **P1**
+
+- [ ] **T765** *(TODO)* T764. On the 18 routed releases compare sparse layer placement, expert groups, group budget, scoring, selection method, normalization, routed scale, correction bias and shared expert aggregation to the official modules and both paths. Mutate a group or scale without changing expert counts. Use dense neighbors as controls. Keep actual expert IDs and value-dependent activity unknown on meta inputs.
+
+## P515 — Verify recurrent and hybrid configuration fields
+
+**Progress** — **0/1 engine tasks complete** (T766). **P1**
+
+- [ ] **T766** *(TODO)* T763–T765. Resolve each family's state dimension, expansion, convolution kernel and bias, time-step rank, grouping, chunk size and precision settings where applicable. Match full-depth state shapes, update edges and fixed cache bytes. Check row 58's linear attention head counts, widths and layer schedule. Reject exchanged state axes or changed schedules with unchanged totals. Distinguish initialization settings from inference work.
+
+## P516 — Check positional behavior at effective limits
+
+**Progress** — **0/1 engine tasks complete** (T767). **P1**
+
+- [ ] **T767** *(TODO)* T761–T766. Check per-layer RoPE bases, partial widths, scaling factors, original limits and unrotated layers. Probe positions around each supported transition and cached continuation with small independent rotation references. Distinguish configured context, generation defaults, tested positions and window size. For rows 61–64 and 66 retain unknown limits without a bound declaration or proven inactivity. Reject tokenizer sentinels and lengths inferred from successful requests.
+
+## P517 — Reconcile quantization and physical storage
+
+**Progress** — **0/1 engine tasks complete** (T768). **P1**
+
+- [ ] **T768** *(TODO)* T760, T767. On rows 09, 14 and 15 check FP8 format, block dimensions, scale owners and shapes, mixed widths and tensor spans against pinned headers. Reconcile logical counts and physical bytes separately. Reject a moved scale or compensating byte edits. Recheck row 16's BF16 declaration against FP32 storage and the inventory gaps on rows 39, 59 and 60. Keep conflicts and missing evidence visible until independently resolved at the same revision.
+
+## P518 — Verify generation defaults and special tokens
+
+**Progress** — **0/1 engine tasks complete** (T769). **P1**
+
+- [ ] **T769** *(TODO)* T761, T768. Compare BOS, EOS, PAD, vocabulary bounds and applicable generation defaults against available config, tokenizer and generation files bound to the same release. Check effective overrides, multiple stop IDs, intentionally shared IDs, nulls and absent files. Verify input embedding and output vocabulary bounds independently. Reject a changed stop ID or foreign file and record unavailable sources without guessing defaults.
+
+## P519 — Report verified computation subtotals separately
+
+**Progress** — **0/1 engine tasks complete** (T770). **P2**
+
+- [ ] **T770** *(TODO)* T759, T769. For all 138 paths expose the evidence and coverage of traced products, expanded products, explicit arithmetic, functions, comparisons, setup work and conditional bounds. Keep the 36 opaque profiles visible by site. Reject double counting across scopes and missing components. Preserve the original 450 open compute cells unless the entire corresponding claim gains independent evidence.
+
+## P520 — Cross-check fused and conditional work
+
+**Progress** — **0/1 engine tasks complete** (T771). **P2**
+
+- [ ] **T771** *(TODO)* T770. Compare independent formulas and small CPU references for fused attention, normalization, activation, Softplus thresholds and row 15's mask, selection, search and indexed operations. Separate mathematical reference work, observed backend operations and logical data movement. Require backend and input evidence for actual kernel counts. Exercise both branches, equality, masked inputs and missing operands. Keep unresolved costs unknown.
+
+## P521 — Check invariants across request profiles
+
+**Progress** — **0/1 engine tasks complete** (T772). **P2**
+
+- [ ] **T772** *(TODO)* T762–T771. Compare the same pinned model across batch, length, cache, mode and supported precision changes. Verify unique parameter ownership and aliases remain stable. Recompute active parameters, retained bytes and product counts independently for each path, including saturation, recurrent state and shared modules. Detect wrong batch factors, repeated layer expansion and substitutions between equal-shaped profiles.
+
+## P522 — Rebuild both matrices and reconcile coverage
+
+**Progress** — **0/1 engine tasks complete** (T773). **P2**
+
+- [ ] **T773** *(TODO)* T758–T772. Repeat the [T757 audit](calibration/verification.md#t757-results) twice per build using locked dependencies and the local Transformers checkout at `/Users/hal/build/google-ai/transformers`. Record actual imports and revisions. Reconcile all 5,995 original keys, including the 476 open, with changes explained per release and field. List additions and regressions separately. Report configuration completeness, architecture accuracy, parameter accuracy, path coverage and compute coverage with explicit numerators, denominators and exclusions. Retain the six blockers, gated exclusion, references and numerical controls separately. Repeat Python, Rust, standalone reader, mutation and drift checks and document reproduction commands.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

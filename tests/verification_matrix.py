@@ -23,6 +23,7 @@ from generative_cohort import (
 )
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
+from matrix_report import storage_widths
 from operator_gaps import audit as operator_audit
 from operator_gaps import check_router_work, expanded_products, scalar_work, traced_products
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
@@ -30,7 +31,7 @@ from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
 from llm_dag_tracer import GraphIR, arithmetic
 from llm_dag_tracer.causal_inventory import full_model
-from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
+from llm_dag_tracer.schema import ParamBreakdown, read_json_unique
 from llm_dag_tracer.semantics import PARTIAL_ROTARY_FAMILIES, check_paths
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
@@ -567,19 +568,17 @@ def storage_cells(pair: dict | None, reason: str = "missing_pair"):
     elif field == "storage_bytes":
       # The per-dtype byte totals and storage_bytes both come from the offsets.
       # Use the stored shapes and widths as the independent side instead.
-      stats = inv["dtype_breakdown"]
-      if not stats or any(
-        row["dtype"] not in _DTYPE_BYTES or "param_count" not in row for row in stats
-      ):
+      expected, dtypes = storage_widths(inv)
+      if expected is None:
         yield dict(result, status="unknown", reason="missing_storage_width_or_count")
         continue
-      bits = sum(row["param_count"] * int(_DTYPE_BYTES[row["dtype"]] * 8) for row in stats)
-      expected, remainder = divmod(bits, 8)
       observed = inv["storage_bytes"]
       invalid = sorted(k for k, issues in inv["issues"].items() if "bytes" in issues)
-      if invalid or remainder or sum(row["bytes"] for row in stats) != observed:
+      if invalid or dtypes or type(observed) is not int:
         status = "mismatch"
         result.update(reason="invalid_storage_ranges", tensors=invalid)
+        if dtypes:
+          result["dtypes"] = dtypes
     elif field == "shard_ownership":
       expected = pair["index"]["shards"]
       observed = inv["shards"]

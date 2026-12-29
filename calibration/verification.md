@@ -23523,3 +23523,80 @@ python -m pytest -q tests/test_position_fields.py tests/test_verification_matrix
   tests/test_upstream.py::test_chunked_prefill_and_retained_decode --tb=short --show-capture=no
 pyright --pythonpath "$VIRTUAL_ENV/bin/python" src/llm_dag_tracer/verify.py tests/{attention_fields,position_fields,test_position_fields,verification_matrix,test_verification_matrix}.py
 ```
+
+### T768 results
+
+The [paired archive replay](../README.md#per-release-field-verification)
+now includes `archive.storage_delta` for rows 09 and 14–16 even without
+graph replay. Repeat [T757](#t757-results) or use the following subset
+on the original captures. Use one capture root per build with primary
+and expansion batches in `e` and `recovered`, respectively.
+
+```sh
+python - "$BASE" "$ROOT" "$BIN" <<'PY'
+import json, sys
+from pathlib import Path
+from config_inventory import pinned_cases
+from verification_matrix import checkpoint, read_capture, storage_cells
+
+cases = pinned_cases(json.load(open(sys.argv[1]))["cases"])
+root, binary = map(Path, sys.argv[2:])
+for i, c in enumerate(cases, 1):
+  previous = [k for k in c["cells"] if k["group"] == "checkpoint"]
+  if "archive" in c:
+    assert previous == list(storage_cells(c["archive"]))
+  if i not in (9, 13, 14, 15, 16, 18, 39, 59, 60):
+    continue
+  batch = "e" if c["batch"] == "primary" else "recovered"
+  doc = read_capture(c, binary, root / batch / "reports" / (c["name"] + ".json"))
+  c["cells"] = []
+  checkpoint(c, doc, binary, root / "paired")
+  assert previous == c["cells"]
+  print(i, c.get("archive", {}).get("storage_delta", c.get("archive_gap", {}).get("reason")))
+PY
+```
+
+The two builds agree. All 66 archive cell sets reproduce exactly.
+The nine replays changed only four archive diagnostics against T757.
+The 345 checkpoint cells on the native 69 retain 294 verified, 32
+inactive, 15 unknown, three conflicting and one mismatched verdicts.
+
+| Row | Decoder FP8 weights | Predictor FP8 weights | Cross-shard pairs | Unique decoder parameters | Stored minus index bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 09, 14 each | 45,032 | 776 | 155 | 671,026,404,352 | −680,487,932,640 |
+| 15 | 45,154 | 778 | 155 | 671,877,929,216 | −681,322,735,552 |
+
+Across the three releases, 137,548 E4M3 matrices each have a named
+FP32 inverse scale tensor. Round **each** axis up in 128-element
+blocks. Use the pinned index for both owners even where the two shards
+differ. Check the main logical count plus the stored predictor elements
+and separate FP32 scales and buffers against all header elements.
+The declared dynamic activation scheme and row 15's `ue8m0` setting
+do not prove the runtime arithmetic or the individual scale values.
+The [raw ranges and totals](#t742-results) still disagree with the
+index. Row 16 retains 272 FP32 tensors versus the BF16 declaration,
+a difference of +269,030,016 bytes from hypothetical BF16 storage.
+
+Rows 39 and 60 still have [no Safetensors inventory](#t750-results).
+Row 59 still lacks [67 indexed shards](#t749-results). No foreign
+release or converted file fills these gaps.
+
+Before this change, the diagnostic accepted a moved scale after
+parsing, and offsetting four bytes between dtypes preserved matrix
+credit. The pinned parser already rejected edits to the original files.
+The new checks reject a wrong shard, two compensating spans, swapped
+scale axes, a different format and an equal-area block change on all
+three archives. On copies of rows 09, 14, 15 and 29, both the producer
+and the standalone reader rejected offsetting edits between dtypes
+and accepted restoration. Both original standalone matrices still read
+successfully. Each build passed 121 tests and Pyright. Ruff passed.
+
+```sh
+python -m pytest -q tests/test_verification_matrix.py tests/test_checkpoint_cohort.py \
+  tests/test_sharded_headers.py::test_deepseek_index_against_raw_ranges \
+  tests/test_sharded_headers.py::test_deepseek_fp8_release \
+  tests/test_sharded_headers.py::test_smollm_declared_and_physical_dtype \
+  tests/test_sharded_headers.py::test_dots1_late_shard_and_duplicate_owner \
+  tests/test_sharded_headers.py::test_dots1_separate_release --tb=short --show-capture=no
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/{checkpoint_cohort,matrix_report,verification_matrix,test_sharded_headers,test_verification_matrix}.py
+```

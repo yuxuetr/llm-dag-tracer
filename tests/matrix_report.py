@@ -9,7 +9,7 @@ from pathlib import Path
 from evidence_drift import matrix_delta
 from generative_cohort import PUBLIC_REQUESTS, RWKV_BATCHES
 
-from llm_dag_tracer.schema import read_json_unique
+from llm_dag_tracer.schema import _DTYPE_BYTES, read_json_unique
 from llm_dag_tracer.verify import _same_value
 
 
@@ -75,6 +75,54 @@ def backed_match(row: dict, check: dict) -> bool:
     and all(
       isinstance(s, dict) and nonblank(s.get("kind")) and nonblank(s.get("locator"))
       for s in sources
+    )
+  )
+
+
+def storage_widths(inventory: dict) -> tuple[int | None, list[str]]:
+  """Recompute every dtype subtotal before combining mixed-width storage."""
+  rows = inventory.get("dtype_breakdown")
+  if not isinstance(rows, list) or not rows:
+    return None, []
+  sizes = {}
+  invalid = []
+  for entry in rows:
+    if not isinstance(entry, dict):
+      return None, []
+    dtype, count, size = (entry.get(k) for k in ("dtype", "param_count", "bytes"))
+    if (
+      not isinstance(dtype, str)
+      or dtype not in _DTYPE_BYTES
+      or dtype in sizes
+      or type(count) is not int
+      or count < 0
+      or type(size) is not int
+    ):
+      return None, []
+    sizes[dtype], remainder = divmod(count * int(_DTYPE_BYTES[dtype] * 8), 8)
+    if remainder or sizes[dtype] != size:
+      invalid.append(dtype)
+  return sum(sizes.values()), sorted(invalid)
+
+
+def backed_bytes(case: dict, row: dict) -> bool:
+  archive = case.get("archive")
+  inventory = archive.get("inventory") if isinstance(archive, dict) else None
+  if not isinstance(inventory, dict) or not isinstance(inventory.get("issues"), dict):
+    return False
+  size, invalid = storage_widths(inventory)
+  return (
+    size is not None
+    and not invalid
+    and _same_value(size, inventory.get("storage_bytes"), "")
+    and all(
+      isinstance(issues, list) and "bytes" not in issues for issues in inventory["issues"].values()
+    )
+    and all(
+      _same_value(size, check["observed"], "")
+      and check["evidence"]["header_sha256"] == inventory.get("header_sha256")
+      and _same_value(check["evidence"]["shards"], inventory.get("shards", 1), "")
+      for check in row["comparisons"]
     )
   )
 
@@ -228,6 +276,11 @@ def view(
         not isinstance(row.get("comparisons"), list)
         or not row["comparisons"]
         or not all(backed_match(row, r) for r in row["comparisons"])
+        or (
+          row["group"] == "checkpoint"
+          and row["field"] == "storage_bytes"
+          and not backed_bytes(case, row)
+        )
       ):
         raise ValueError(f"missing or conflicting evidence at /cases/{i}/cells/{j}")
       selected.append(row)

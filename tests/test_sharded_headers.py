@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import tarfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1101,7 +1102,42 @@ def test_deepseek_fp8_release(tmp_path, repo):
   assert physical["unique_params"] == unique + mtp["elements"]
   inventory: dict = dict(physical, unique_params=unique, mtp=mtp, status="conflict")
   archive = read_indexed_safetensors(index)
+  # These scales legitimately cross a shard boundary. Moving one to the weight's
+  # shard changes neither the tensor shape nor any aggregate count.
+  scales = [k for k in archive.tensors if k.endswith(".weight_scale_inv")]
+  split = [
+    k for k in scales if archive.weight_map[k] != archive.weight_map[k.removesuffix("_scale_inv")]
+  ]
+  assert len(split) == 155
+  name = split[-1]
+  scale = archive.tensors[name]
+  archive.tensors[name] = replace(scale, shard=archive.weight_map[name.removesuffix("_scale_inv")])
+  with pytest.raises(ValueError, match="shard.*weight_scale_inv"):
+    storage_delta(cfg, archive, inventory)
+  archive.tensors[name] = scale
+  other = split[0]
+  original = archive.tensors[other]
+  archive.tensors[name] = replace(scale, nbytes=scale.nbytes - 4)
+  archive.tensors[other] = replace(original, nbytes=original.nbytes + 4)
+  with pytest.raises(ValueError, match="byte count"):
+    storage_delta(cfg, archive, inventory)
+  archive.tensors[name], archive.tensors[other] = scale, original
+  for change in ({"fmt": "e5m2"}, {"weight_block_size": [64, 256]}):
+    edited = dict(cfg, quantization_config={**cfg["quantization_config"], **change})
+    with pytest.raises(ValueError, match="FP8"):
+      storage_delta(edited, archive, inventory)
+  archive.tensors[name] = replace(scale, shape=scale.shape[::-1])
+  with pytest.raises(ValueError, match="shape.*weight_scale_inv"):
+    storage_delta(cfg, archive, inventory)
+  archive.tensors[name] = scale
   assert storage_delta(cfg, archive, inventory) == {
+    "fp8": {
+      "declaration": cfg["quantization_config"],
+      "scale_dtype": "float32",
+      "decoder_pairs": 45_154 if indexed else 45_032,
+      "predictor_pairs": 778 if indexed else 776,
+      "cross_shard_pairs": 155,
+    },
     "reference": "index_total_size",
     "reference_bytes": physical["index_total_size"],
     "stored_minus_reference_bytes": -681_322_735_552 if indexed else -680_487_932_640,

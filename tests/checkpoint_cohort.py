@@ -24,7 +24,7 @@ from test_sharded_headers import (
   unpack_pair,
 )
 
-from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer import GraphIR, deepseek_fp8, verify
 from llm_dag_tracer.repo_probe import (
   _indexed_members,
   _load_local_safetensors,
@@ -215,9 +215,17 @@ def _check_storage_counts(graph: GraphIR, config: dict, tensors: dict) -> None:
 def storage_delta(config: dict, archive, inventory: dict) -> dict:
   """Explain the four pinned storage discrepancies without changing their verdicts."""
   elements, spans, counts = Counter(), Counter(), Counter()
-  for tensor in archive.tensors.values():
+  if archive.tensors.keys() != archive.weight_map.keys():
+    raise ValueError("incomplete storage ownership")
+  for name, tensor in archive.tensors.items():
+    if tensor.shard != archive.weight_map[name]:
+      raise ValueError(f"wrong shard for {name}")
+    count = math.prod(tensor.shape)
+    width = {"float8_e4m3fn": 1, "bfloat16": 2, "float32": 4}.get(tensor.dtype)
+    if not width or tensor.nbytes != count * width:
+      raise ValueError(f"wrong byte count for {name}")
     counts[tensor.dtype] += 1
-    elements[tensor.dtype] += math.prod(tensor.shape)
+    elements[tensor.dtype] += count
     spans[tensor.dtype] += tensor.nbytes
   rows = [
     {
@@ -238,6 +246,7 @@ def storage_delta(config: dict, archive, inventory: dict) -> dict:
   # The three indexes use two bytes per stored element, including the
   # scale and predictor tensors. This is not an observed checkpoint dtype.
   reference_bytes = 2 * elements.total()
+  details = {}
   if archive.sharded:
     if (
       inventory.get("status") != "conflict"
@@ -248,6 +257,31 @@ def storage_delta(config: dict, archive, inventory: dict) -> dict:
     ):
       raise ValueError("inconsistent FP8 storage reference")
     reference = "index_total_size"
+    # Header ownership follows the index. The weight and its scale may be in different shards.
+    layout = deepseek_fp8.verify_storage(config, archive.tensors)
+    scales = [k for k in archive.tensors if k.endswith(".weight_scale_inv")]
+    mtp = layout["mtp"]
+    if (
+      mtp != inventory.get("mtp")
+      or len(scales) != counts["float8_e4m3fn"]
+      or inventory.get("quant_aux_tensor_count") != len(scales)
+      or inventory.get("quant_aux_bytes") != layout["quant_aux_bytes"] + mtp["quant_aux_bytes"]
+      or inventory.get("buffer_bytes") != layout["buffer_bytes"] + mtp["buffer_bytes"]
+      or elements.total()
+      != inventory["unique_params"]
+      + mtp["elements"]
+      + (inventory["quant_aux_bytes"] + inventory["buffer_bytes"]) // 4
+    ):
+      raise ValueError("inconsistent logical and physical FP8 storage")
+    details["fp8"] = {
+      "declaration": config["quantization_config"],
+      "scale_dtype": "float32",
+      "decoder_pairs": layout["scales"],
+      "predictor_pairs": len(scales) - layout["scales"],
+      "cross_shard_pairs": sum(
+        archive.weight_map[k] != archive.weight_map[k.removesuffix("_scale_inv")] for k in scales
+      ),
+    }
   else:
     if (
       inventory.get("status") != "mismatch"
@@ -263,6 +297,7 @@ def storage_delta(config: dict, archive, inventory: dict) -> dict:
       raise ValueError("inconsistent SmolLM storage reference")
     reference = "hypothetical_bfloat16"
   return {
+    **details,
     "reference": reference,
     "reference_bytes": reference_bytes,
     "stored_minus_reference_bytes": spans.total() - reference_bytes,
@@ -541,22 +576,26 @@ def pair_checkpoint(
     }
     if indexed and include_index:
       report["index"] = {"total_size": declared_size, "shards": len(spec["shards"])}
+    if "mtp" in inventory:
+      report["predictor"] = check_released_mtp(model, tensors, inventory["mtp"])
+    if graphs is None and repo not in (SMOL, *DEEPSEEK_FP8):
+      return report
+    if indexed:
+      archive = read_indexed_safetensors(
+        path,
+        index_sha256=spec["sha256"],
+        shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+      )
+    else:
+      archive = _load_local_safetensors(probe_repository(path.parent))
+      if archive is None or archive.sharded:
+        raise ValueError(f"{repo}: missing single-file archive")
+    cfg = read_json_unique(raw)
+    if repo in (SMOL, *DEEPSEEK_FP8):
+      report["storage_delta"] = storage_delta(cfg, archive, inventory)
     if graphs is not None:
       if sorted(g.trace.mode for g in graphs) != ["decode", "prefill"]:
         raise ValueError(f"{repo}: expected both graph modes")
-      if indexed:
-        archive = read_indexed_safetensors(
-          path,
-          index_sha256=spec["sha256"],
-          shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
-        )
-      else:
-        archive = _load_local_safetensors(probe_repository(path.parent))
-        if archive is None or archive.sharded:
-          raise ValueError(f"{repo}: missing single-file archive")
-      cfg = read_json_unique(raw)
-      if repo in (SMOL, *DEEPSEEK_FP8):
-        report["storage_delta"] = storage_delta(cfg, archive, inventory)
       # Some releases omit the standard key. Use the verified object identity.
       cfg.setdefault(
         "tie_word_embeddings", doc["components"][0]["parameters"]["tie_word_embeddings"]
@@ -586,8 +625,6 @@ def pair_checkpoint(
       report["replayed_modes"] = sorted(g.trace.mode for g in graphs)
       if first:
         report["converted"] = first
-    if "mtp" in inventory:
-      report["predictor"] = check_released_mtp(model, tensors, inventory["mtp"])
     return report
 
 

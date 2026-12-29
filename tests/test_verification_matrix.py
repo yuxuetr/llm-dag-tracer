@@ -231,6 +231,57 @@ def test_missing_inventory_keeps_public_slots():
   assert len(case["cells"]) == 21
 
 
+def test_byte_totals_cannot_hide_dtype_swaps():
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  stats = [
+    {"dtype": "float8_e4m3fn", "bytes": 128, "param_count": 128},
+    {"dtype": "float32", "bytes": 8, "param_count": 2},
+  ]
+  pair = {
+    "inventory": {
+      "header_sha256": "b" * 64,
+      "storage_bytes": 136,
+      "dtype_breakdown": stats,
+      "issues": {},
+    }
+  }
+  case["archive"] = pair
+
+  def cell():
+    return next(c for c in matrix.storage_cells(pair) if c["field"] == "storage_bytes")
+
+  clean = cell()
+  case["cells"] = [clean]
+  assert view(data)["totals"]["counts"]["verified"] == 1
+  stats[0]["bytes"] -= 4
+  stats[1]["bytes"] += 4
+  assert cell()["status"] == "mismatch"
+  assert cell()["dtypes"] == ["float32", "float8_e4m3fn"]
+  with pytest.raises(ValueError, match="/cases/0/cells/0"):
+    view(data)
+  stats[0]["bytes"] += 4
+  stats[1]["bytes"] -= 4
+  stats[1]["param_count"] = 2.0
+  assert cell()["status"] == "unknown"
+  stats[1]["param_count"] = 2
+  assert cell() == clean
+  assert view(data)["totals"]["counts"]["verified"] == 1
+  for bad in (
+    None,
+    {},
+    {"inventory": None},
+    {"inventory": {"dtype_breakdown": stats, "storage_bytes": 136}},
+  ):
+    case["archive"] = bad
+    with pytest.raises(ValueError, match="/cases/0/cells/0"):
+      view(data)
+  case["archive"] = pair
+  assert view(data)["totals"]["counts"]["verified"] == 1
+
+
 def test_storage_disagreements_are_local():
   inventory = {
     "header_sha256": "a" * 64,

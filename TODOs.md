@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P523–P527](#p523p527-design-and-acceptance) — **1/5 tasks complete** (T774–T778).
+[P523–P527](#p523p527-design-and-acceptance) — **2/5 tasks complete** (T774–T778).
 Validate the inputs to window, rotation and expert schedules on both builds.
 
 [P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
@@ -4665,9 +4665,9 @@ verdicts only with new evidence on the affected profiles.
 
 ## P524 — Verify sliding selectors against cache owners
 
-**Progress** — **0/1 engine tasks complete** (T775). **P0**
+**Progress** — **1/1 engine tasks complete** (T775). **P0**
 
-- [ ] **T775** *(TODO)* T774. Resolve 21 switches and 19 cutoffs by family and original layer. Compare declarations, effective settings, schedule and actual K/V layers. Exercise late, zero and beyond-depth cutoffs, explicit overrides and retained disabled windows. Never credit an inactive threshold or a foreign extra as a measured window.
+- [x] **T775** *(DONE)* T774. Resolve 21 switches and 19 cutoffs by family and original layer. Compare declarations, effective settings, schedule and actual K/V layers. Exercise late, zero and beyond-depth cutoffs, explicit overrides and retained disabled windows. Never credit an inactive threshold or a foreign extra as a measured window. — Both builds checked 40 declarations, with nine inference links, 24 inactive and seven stored only. All 40 edits were detected. [T775](calibration/verification.md#t775-results).
 
 ## P525 — Bind rotation settings to both paths
 

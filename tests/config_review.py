@@ -26,6 +26,7 @@ CONTROLS = {
     "attn_rotary_emb",
   },
   "routers": {
+    "output_router_logits",
     "first_k_dense_replace",
     "num_dense_layers",
     "decoder_sparse_step",

@@ -1,5 +1,8 @@
 """Compare pinned router declarations with the original gates and both folded paths."""
 
+from contextlib import ExitStack
+
+import torch
 from generative_cohort import expert_activity
 from operator_gaps import check_router_work
 
@@ -108,6 +111,79 @@ def expert_schedule(raw: dict, cfg, routed: list[int]) -> tuple[list[int], dict]
   return schedule, selectors
 
 
+def router_outputs(raw: dict, model, graphs: list[GraphIR], gates: list) -> dict:
+  """Observe the task return, including gate order, independently of the folded graphs."""
+  key = "output_router_logits"
+  if key not in raw or raw[key] is None and raw["model_type"] in ("granitemoe", "granitemoehybrid"):
+    return {}
+  flag = raw[key]
+  cfg = model.config
+  if type(flag) is not bool or getattr(cfg, key, None) is not flag or (flag and not gates):
+    raise ValueError("invalid output_router_logits")
+  captured = []
+  returned = {}
+
+  def record(gate, args, out):
+    captured.append((gate, out[0]))
+
+  with ExitStack() as hooks, torch.no_grad(), torch.device("meta"):
+    hooks.callback(setattr, cfg, key, flag)
+    for gate in gates:
+      hooks.enter_context(gate.register_forward_hook(record))
+    # Change the configuration itself. A forward keyword could bypass the declaration.
+    for enabled in (flag, not flag) if gates else (flag,):
+      cfg.output_router_logits = enabled
+      counts = []
+      for graph in graphs:
+        t = graph.trace
+        ids = torch.ones((t.batch_size, t.seq_len), dtype=torch.long)
+        cache = None
+        if t.mode == "decode":
+          prefix = torch.ones((t.batch_size, t.cache_len), dtype=torch.long)
+          cache = model(input_ids=prefix, use_cache=True).cache
+          # Hybrid caches can return a meta scalar for get_seq_length().
+          if cache is None or {
+            layer.keys.shape[-2]
+            for layer in cache.layers
+            if getattr(layer, "keys", None) is not None
+          } != {t.cache_len}:
+            raise ValueError("wrong router decode prefix")
+        captured.clear()
+        out = model(input_ids=ids, use_cache=True, cache=cache)
+        logits = out.router_logits
+        if (
+          out.logits.shape != (*ids.shape, cfg.vocab_size)
+          or (cache is not None and out.cache is not cache)
+          or len(captured) != len(gates)
+          or any(
+            gate is not owner or value.shape != (ids.numel(), gate.weight.shape[0])
+            for gate, (owner, value) in zip(gates, captured)
+          )
+          or (not enabled and (logits is not None or out.aux_loss is not None))
+          or enabled
+          and (
+            not isinstance(logits, tuple)
+            or len(logits) != len(gates)
+            or any(x is not value for x, (_, value) in zip(logits, captured))
+            or out.aux_loss is None
+            or out.aux_loss.ndim != 0
+          )
+        ):
+          raise ValueError(f"{t.mode} wrong router return")
+        counts.append(len(logits) if logits is not None else 0)
+      returned["enabled" if enabled else "disabled"] = counts
+  return {
+    key: {
+      "source": "/" + key,
+      "expected": flag,
+      "observed": cfg.output_router_logits,
+      "returned": returned,
+      "scope": "inference" if gates else "inactive",
+      "status": "verified",
+    }
+  }
+
+
 def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
@@ -130,7 +206,11 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       g.summary.param_breakdown and g.summary.param_breakdown.moe_routed for g in graphs
     ):
       raise ValueError("undeclared router")
-    return {"excluded": "no expert router", "checks": {}, "selectors": {}}
+    return {
+      "excluded": "no expert router",
+      "checks": {},
+      "selectors": router_outputs(raw, model, graphs, []),
+    }
   if not has_router:
     raise ValueError("missing router")
   if "n_shared_experts" in raw and any(
@@ -145,6 +225,8 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   layers = model.model.layers
   routed = [i for i, layer in enumerate(layers) if hasattr(getattr(layer, branch), "experts")]
   schedule, selectors = expert_schedule(raw, cfg, routed)
+  gates = [getattr(getattr(layers[i], branch), role) for i in routed]
+  selectors.update(router_outputs(raw, model, graphs, gates))
   checks = {}
 
   def compare(name, expected, observed, source, *, module=None):

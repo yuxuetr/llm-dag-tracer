@@ -81,6 +81,74 @@ def test_unrelated_switches_cannot_select_deepseek_or_dots_layers(routers):
     assert changed["checks"] == result["checks"]
 
 
+def test_router_output_controls_are_typed_and_follow_gate_order(monkeypatch):
+  from test_cache_profiles import tiny
+
+  from llm_dag_tracer.schema import check_config_scalars
+
+  raw = dict(
+    tiny("qwen3_moe"),
+    architectures=["Qwen3MoeForCausalLM"],
+    num_experts=4,
+    num_experts_per_tok=2,
+    moe_intermediate_size=32,
+    norm_topk_prob=True,
+    output_router_logits=False,
+  )
+  model = full_model(raw).eval()
+  graphs = [
+    trace_model(model.config, mode="prefill", seq_len=8, enrich=False),
+    trace_model(model.config, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  key = "output_router_logits"
+  clean = router_fields(raw, model, graphs)
+  field = clean["selectors"][key]
+  assert field["status"] == "verified" and field["observed"] is False
+  assert field["scope"] == "inference"
+  assert field["returned"] == {"disabled": [0, 0], "enabled": [2, 2]}
+  assert model.config.output_router_logits is False
+  for value in (0, None, "false"):
+    with pytest.raises(ValueError, match=key):
+      check_config_scalars(dict(raw, output_router_logits=value))
+    with pytest.raises(ValueError, match=key):
+      router_fields(dict(raw, output_router_logits=value), model, graphs)
+  check_config_scalars({"model_type": "granitemoehybrid", key: None})
+  with pytest.raises(ValueError, match=key):
+    router_fields(dict(raw, output_router_logits=True), model, graphs)
+  assert (
+    key not in router_fields({k: v for k, v in raw.items() if k != key}, model, graphs)["selectors"]
+  )
+
+  def swap_decode(_, args, out):
+    if out.logits.shape[1] == 1 and out.router_logits:
+      out.router_logits = out.router_logits[::-1]
+
+  with model.register_forward_hook(swap_decode), pytest.raises(ValueError, match="decode.*router"):
+    router_fields(raw, model, graphs)
+  assert model.config.output_router_logits is False
+  with monkeypatch.context() as patch:
+    patch.setattr(model.config, key, True)
+    enabled = router_fields(dict(raw, output_router_logits=True), model, graphs)
+    assert enabled["selectors"][key]["observed"] is True
+  assert router_fields(raw, model, graphs) == clean
+
+
+def test_dense_granite_does_not_claim_gate_outputs():
+  from recurrent_numerics import tiny_config
+
+  cfg = tiny_config("granitemoehybrid")
+  raw = dict(
+    cfg.to_dict(), architectures=["GraniteMoeHybridForCausalLM"], output_router_logits=False
+  )
+  model = full_model(raw).eval()
+  graphs = [
+    trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
+    trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  field = router_fields(raw, model, graphs)["selectors"]["output_router_logits"]
+  assert field["scope"] == "inactive" and field["returned"] == {"disabled": [0, 0]}
+
+
 def test_qwen_exception_is_checked_even_when_the_layer_is_already_dense():
   from test_cache_profiles import tiny
 

@@ -263,6 +263,19 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if family in (
+    "olmoe",
+    "mixtral",
+    "qwen2_moe",
+    "qwen3_moe",
+    "qwen3_next",
+    "granitemoe",
+    "granitemoehybrid",
+  ):
+    flag = data.get("output_router_logits", False)
+    nullable = family in ("granitemoe", "granitemoehybrid") and flag is None
+    if not nullable and type(flag) is not bool:
+      raise ValueError(f"Invalid {prefix}output_router_logits")
   if (
     family in ("qwen2", "qwen2_moe", "qwen3", "qwen3_moe", "smollm3")
     and type(data.get("use_sliding_window", False)) is not bool

@@ -24257,3 +24257,34 @@ python -m pytest -q tests/test_config.py tests/test_verify.py \
   tests/test_attention_fields.py tests/test_generative_cohort.py \
   -k 'not test_generative_cohort or smollm3 or mixed_mask_selectors or qwen_and_llama_mask_dispatch or single_position_window'
 ```
+
+### T779 results
+
+On both [T773 builds](#t773-results), run
+
+```sh
+python -m pytest -q tests/test_router_fields.py tests/test_config.py tests/test_config_inventory.py
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --routers > routers.json
+```
+
+Both passed 293 tests, Ruff and Pyright on the changed files.
+The two new tests initially failed with missing output switches.
+The existing 7,672 policy checks and 24 selectors are unchanged.
+For the 12 additional false switches, run the full official causal
+model on meta inputs at B=1, prefill 8 and decode 1 after 13 cached
+tokens. Inspect the live K/V length and reuse the prefix cache.
+Neither path returned router logits or an auxiliary loss. Change
+only the config setting on the 11 routed models. Rows 05, 21, 25,
+37, 38, 41, 52, 53, 56, 57 and 58 returned respectively 16, 24, 40,
+56, 32, 24, 94, 48, 48, 62 and 48 tensors on **each** path.
+All 492 per path matched the ordered gate outputs by object identity
+and [tokens, experts] shape. Loss shapes were scalar. Numeric values
+and chosen experts are outside this check. Swapping two same-shaped
+decode returns failed and the original configuration was restored.
+
+Row 24 (Granite 4.0 H Micro) has no routed layers. Count its false
+setting as inactive. In a separate unsupported control, setting
+`model.config.output_router_logits = True` and calling the meta task
+with eight tokens and cache enabled raised `IndexError` in
+`load_balancing_loss_func` on the empty tuple in both versions.
+Do not require or credit that control as a valid task return.

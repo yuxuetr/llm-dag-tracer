@@ -810,6 +810,14 @@ output and carried state at each boundary. A separate
 [continuation test](calibration/verification.md#t501-results) compares
 63 + 1 + 65 tokens with a single call at the release head widths,
 including an emulation of NX-AI's padding rules.
+The [two-row check](calibration/verification.md#t723-results) records
+the native CPU backend, output and state dtypes, and errors after each
+of four calls in `native_padded_batch`. It follows the publisher's
+padding convention at block 31 and carries the complete padded state
+into the next call. The reference uses only valid tokens.
+`requested_runtime` records local CUDA availability, package discovery
+and rejected selectors separately. A successful CPU comparison cannot
+establish Triton equivalence.
 The two graphs and `model.evidence.json`
 identify the local native control. Its 32 recurrent blocks require
 134,480,896 fixed state bytes per sequence with no token-growing KV

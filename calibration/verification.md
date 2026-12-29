@@ -21375,3 +21375,88 @@ Pyright passed. Neither build maps `openelm` natively. AutoConfig
 still requires custom code. No Apple task code, MLX or GGML runtime,
 or pretrained weights were executed. This local check leaves the
 strict public result at 69/75.
+
+### T723 design
+
+At `6e65ee2`, both T722 installations have CPU PyTorch on Darwin
+arm64. CUDA is unavailable and Python cannot find `xlstm`, Triton
+or `mlstm_kernels`. The [T577](#t577-results) single-row check still
+reports its original maximum of 2.93e-7 with a hook exchanging n
+between rows when batch size is two. The [T364](#t364-results) padding
+control has one row. The example lacks a measured padded batch.
+
+* Preserve the original configuration rejection and inventory.
+  Report available runtime prerequisites and the precise native
+  backend separately from the requested selectors. Re-evaluate the
+  publisher path when CUDA and the pinned external kernels are
+  available and the unmodified config accepts all three selections.
+* Compare block 31 on two distinct rows at 8 heads and widths
+  256/512. Carry actual C, n and m through 62 + 1 + 1 + 65 tokens.
+  Apply the [reviewed wrapper](#t364-results) padding to calls longer
+  than one, so the native backend sees 64 + 1 + 1 + 128. Use zero
+  Q/K/V and gates −25 and +25. Trim only padded outputs and compare
+  all states immediately against the unpadded FP64 recurrence. Use
+  the existing absolute bound of 1e-6. Record observed device and
+  dtypes, not a precision inferred from the autocast option.
+* Check live row swaps, state loss, dtype changes and incorrect
+  padding. Preserve earlier native results, both example graphs and
+  Model Evidence semantics. No general-purpose backend adapter.
+
+### T723 results
+
+Replayed the [pinned declaration](#t364-results) offline on the two
+T722 builds. Their installed `modeling_xlstm.py` files have the same
+SHA-256, `a9ffc422cc601b1551b73fafd57b559234d0dd7f54b0555a8200393ab868653b`.
+AutoConfig rejected the original chunkwise selector. Individual
+config probes also rejected the sequence and step selectors.
+`requested_runtime` in the [example](../examples/verify_xlstm.py)
+records the three rejected fields, unavailable CUDA and missing
+`xlstm`, `mlstm_kernels` and Triton modules. Both
+`requested_runtime.executed` and `requested_backend_verified` are
+false. The publisher kernel comparison is unavailable.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python examples/verify_xlstm.py out/xlstm-t723 --tracer "$BIN"
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python -m pytest -q tests/test_xlstm.py
+```
+
+`native_padded_batch` covers the final Transformers
+`xLSTMBackend` at block 31. Seed 731 generated separate synthetic
+projections and initial states for two rows. Both rows have the
+same valid lengths. Padding aligns the kernel calls to the chunk
+size and does not model a tokenizer mask. At each boundary, compare
+the valid output and the actual padded C, n and m with the unpadded
+FP64 recurrence. Each next call consumed the previous three returned
+tensors by identity. All four returned tensors had CPU FP32 storage
+throughout. The configured BF16 autocast option alone cannot establish
+the precision of internal operations.
+
+| Valid tokens | Positions passed | Observed native call | Output | C | n | m |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 62 | 64 | Chunkwise | 1.80e-8 | 7.44e-8 | 2.95e-7 | 3.37e-7 |
+| 1 | 1 | Step | 5.45e-9 | 7.44e-8 | 2.81e-7 | 1.70e-8 |
+| 1 | 1 | Step | 7.48e-9 | 6.56e-8 | 2.38e-7 | 1.48e-9 |
+| 65 | 128 | Chunkwise | 7.39e-9 | 1.08e-7 | 2.50e-7 | 4.19e-9 |
+
+The last four columns bound the measured maximum absolute errors
+on both builds. A Python call profiler observed two entries each
+to `mlstm_chunkwise_native_autograd` and
+`mlstm_recurrent_step_native` and no sequence kernel entry. Setting
+only the two padding forget logits in the first call to zero shifted
+m by approximately 1.386295, consistent with two log-sigmoid terms
+of −log(2). Output, C and n still passed the 1e-6 check at that
+boundary. Clearing just those gates would be missed by an output-only
+test.
+
+Both examples matched all 483 stored descriptors. Against T577 the
+prefill graphs and Model Evidence were byte-identical. Only five
+source line numbers changed on decode and all prior summary fields
+matched. The strict cohort remains 69/75.
+
+The five new tests failed first. Each build subsequently passed 260
+tests covering xLSTM, recurrent numerics, OpenELM and shared graph
+checks, plus Ruff and Pyright. With forward hooks at block 31, change
+one of four returned tensors at one of four boundaries. All 16 row
+swaps, 16 FP16 replacements and 16 missing tensors failed at the
+affected field and end position on each installation. Restoring each
+family of changes reproduced the original measurement.

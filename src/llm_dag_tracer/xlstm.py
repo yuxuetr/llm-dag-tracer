@@ -722,7 +722,7 @@ class NativeControl:
     elif cache is not None:
       raise ValueError("unexpected prefill cache summary")
 
-  def _cpu_inputs(self):
+  def _cpu_inputs(self, batch: int = 1):
     self._check_dispatch()
     rng = torch.Generator(device="cpu").manual_seed(731)
     chunk = self.model.config.chunk_size
@@ -730,7 +730,7 @@ class NativeControl:
     h, q, v = self._states[0]
 
     def draw(*shape):
-      return torch.randn(1, h, *shape, generator=rng, dtype=torch.float32, device="cpu") * 0.1
+      return torch.randn(batch, h, *shape, generator=rng, dtype=torch.float32, device="cpu") * 0.1
 
     inputs = (draw(length, q), draw(length, q), draw(length, v), draw(length), draw(length) + 2)
     initial = (draw(q, v), draw(q), draw(1))
@@ -759,15 +759,13 @@ class NativeControl:
         errors[end][name] = (a - b).abs().max().item()
     return errors
 
-  def compare_continuation(self) -> dict[int, dict[str, float]]:
-    """Compare each native backend with the same FP64 recurrence, including resumed states."""
-    inputs, initial = self._cpu_inputs()
+  @staticmethod
+  def _reference(inputs, initial, ends):
     q, k, v, incoming, forget = (x.double() for x in inputs)
     c, n, m = (x.double() for x in initial)
-    chunk = self.model.config.chunk_size
     reference = {}
     start = 0
-    for end in (chunk - 1, chunk, q.size(2)):
+    for end in ends:
       rows = []
       for t in range(start, end):
         # Log-domain gates keep the recurrent update stable without a kernel call.
@@ -783,6 +781,40 @@ class NativeControl:
         rows.append((query[..., None] * c).sum(-2) / (scale + _DECLARED["eps"]))
       reference[end] = (torch.stack(rows, dim=2), c, n, m)
       start = end
+    return reference
+
+  @staticmethod
+  def _errors(block, end, output, carry, expected, padding=0) -> dict[str, float]:
+    if not isinstance(carry, (tuple, list)) or len(carry) != 3:
+      raise ValueError(f"xLSTM block {block} state at {end} tokens requires C, n and m")
+    errors = {}
+    for name, actual, target in zip(
+      ("output", "C", "n", "m"), (output, *carry), expected, strict=True
+    ):
+      site = f"xLSTM block {block} {name} at {end} tokens"
+      shape = list(target.shape)
+      if name == "output":
+        shape[2] += padding
+      if (
+        not isinstance(actual, torch.Tensor)
+        or actual.device != target.device
+        or list(actual.shape) != shape
+        or actual.dtype != torch.float32
+      ):
+        raise ValueError(f"{site} requires CPU FP32 {shape}")
+      if name == "output" and padding:
+        actual = actual[:, :, :-padding]
+      delta = (actual.double() - target).abs().max().item()
+      if not math.isfinite(delta) or delta > 1e-6:
+        raise ValueError(f"{site} differs from FP64 recurrence by {delta}")
+      errors[name] = delta
+    return errors
+
+  def compare_continuation(self) -> dict[int, dict[str, float]]:
+    """Compare each native backend with the same FP64 recurrence, including resumed states."""
+    inputs, initial = self._cpu_inputs()
+    chunk = self.model.config.chunk_size
+    reference = self._reference(inputs, initial, (chunk - 1, chunk, inputs[0].size(2)))
 
     errors = {end: {} for end in reference}
     for i, block in enumerate(self.model.backbone.blocks):
@@ -791,18 +823,52 @@ class NativeControl:
       start = 0
       for end, expected in reference.items():
         output, carry = backend(*(x[:, :, start:end] for x in inputs), *carry)
-        for name, actual, target in zip(
-          ("output", "C", "n", "m"), (output, *carry), expected, strict=True
-        ):
-          site = f"xLSTM block {i} {name} at {end} tokens"
-          if actual.shape != target.shape or actual.dtype != torch.float32:
-            raise ValueError(f"{site} requires FP32 {list(target.shape)}")
-          delta = (actual.double() - target).abs().max().item()
-          if not math.isfinite(delta) or delta > 1e-6:
-            raise ValueError(f"{site} differs from FP64 recurrence by {delta}")
+        for name, delta in self._errors(i, end, output, carry, expected).items():
           errors[end][name] = max(errors[end].get(name, 0.0), delta)
         start = end
     return errors
+
+  def compare_padded_batch(self) -> dict:
+    """Emulate the publisher's padding with the native CPU backend, never the Triton kernels."""
+    inputs, carry = self._cpu_inputs(batch=2)
+    block = len(self.model.backbone.blocks) - 1
+    backend = self.model.backbone.blocks[block].mlstm_layer.mlstm_backend
+    chunk = self.model.config.chunk_size
+    ends = (chunk - 2, chunk - 1, chunk, inputs[0].size(2))
+    calls = []
+    start = 0
+    for end, expected in self._reference(inputs, carry, ends).items():
+      length = end - start
+      padding = 0 if length == 1 else -length % chunk
+      fields = [x[:, :, start:end] for x in inputs]
+      if padding:
+        pad = torch.nn.functional.pad
+        fields = [pad(x, (0, 0, 0, padding)) for x in fields[:3]] + [
+          pad(fields[3], (0, padding), value=-25),
+          pad(fields[4], (0, padding), value=25),
+        ]
+      output, carry = backend(*fields, *carry)
+      # The wrapper trims output positions but carries the state after the entire padded call.
+      errors = self._errors(block, end, output, carry, expected, padding)
+      calls.append(
+        {
+          "tokens": length,
+          "padded_tokens": output.size(2),
+          "dtypes": {
+            name: str(t.dtype).removeprefix("torch.")
+            for name, t in zip(errors, (output, *carry), strict=True)
+          },
+          "max_abs_error": errors,
+        }
+      )
+      start = end
+    return {
+      "backend": f"{type(backend).__module__}.{type(backend).__name__}",
+      "block": block,
+      "batch": inputs[0].size(0),
+      "device": str(inputs[0].device),
+      "calls": calls,
+    }
 
 
 class _Folded(torch.nn.Module):

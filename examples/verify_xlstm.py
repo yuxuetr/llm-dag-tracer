@@ -5,7 +5,12 @@ import json
 import subprocess
 import tarfile
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
+
+import torch
+from huggingface_hub.errors import StrictDataclassFieldValidationError
+from transformers import xLSTMConfig
 
 from llm_dag_tracer import write_graph_ir
 from llm_dag_tracer.xlstm import NativeControl
@@ -47,6 +52,14 @@ def main():
     or decode["cache"]["total_bytes_per_token"] != 0
   ):
     raise ValueError("native xLSTM evidence disagrees with the control")
+  rejected = []
+  for field, name in control.report["requested_kernels"].items():
+    try:
+      xLSTMConfig.from_dict({field: name})
+    except StrictDataclassFieldValidationError as exc:
+      if field not in str(exc):
+        raise
+      rejected.append(field)
   report = {
     **control.report,
     "scope": "native_control",
@@ -54,6 +67,15 @@ def main():
     "provenance": evidence["provenance"],
     "fixed_state_bytes": cache.fixed_state_bytes,
     "kv_bytes_per_token": cache.total_bytes_per_token,
+    "requested_runtime": {
+      "cuda_available": torch.cuda.is_available(),
+      "packages_found": {
+        name: find_spec(name) is not None for name in ("xlstm", "mlstm_kernels", "triton")
+      },
+      "rejected_selectors": rejected,
+      "executed": False,
+    },
+    "native_padded_batch": control.compare_padded_batch(),
     "synthetic_cpu_max_abs_error": control.compare_steps(),
     "all_blocks_fp64_max_abs_error": control.compare_continuation(),
   }

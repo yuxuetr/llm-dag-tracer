@@ -383,6 +383,72 @@ def test_every_native_backend_resumes_against_the_fp64_recurrence(native):
   assert native.report["requested_backend_verified"] is False
 
 
+def test_padded_batch_reports_live_backend_and_carried_states(native):
+  backend = native.model.backbone.blocks[-1].mlstm_layer.mlstm_backend
+  seen = []
+
+  def observe(module, args, result):
+    output, state = result
+    q, k, v, put, forget, *initial = args
+    if seen:
+      assert all(x is y for x, y in zip(initial, seen[-1][1], strict=True))
+    used = (62, 1, 1, 65)[len(seen)]
+    for x in (q, k, v):
+      assert not x[:, :, used:].count_nonzero()
+    assert (put[:, :, used:] == -25).all() and (forget[:, :, used:] == 25).all()
+    seen.append((tuple(output.shape), state))
+
+  with backend.register_forward_hook(observe):
+    report = native.compare_padded_batch()
+  assert [shape for shape, _ in seen] == [(2, 8, n, 512) for n in (64, 1, 1, 128)]
+  assert report["backend"] == "transformers.models.xlstm.modeling_xlstm.xLSTMBackend"
+  assert report["block"] == 31 and report["batch"] == 2 and report["device"] == "cpu"
+  assert not native.report["requested_backend_verified"]
+  assert [(c["tokens"], c["padded_tokens"]) for c in report["calls"]] == [
+    (62, 64),
+    (1, 1),
+    (1, 1),
+    (65, 128),
+  ]
+  for call in report["calls"]:
+    assert call["dtypes"] == dict.fromkeys(("output", "C", "n", "m"), "float32")
+    assert call["max_abs_error"].keys() == call["dtypes"].keys()
+    assert max(call["max_abs_error"].values()) < 1e-6
+
+
+@pytest.mark.parametrize(
+  "fault,site",
+  [
+    ("rows", "n at 62"),
+    ("precision", "C at 62"),
+    ("missing", "state at 62"),
+    ("padding", "m at 62"),
+  ],
+)
+def test_padded_batch_rejects_bad_handoffs(native, fault, site):
+  backend = native.model.backbone.blocks[-1].mlstm_layer.mlstm_backend
+
+  def damage(module, args, result):
+    output, (c, n, m) = result
+    if fault == "rows":
+      return output, (c, n.flip(0), m)
+    if fault == "precision":
+      return output, (c.half(), n, m)
+    return output, (c, n)
+
+  def erase_padding(module, args):
+    # Two zero forget logits subtract 2 log(2) from m while C and n remain normalized.
+    args[4][:, :, 62:] = 0
+
+  handle = (
+    backend.register_forward_pre_hook(erase_padding)
+    if fault == "padding"
+    else backend.register_forward_hook(damage)
+  )
+  with handle, pytest.raises(ValueError, match=f"block 31 {site}"):
+    native.compare_padded_batch()
+
+
 @pytest.mark.parametrize(
   "block,port,length", [(1, "output", 63), (2, "C", 1), (3, "n", 65), (31, "m", 65)]
 )

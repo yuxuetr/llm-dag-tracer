@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **2/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **3/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4143,9 +4143,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P478 — Produce the first configuration matrix
 
-**Progress** — **0/1 engine tasks complete** (T729). **P0**
+**Progress** — **1/1 engine tasks complete** (T729). **P0**
 
-- [ ] **T729** *(TODO)* T728. Emit per-component JSON for the nine dimensions and eight semantic fields using original declarations, effective defaults and independent official module checks. Reconcile the 1,666 historical positions separately from unresolved releases and additional fields such as RoPE scaling. Locate five unknown context limits in public captures and two in reference fixtures. Reject tokenizer substitutions and keep declared, tested and maximum context distinct.
+- [x] **T729** *(DONE)* T728. Emit per-component JSON for the nine dimensions and eight semantic fields using original declarations, effective defaults and independent official module checks. Reconcile the 1,666 historical positions separately from unresolved releases and additional fields such as RoPE scaling. Locate five unknown context limits in public captures and two in reference fixtures. Reject tokenizer substitutions and keep declared, tested and maximum context distinct. — Each build reproduced 1,061 direct and 158 supplemental matches, 440 inactive fields and seven unknowns. [T729](calibration/verification.md#t729-results).
 
 ## P479 — Verify task, layer and parameter fields
 

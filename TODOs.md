@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **8/16 tasks complete** (T758–T773).
-The six P0 checks, attention fields and expert routing are complete.
-Next check recurrent and hybrid inference settings. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **9/16 tasks complete** (T758–T773).
+The six P0 checks and field audits through recurrent state are complete.
+Next check rotary behavior and context limits. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4578,9 +4578,9 @@ in [verification.md](calibration/verification.md).
 
 ## P515 — Verify recurrent and hybrid configuration fields
 
-**Progress** — **0/1 engine tasks complete** (T766). **P1**
+**Progress** — **1/1 engine tasks complete** (T766). **P1**
 
-- [ ] **T766** *(TODO)* T763–T765. Resolve each family's state dimension, expansion, convolution kernel and bias, time-step rank, grouping, chunk size and precision settings where applicable. Match full-depth state shapes, update edges and fixed cache bytes. Check row 58's linear attention head counts, widths and layer schedule. Reject exchanged state axes or changed schedules with unchanged totals. Distinguish initialization settings from inference work.
+- [x] **T766** *(DONE)* T763–T765. Resolve each family's state dimension, expansion, convolution kernel and bias, time-step rank, grouping, chunk size and precision settings where applicable. Match full-depth state shapes, update edges and fixed cache bytes. Check row 58's linear attention head counts, widths and layer schedule. Reject exchanged state axes or changed schedules with unchanged totals. Distinguish initialization settings from inference work. — Both builds matched 143 comparisons over 584 layers and 1,144 fixed planes on 16 releases. Rejected 26 edits, including ten equal-count schedule changes. Five overridden and three stored settings are separate from inference. [T766](calibration/verification.md#t766-results).
 
 ## P516 — Check positional behavior at effective limits
 

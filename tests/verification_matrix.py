@@ -27,6 +27,7 @@ from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
 from llm_dag_tracer.semantics import PARTIAL_ROTARY_FAMILIES, check_paths
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
+  _RECURRENT_FAMILIES,
   _config_scope,
   _field_evidence,
   _known_field,
@@ -242,6 +243,32 @@ def missing_architecture(component: str):
     }
 
 
+def check_non_rotary(model, graph):
+  """Reject alternate rotary paths even if they add no trainable parameters."""
+
+  def marker(name):
+    return any(part in name.lower() for part in ("rotary", "rope", "inv_freq"))
+
+  positions = {n.id for n in graph.nodes if n.label == "position_ids"}
+  if (
+    graph.model.rope_scaling is not None
+    or any(
+      marker(name) or marker(type(m).__name__) or getattr(m, "rotary_emb", None) is not None
+      for name, m in model.named_modules(remove_duplicate=False)
+    )
+    or any(marker(name) for name, _ in model.named_buffers())
+    or any(
+      marker(n.namespace)
+      or marker(n.op)
+      or marker(n.label)
+      or n.op in ("aten.cos.default", "aten.sin.default", "aten.polar.default")
+      or any(t.source_node_id in positions for t in n.inputs)
+      for n in graph.nodes
+    )
+  ):
+    raise ValueError(f"unexpected rotary or position path in {graph.trace.mode}")
+
+
 def effective_rotary(config, doc, model, runtime, fields):
   """Keep the absent declaration separate from what the paired paths actually use."""
   item = doc["components"][0]
@@ -253,29 +280,58 @@ def effective_rotary(config, doc, model, runtime, fields):
     or original["comparisons"][0]["reason"] != "missing_declaration"
   ):
     return original
-  # attention_geometry checks the folded Q/K paths, layer ownership and
-  # the official CPU module against an independent phase grid on each call.
-  paths = [
-    r
-    for r in runtime
-    if r["group"] == "paths" and r["component"] == item["id"] and r["field"] == "attention_geometry"
-  ]
-  profiles = [r["profile"] for r in paths]
-  if (
-    len(paths) != 2
-    or {p["mode"] for p in profiles} != {"prefill", "decode"}
-    or profiles != [profile(t) for t in item["traces"]]
-    or any(
-      r["status"] != "verified"
-      or r["comparisons"][0]["source"] != "framework_model:attention_geometry"
-      for r in paths
-    )
-  ):
+  profiles = [profile(t) for t in item["traces"]]
+  if len(profiles) != 2 or {p["mode"] for p in profiles} != {"prefill", "decode"}:
     return original
+
+  def proved(field, source, *, decode_only=False):
+    rows = [r for r in runtime if r["field"] == field and r["component"] == item["id"]]
+    required = [p for p in profiles if not decode_only or p["mode"] == "decode"]
+    return [r["profile"] for r in rows] == required and all(
+      r["status"] == "verified" and r["comparisons"][0]["source"] == source for r in rows
+    )
+
   cfg = model.config
+  family = cfg.model_type
+  recurrent = family in _RECURRENT_FAMILIES
+  if not proved("seq_len", "GraphIR"):
+    return original
+  if recurrent:
+    # RWKV checks the prefill owners and residuals but only decode consumes history.
+    state = "rwkv_state" if family == "rwkv" else "selective_state"
+    if not proved(state, "framework_model:recurrent_geometry", decode_only=family == "rwkv"):
+      return original
+  elif not proved("attention_geometry", "framework_model:attention_geometry"):
+    return original
   params = getattr(cfg, "rope_parameters", None)
   arch = item["architecture"]
   scaling = arch.get("rope_scaling")
+  metadata = {
+    "input": "null" if "rope_scaling" in config else "omitted",
+    "scope": "effective",
+    "declaration": original["comparisons"][0],
+    "profiles": profiles,
+  }
+  if recurrent or family in ("nemotron_h", "zamba"):
+    # Zamba declares a base, but its shared attention consumes unrotated Q/K.
+    if (
+      params is not None
+      or scaling is not None
+      or "partial_rotary_factor" in config
+      or fields["layer_types"]["status"] != "verified"
+      or fields["rope_theta"]["status"] != ("verified" if family == "zamba" else "not_applicable")
+    ):
+      return original
+    reason = "recurrent_stack" if recurrent else "non_rotary_attention"
+    proof = dict(
+      original["comparisons"][0],
+      status="not_applicable",
+      reason=reason,
+      source="framework_model:" + type(model).__name__,
+      pointer="blocks" if family == "rwkv" else "layers",
+      evidence={"state": "not_applicable", "reason": reason},
+    )
+    return dict(original, status="not_applicable", reason=reason, comparisons=[proof], **metadata)
   if not isinstance(params, dict) or params.get("rope_type") != "default":
     return original
   partial = cfg.model_type in PARTIAL_ROTARY_FAMILIES
@@ -332,13 +388,7 @@ def effective_rotary(config, doc, model, runtime, fields):
       "framework_model:" + type(rotary).__name__,
       "rotary_emb/inv_freq",
     )
-  return dict(
-    result,
-    input="null" if "rope_scaling" in config else "omitted",
-    scope="effective",
-    declaration=original["comparisons"][0],
-    profiles=profiles,
-  )
+  return dict(result, **metadata)
 
 
 def architecture(config: dict, doc: dict, index: int, *, runtime: list[dict] | None = None):
@@ -692,6 +742,8 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
       yield cell(doc, "text", "trace", [row], profile=scope)
     attention = attention_geometry(model, graph)
     recurrent = recurrent_geometry(model, graph)
+    if config["model_type"] in _RECURRENT_FAMILIES | {"nemotron_h", "zamba"}:
+      check_non_rotary(model, graph)
     arch = item["architecture"]
     if arch.get("num_attention_heads"):
       expected = (

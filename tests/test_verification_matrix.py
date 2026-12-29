@@ -448,6 +448,54 @@ def test_partial_rotary_width_and_evidence(factor):
   assert scaling() == good
 
 
+def test_recurrent_inactivity_needs_both_paths_and_full_inventory():
+  import torch
+  from recurrent_numerics import tiny_config
+
+  cfg = tiny_config("mamba").to_dict()
+  cfg["architectures"] = ["MambaForCausalLM"]
+  raw, doc, _, graphs = causal_capture(cfg)
+  config = json.loads(raw)
+  item = doc["components"][0]
+  for layer in item["layers"]:
+    layer["type"] = "linear_attention"
+  item["architecture"]["max_position_embeddings"] = None
+  doc["evidence"]["/components/0/architecture/max_position_embeddings"] = {
+    "state": "unknown",
+    "reason": "unavailable_metadata",
+  }
+  inventory = "/components/0/parameters/breakdown"
+  doc["evidence"][inventory] = {"state": "known", "sources": [{"kind": "framework_model"}]}
+  runtime = list(matrix.runtime_cells(config, doc, graphs))
+
+  def scaling(paths):
+    rows = matrix.architecture(config, doc, 0, runtime=paths)
+    return next(r for r in rows if r["field"] == "rope_scaling")
+
+  inactive = scaling(runtime)
+  assert inactive["status"] == "not_applicable"
+  assert inactive["declaration"]["status"] == "unknown"
+  assert inactive["comparisons"][0]["evidence"]["state"] == "not_applicable"
+  assert scaling([r for r in runtime if r["profile"]["mode"] == "decode"])["status"] == "unknown"
+  model = matrix.full_model(config)
+  graph = matrix.GraphIR.model_validate_json(graphs["decode"])
+  model.backbone.layers[-1].mixer.register_buffer("inv_freq", torch.ones(4))
+  with pytest.raises(ValueError, match="rotary"):
+    matrix.check_non_rotary(model, graph)
+  model = matrix.full_model(config)
+  matrix.check_non_rotary(model, graph)
+  position = next(n for n in graph.nodes if n.label == "position_ids")
+  changed = graph.model_copy(deep=True)
+  next(n for n in changed.nodes if n.inputs).inputs[0].source_node_id = position.id
+  with pytest.raises(ValueError, match="position"):
+    matrix.check_non_rotary(model, changed)
+  next(n for n in graph.nodes if n.inputs).op = "aten.sin.default"
+  with pytest.raises(ValueError, match="rotary"):
+    matrix.check_non_rotary(model, graph)
+  del doc["evidence"][inventory]
+  assert scaling(runtime)["status"] == "unknown"
+
+
 def test_cache_child_evidence_has_priority(capture):  # noqa: F811
   raw, doc, _, graphs = capture
   path = "/components/0/traces/0/cache/per_layer_elems_per_token/0"

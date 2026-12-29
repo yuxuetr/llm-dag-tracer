@@ -22438,3 +22438,24 @@ without changing its width failed for all 24 Q/K tails, including empty
 ones. Reducing the factor by 0.01 failed on all paths. Restoring each
 graph passed. The matrix also rejects a Boolean fraction and withholds
 credit when the fraction loses its source.
+
+### T747 results
+
+Run the T746 test command and replay rows 40, 60–64, 66 and 69 from
+T738. Each build passed 73 tests and Pyright. The eight scaling cells
+changed from unknown to inactive against T746. 476 checks remain open.
+
+For Mamba, Falcon Mamba and RWKV the verified inventory and recurrent
+paths own the entire stack. RWKV checks the prefill residuals and time
+mixing owners, then checks history consumption on decode. Its batch 2
+and 3 mismatches are separate. Nemotron-H and Zamba bind every original
+layer to its attention or recurrent owner. Both shared and unshared
+attention pass unrotated Q/K to the cache and attention paths. Zamba
+retains its declared base 10000. Its available rotary helper is unused.
+No captured position input has a consumer on these paths.
+
+For each of the 16 captures per build, adding a hidden inverse-frequency
+buffer to the last block failed the check. Removing either profile
+withheld credit. The clean controls passed after restoration. The small
+Mamba control also rejects a hidden sine, a new position consumer and
+the loss of independent parameter inventory evidence.

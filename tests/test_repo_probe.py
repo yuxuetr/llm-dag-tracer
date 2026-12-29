@@ -632,6 +632,14 @@ def test_sharded_safetensors_folded_layer_remap_moe_unstacked_and_mtp_extra(
   assert audit.lm_head_tied is False
 
 
+@pytest.mark.parametrize("bad", [[1, True], [2, "3"], [3, None], -1, False, 1.5, []])
+def test_generation_rejects_invalid_stop_sets(bad):
+  with pytest.raises(ValueError, match="eos_token_id"):
+    parse_generation_info({"eos_token_id": bad})
+  assert parse_generation_info({"eos_token_id": None}).eos_token_id == []
+  assert parse_generation_info({"eos_token_id": [0, 2]}).eos_token_id == [0, 2]
+
+
 def test_p1_auxiliary_metadata_parsers_and_sentinel_sanitization() -> None:
   pre = parse_preprocessor_info(
     {

@@ -1265,6 +1265,22 @@ the limit when probing the configured context. They cannot establish
 an extended context or long-sequence quality. `rebuild_at_lengths` reports
 token counts from a separate Phi generation input check.
 
+For [generation settings and token IDs](calibration/verification.md#t769-results)
+use the same graphs and the offline Hub snapshots listed in
+[`generation-pins.json`](tests/fixtures/generation-pins.json).
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --generation > generation.json
+```
+
+Compare `constructor`, the pinned `generation` file and the settings
+Transformers prepares in `effective`. A `constructor_only` row has no
+verified generation file. Tokenizer checks need an unambiguous special
+token ID for each named role. The primary EOS and the ordered list of
+stop IDs are separate checks. The command exits 1 for missing evidence
+or mismatches. The repository probe rejects malformed stop lists as a
+whole, including booleans, negative IDs and empty lists.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

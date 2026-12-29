@@ -23600,3 +23600,54 @@ python -m pytest -q tests/test_verification_matrix.py tests/test_checkpoint_coho
   tests/test_sharded_headers.py::test_dots1_separate_release --tb=short --show-capture=no
 pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/{checkpoint_cohort,matrix_report,verification_matrix,test_sharded_headers,test_verification_matrix}.py
 ```
+
+### T769 results
+
+Use the [T764](#t764-results) graph roots and the same 69 pins on
+Transformers 5.26.0 and 5.28.0.dev0. Each build checks both authenticated
+profiles, both vocabulary axes on the full meta model and generation
+preparation on CPU. No logits or text were sampled.
+
+```sh
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$EXPANSION_CACHE/../graphs" \
+  --generation > generation.json  # expect 1 with the recorded offline inventory
+python -m pytest -q tests/test_generation_fields.py tests/test_repo_probe.py tests/test_attention_fields.py
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" src/llm_dag_tracer/repo_probe.py \
+  tests/{generation_fields,test_generation_fields,attention_fields,test_repo_probe}.py
+```
+
+For the side files, use only the Hub cache at the exact revision,
+including for expansion rows. At capture, the Git blob ID of each
+side file matched its cache target. The [pins](../tests/fixtures/generation-pins.json)
+bind each SHA-256 to the repository, revision and raw config digest.
+Missing files stay unknown. Unlisted files receive no credit.
+
+| Check | Verified | Unknown | Scope |
+| --- | ---: | ---: | --- |
+| Vocabulary | 138 | 0 | Input rows and output rows independently, logits width on both paths |
+| Constructor BOS, EOS, PAD | 206 | 1 | 158 declarations including nulls and 48 framework defaults. No PAD field on row 60 |
+| Generation file | 10 | 59 | 54 explicit settings across rows 09, 13, 38, 47, 48, 52, 53, 58, 60 and 69 |
+| Tokenizer roles | 15 | 192 | 2 BOS, 7 primary EOS and 6 PAD IDs from named special tokens |
+
+Both builds gave identical checks and prepared values. Of 621 separate
+checks, 369 passed and 252 lack evidence. No T757 verdict changes.
+Eleven tokenizer configs include row 14 alongside the ten generation
+rows. Missing files account for 174 unknown roles. Eleven roles lack a
+numeric mapping, six are null and one is absent. No tokenizer vocabulary
+or special token file was available to extend these mappings.
+
+The generation file replaces the constructor settings for this check.
+On row 60 the model EOS is 0 and the generation EOS is 2. Prepared PAD
+falls back to 2. Rows 47, 48, 52, 53 and 58 preserve the ordered stops
+`[151645, 151643]` with BOS and PAD both 151643. A null tokenizer BOS
+gives no ID evidence. The prepared framework defaults, including
+`max_length`, do not establish release settings or a context bound.
+
+Previously seven malformed stop sets produced empty or partial lists.
+The parser now rejects them. For both builds, changing the last stop ID
+on copies of all ten files and substituting a different pinned tokenizer
+on all eleven failed digest checks. Removing each file and restoring it
+gave missing and original evidence respectively. Synthetic tests also
+exercise a changed primary stop, nulls, ambiguous names, out-of-range
+IDs and independent changes to each vocabulary axis. Both builds passed
+66 tests and Pyright. Ruff passed.

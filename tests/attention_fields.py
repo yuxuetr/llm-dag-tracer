@@ -9,6 +9,7 @@ from pathlib import Path
 
 import transformers
 from config_inventory import pinned_cases, read_config
+from generation_fields import generation_fields
 from generative_cohort import PUBLIC_REQUESTS
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_report import trace_dtype, view
@@ -322,6 +323,13 @@ if __name__ == "__main__":
   scope = parser.add_mutually_exclusive_group()
   parser.set_defaults(inspect=attention_fields)
   scope.add_argument(
+    "--generation",
+    dest="inspect",
+    action="store_const",
+    const=generation_fields,
+    help="audit vocabulary bounds, token identities and generation settings",
+  )
+  scope.add_argument(
     "--routers",
     dest="inspect",
     action="store_const",
@@ -356,6 +364,8 @@ if __name__ == "__main__":
       c.get("scope") == "stored_only" for row in result["cases"] for c in row["checks"].values()
     )
   print(json.dumps(result, allow_nan=False, sort_keys=True))
+  if args.inspect is generation_fields:
+    raise SystemExit(int(result["counts"] != {"verified": 621}))
   if args.inspect is position_fields:
     raise SystemExit(int(result["counts"] != {"verified": 129}))
   if args.inspect is recurrent_fields:

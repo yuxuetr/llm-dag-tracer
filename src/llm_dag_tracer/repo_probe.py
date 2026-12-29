@@ -2103,14 +2103,14 @@ def _float_list(val: Any) -> list[float]:
   return []
 
 
-def _int_id_list(val: Any) -> list[int]:
-  if isinstance(val, bool) or val is None:
+def _int_id_list(val: Any, field: str) -> list[int]:
+  if val is None:
     return []
-  if isinstance(val, int):
-    return [val]
-  if isinstance(val, list):
-    return [x for x in val if isinstance(x, int) and not isinstance(x, bool)]
-  return []
+  ids = val if isinstance(val, list) else [val]
+  # Filtering a malformed stop list silently changes generation behavior.
+  if not ids or any(type(x) is not int or x < 0 for x in ids):
+    raise ValueError(f"invalid {field}")
+  return ids
 
 
 def _unwrap_token_str(val: Any) -> str | None:
@@ -2167,6 +2167,9 @@ def parse_preprocessor_info(data: dict[str, Any], *, source_file: str) -> Prepro
 def parse_generation_info(data: dict[str, Any]) -> GenerationInfo:
   """Parses generation_config.json into GenerationInfo."""
   do_sample = data.get("do_sample")
+  pad = data.get("pad_token_id")
+  if pad is not None and (type(pad) is not int or pad < 0):
+    raise ValueError("invalid pad_token_id")
   return GenerationInfo(
     do_sample=do_sample if isinstance(do_sample, bool) else None,
     temperature=_opt_float(data.get("temperature")),
@@ -2175,9 +2178,9 @@ def parse_generation_info(data: dict[str, Any]) -> GenerationInfo:
     repetition_penalty=_opt_float(data.get("repetition_penalty")),
     max_new_tokens=_opt_int(data.get("max_new_tokens")),
     max_length=_opt_int(data.get("max_length")),
-    bos_token_id=_int_id_list(data.get("bos_token_id")),
-    eos_token_id=_int_id_list(data.get("eos_token_id")),
-    pad_token_id=_opt_int(data.get("pad_token_id")),
+    bos_token_id=_int_id_list(data.get("bos_token_id"), "bos_token_id"),
+    eos_token_id=_int_id_list(data.get("eos_token_id"), "eos_token_id"),
+    pad_token_id=pad,
   )
 
 

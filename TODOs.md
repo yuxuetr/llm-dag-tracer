@@ -3,10 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **15/16 tasks complete** (T758–T773).
-Checks through the additional request profiles are complete.
-Next rebuild both matrices and reconcile coverage. Keep new
-fields and requests separate from the 476 open at T757.
+[P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
+[T773 results](calibration/verification.md#t773-results) — All 5,995 native
+cells reproduced, with 476 still open. Separate configuration checks
+leave 291 raw leaves for review. Additional requests verified 142/143.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
@@ -4620,9 +4620,9 @@ in [verification.md](calibration/verification.md).
 
 ## P522 — Rebuild both matrices and reconcile coverage
 
-**Progress** — **0/1 engine tasks complete** (T773). **P2**
+**Progress** — **1/1 engine tasks complete** (T773). **P2**
 
-- [ ] **T773** *(TODO)* T758–T772. Repeat the [T757 audit](calibration/verification.md#t757-results) twice per build using locked dependencies and the local Transformers checkout at `/Users/hal/build/google-ai/transformers`. Record actual imports and revisions. Reconcile all 5,995 original keys, including the 476 open, with changes explained per release and field. List additions and regressions separately. Report configuration completeness, architecture accuracy, parameter accuracy, path coverage and compute coverage with explicit numerators, denominators and exclusions. Retain the six blockers, gated exclusion, references and numerical controls separately. Repeat Python, Rust, standalone reader, mutation and drift checks and document reproduction commands.
+- [x] **T773** *(DONE)* T758–T772. Repeat the [T757 audit](calibration/verification.md#t757-results) twice per build using locked dependencies and the local Transformers checkout at `/Users/hal/build/google-ai/transformers`. Record actual imports and revisions. Reconcile all 5,995 original keys, including the 476 open, with changes explained per release and field. List additions and regressions separately. Report configuration completeness, architecture accuracy, parameter accuracy, path coverage and compute coverage with explicit numerators, denominators and exclusions. Retain the six blockers, gated exclusion, references and numerical controls separately. Repeat Python, Rust, standalone reader, mutation and drift checks and document reproduction commands. — Both builds repeated byte for byte. All original cells matched T757, with no verdict changes. Each build passed 3,710 Python and 93 Rust integration tests. Standalone Rust passed 51 tests. [T773](calibration/verification.md#t773-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **11/12 tasks complete** (T727–T738).
-Build an offline verification matrix for each pinned model, field and
-execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
+[P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
+See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
+and [offline field queries](README.md#per-release-field-verification).
 
 [P452–P475](#p452p475-design-and-acceptance) — **24/24 tasks complete** (T703–T726).
 See the [final audit and unresolved native cases](calibration/verification.md#t726-results).
@@ -4197,9 +4197,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P487 — Audit both builds and publish reproduction steps
 
-**Progress** — **0/1 engine tasks complete** (T738). **P1**
+**Progress** — **1/1 engine tasks complete** (T738). **P1**
 
-- [ ] **T738** *(TODO)* T737. Rebuild from clean offline inputs on the locked and pinned source environments. Repeat T726, reconcile all populations above and independently recount each status from emitted cells. Check deterministic reruns within each build, explain cross-build deltas, exercise tampering and restoration, and run Python, Rust and reader compatibility gates. List remaining gaps by release, field, cause and evidence needed to resolve them.
+- [x] **T738** *(DONE)* T737. Rebuild from clean offline inputs on the locked and pinned source environments. Repeat T726, reconcile all populations above and independently recount each status from emitted cells. Check deterministic reruns within each build, explain cross-build deltas, exercise tampering and restoration, and run Python, Rust and reader compatibility gates. List remaining gaps by release, field, cause and evidence needed to resolve them. — Both builds verified 5,248/6,306 applicable public cells with 69/75 native passes. All 3,573 test IDs matched per build. [T738](calibration/verification.md#t738-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

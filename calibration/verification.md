@@ -24140,3 +24140,28 @@ to each partial factor separately. All 45 edits failed at their source
 on each build. Restoring the inputs reproduced the selector tables.
 Excluding those tables, the two additional rebuild observations were
 the only differences from the T767 cases.
+
+### T777 results
+
+Run `python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --routers`
+on both [T773](#t773-results) builds. All 7,672 original comparisons
+and their 52 stored-only observations matched [T765](#t765-results).
+The 13 releases declaring placement controls have 666 original
+routed layers with graph sites in both modes.
+
+The separate `selectors` results contain 18 inputs to placement.
+Six first-layer prefixes govern DeepSeek and Dots1, one governs
+LFM2-MoE, and the Qwen releases declare six sparse steps and five
+exception lists. Rows 09, 12–15 and 59 also retain `moe_layer_freq`
+without using it to choose layers. Increment each integer independently
+or replace each empty exception list with `[0]`, keeping the original
+config object and layer positions fixed. All 24 edits were detected
+and restored on both builds, including six with unchanged positions.
+
+Run `python -m pytest -q tests/test_router_fields.py tests/test_config.py -k 'router_fields or expert_schedule or deepseek_active_parameters or sparse_schedule'`.
+Each build passed 30 tests. With a synthetic sparse step of two,
+adding layer zero to the exception list leaves the routed positions
+unchanged at 1 and 3. The list comparison still fails. The same step
+as an extra argument in DeepSeek V2 and Dots1 previously hid layer
+two from the expected schedule. A DeepSeek V3.2 explicit list takes
+precedence over the prefix, tested separately from the release pin.

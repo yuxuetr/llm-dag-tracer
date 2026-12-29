@@ -64,6 +64,74 @@ def test_grouped_policy_uses_original_layers(routers):
   assert router_fields(raw, model, graphs) == clean
 
 
+def test_unrelated_switches_cannot_select_deepseek_or_dots_layers(routers):
+  raw, _, graphs = routers
+  config = dict(raw, decoder_sparse_step=2, moe_layer_freq=2)
+  model = full_model(config).eval()
+  result = router_fields(config, model, graphs)
+  schedule = result["checks"]["sparse_layers"]
+  assert schedule["expected"] == schedule["observed"] == [1, 2, 3]
+  assert schedule["source"] == ["/num_hidden_layers", "/first_k_dense_replace"]
+  selectors = result["selectors"]
+  assert selectors["first_k_dense_replace"]["scope"] == "inference"
+  for key in ("decoder_sparse_step", "moe_layer_freq"):
+    assert selectors[key]["scope"] == "stored_only"
+    changed = router_fields(dict(config, **{key: 1}), model, graphs)
+    assert changed["selectors"][key]["status"] == "mismatch"
+    assert changed["checks"] == result["checks"]
+
+
+def test_qwen_exception_is_checked_even_when_the_layer_is_already_dense():
+  from test_cache_profiles import tiny
+
+  raw: dict = dict(
+    tiny("qwen3_moe"),
+    architectures=["Qwen3MoeForCausalLM"],
+    num_hidden_layers=4,
+    num_experts=4,
+    num_experts_per_tok=2,
+    moe_intermediate_size=32,
+    decoder_sparse_step=2,
+    mlp_only_layers=[],
+    norm_topk_prob=True,
+  )
+  model = full_model(raw).eval()
+  graphs = [
+    trace_model(model.config, mode="prefill", seq_len=8, enrich=False),
+    trace_model(model.config, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  clean = router_fields(raw, model, graphs)
+  schedule = clean["checks"]["sparse_layers"]
+  assert schedule["expected"] == schedule["observed"] == [1, 3]
+  assert clean["selectors"]["mlp_only_layers"]["status"] == "verified"
+  same = router_fields(dict(raw, mlp_only_layers=[0]), model, graphs)
+  assert same["checks"]["sparse_layers"] == schedule
+  assert same["selectors"]["mlp_only_layers"]["status"] == "mismatch"
+  assert same["selectors"]["decoder_sparse_step"] == clean["selectors"]["decoder_sparse_step"]
+  changed = router_fields(dict(raw, mlp_only_layers=[3]), model, graphs)
+  assert changed["checks"]["sparse_layers"]["status"] == "mismatch"
+  with pytest.raises(ValueError, match="mlp_only_layers"):
+    router_fields(dict(raw, mlp_only_layers=[False]), model, graphs)
+  assert router_fields(raw, model, graphs) == clean
+
+
+def test_v32_explicit_list_overrides_generated_prefix():
+  from router_fields import expert_schedule
+  from test_generative_cohort import indexed_config
+
+  cfg = indexed_config(mlp_layer_types=["sparse", "dense"])
+  raw = cfg.to_dict()
+  schedule, checks = expert_schedule(raw, cfg, [0])
+  assert schedule == [0]
+  assert checks["mlp_layer_types"]["scope"] == "inference"
+  assert checks["first_k_dense_replace"]["scope"] == "overridden"
+  assert checks["first_k_dense_replace"]["status"] == "verified"
+  edited = dict(raw, mlp_layer_types=["dense", "sparse"])
+  assert expert_schedule(edited, cfg, [0])[1]["mlp_layer_types"]["status"] == "mismatch"
+  with pytest.raises(ValueError, match="mlp_layer_types"):
+    expert_schedule(dict(raw, mlp_layer_types=["dense"]), cfg, [0])
+
+
 def test_late_router_and_decode_only_faults(routers, monkeypatch):
   raw, model, graphs = routers
   clean = router_fields(raw, model, graphs)

@@ -1245,6 +1245,10 @@ python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --rout
 ```
 
 `checks.sparse_layers` lists the original zero-based router positions.
+The [placement selectors](calibration/verification.md#t777-results)
+compare each prefix, step and exception list to its effective value.
+Check `selector_counts` separately. Equal positions can conceal
+different arguments.
 Look up a field such as `checks["3/topk_group"]` and the matching
 `representatives["3"]` for the prefill and decode sites. The
 `stored_only` count identifies settings retained by the module with

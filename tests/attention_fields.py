@@ -385,6 +385,10 @@ if __name__ == "__main__":
     compute=args.compute,
   )
   result["matrix_sha256"] = hashlib.sha256(original).hexdigest()
+  if args.inspect in (position_fields, router_fields):
+    result["selector_counts"] = dict(
+      Counter(c["status"] for row in result["cases"] for c in row["selectors"].values())
+    )
   if args.inspect is router_fields:
     result["stored_only"] = sum(
       c.get("scope") == "stored_only" for row in result["cases"] for c in row["checks"].values()
@@ -397,9 +401,17 @@ if __name__ == "__main__":
   if args.inspect is generation_fields:
     raise SystemExit(int(result["counts"] != {"verified": 621}))
   if args.inspect is position_fields:
-    raise SystemExit(int(result["counts"] != {"verified": 129}))
+    raise SystemExit(
+      int(result["counts"] != {"verified": 129} or result["selector_counts"] != {"verified": 45})
+    )
   if args.inspect is recurrent_fields:
     raise SystemExit(int(result["counts"] != {"verified": 143}))
   if args.inspect is router_fields:
-    raise SystemExit(int(result["counts"] != {"verified": 7672} or result["stored_only"] != 52))
+    raise SystemExit(
+      int(
+        result["counts"] != {"verified": 7672}
+        or result["stored_only"] != 52
+        or result["selector_counts"] != {"verified": 24}
+      )
+    )
   raise SystemExit(int(result["counts"] != {"verified": 308}))

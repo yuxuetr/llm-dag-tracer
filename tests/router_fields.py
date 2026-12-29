@@ -40,6 +40,74 @@ def graph_policy(graph: GraphIR, site: str) -> dict:
   return result
 
 
+def expert_schedule(raw: dict, cfg, routed: list[int]) -> tuple[list[int], dict]:
+  """Derive positions only from the controls used by this decoder family."""
+  family = cfg.model_type
+  depth = raw["num_hidden_layers"]
+  if type(depth) is not int or depth != cfg.num_hidden_layers:
+    raise ValueError("wrong router depth")
+  inputs = set()
+  explicit = family == "deepseek_v32" and raw.get("mlp_layer_types") is not None
+  if explicit:
+    inputs.add("mlp_layer_types")
+    kinds = raw["mlp_layer_types"]
+    if (
+      not isinstance(kinds, list)
+      or len(kinds) != depth
+      or any(kind not in ("dense", "sparse") for kind in kinds)
+    ):
+      raise ValueError("invalid mlp_layer_types")
+    schedule = [i for i, kind in enumerate(kinds) if kind == "sparse"]
+  elif family in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1", "lfm2_moe"):
+    prefix = "num_dense_layers" if family == "lfm2_moe" else "first_k_dense_replace"
+    inputs.add(prefix)
+    start = raw.get(prefix, getattr(type(cfg), prefix))
+    if type(start) is not int or start < 0:
+      raise ValueError(f"invalid {prefix}")
+    schedule = list(range(start, depth))
+  elif family in ("qwen2_moe", "qwen3_moe", "qwen3_next"):
+    inputs.update(("decoder_sparse_step", "mlp_only_layers"))
+    step = raw.get("decoder_sparse_step", type(cfg).decoder_sparse_step)
+    dense = raw.get("mlp_only_layers")
+    if dense is None:
+      dense = []
+    if type(step) is not int or step <= 0:
+      raise ValueError("invalid decoder_sparse_step")
+    if not isinstance(dense, list) or any(type(i) is not int or not 0 <= i < depth for i in dense):
+      raise ValueError("invalid mlp_only_layers")
+    schedule = [i for i in range(depth) if i not in dense and (i + 1) % step == 0]
+  else:
+    schedule = list(range(depth))
+  selectors = {}
+  for key in (
+    "first_k_dense_replace",
+    "num_dense_layers",
+    "decoder_sparse_step",
+    "mlp_only_layers",
+    "mlp_layer_types",
+    "moe_layer_freq",
+  ):
+    if key not in raw or raw[key] is None:
+      continue
+    scope = "inference" if key in inputs else "stored_only"
+    if explicit and key == "first_k_dense_replace":
+      scope = "overridden"
+    observed = getattr(cfg, key, None)
+    status = "verified"
+    if observed is None or (scope == "inference" and schedule != routed):
+      status = "unknown"
+    if observed is not None and not verify._same_value(raw[key], observed, ""):
+      status = "mismatch"
+    selectors[key] = {
+      "source": "/" + key,
+      "expected": raw[key],
+      "observed": observed,
+      "status": status,
+      "scope": scope,
+    }
+  return schedule, selectors
+
+
 def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
@@ -62,7 +130,7 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       g.summary.param_breakdown and g.summary.param_breakdown.moe_routed for g in graphs
     ):
       raise ValueError("undeclared router")
-    return {"excluded": "no expert router", "checks": {}}
+    return {"excluded": "no expert router", "checks": {}, "selectors": {}}
   if not has_router:
     raise ValueError("missing router")
   if "n_shared_experts" in raw and any(
@@ -76,18 +144,7 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   role = "router" if granite else "gate"
   layers = model.model.layers
   routed = [i for i, layer in enumerate(layers) if hasattr(getattr(layer, branch), "experts")]
-  start = raw.get("first_k_dense_replace", raw.get("num_dense_layers", 0))
-  step = raw.get("decoder_sparse_step", 1)
-  dense = raw.get("mlp_only_layers", [])
-  if type(start) is not int or not 0 <= start < len(layers) or type(step) is not int or step <= 0:
-    raise ValueError("invalid router schedule")
-  if not isinstance(dense, list) or any(
-    type(i) is not int or not 0 <= i < len(layers) for i in dense
-  ):
-    raise ValueError("invalid dense exceptions")
-  schedule = [
-    i for i in range(start, raw["num_hidden_layers"]) if (i + 1) % step == 0 and i not in dense
-  ]
+  schedule, selectors = expert_schedule(raw, cfg, routed)
   checks = {}
 
   def compare(name, expected, observed, source, *, module=None):
@@ -103,17 +160,7 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
     "sparse_layers",
     schedule,
     routed,
-    [
-      f"/{k}"
-      for k in (
-        "num_hidden_layers",
-        "first_k_dense_replace",
-        "num_dense_layers",
-        "decoder_sparse_step",
-        "mlp_only_layers",
-      )
-      if k in raw
-    ],
+    ["/num_hidden_layers"] + [s["source"] for s in selectors.values() if s["scope"] == "inference"],
   )
   reps = {str(i): {} for i in routed}
   policies = {}
@@ -220,4 +267,10 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
     )
     compare(f"{i}/shared_aggregation", expected_merge, aggregation, source)
     compare(f"{i}/shared_width", target, width, source)
-  return {"checks": checks, "representatives": reps, "expert_ids": None, "distinct_experts": None}
+  return {
+    "checks": checks,
+    "selectors": selectors,
+    "representatives": reps,
+    "expert_ids": None,
+    "distinct_experts": None,
+  }

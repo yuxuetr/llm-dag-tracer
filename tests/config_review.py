@@ -37,6 +37,9 @@ PAIRED = {
   "recurrent": recurrent_fields,
 }
 DECODERS = {
+  "BambaForCausalLM": {"num_logits_to_keep"},
+  "NemotronHForCausalLM": {"num_logits_to_keep"},
+  "ZambaForCausalLM": {"num_logits_to_keep"},
   "Lfm2ForCausalLM": {
     *LFM2_EXTRAS,
     "block_auto_adjust_ff_dim",
@@ -202,10 +205,24 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     or alternate is None
   ):
     return False
-  if architecture in ("GraniteMoeHybridForCausalLM", "MambaForCausalLM") and not _same_value(
-    observed, inputs.get("/num_hidden_layers", {}).get("value"), ""
+  if (
+    not liquid
+    and architecture != "Starcoder2ForCausalLM"
+    and not _same_value(observed, inputs.get("/num_hidden_layers", {}).get("value"), "")
   ):
     return False
+  if key == "num_logits_to_keep":
+    return (
+      scope == "generation"
+      and type(value) is int
+      and value == 1
+      and control == 2
+      and _same_value(effective, [1, 1], "")
+      and _same_value(alternate, [2, 1], "")
+      and _same_value(check.get("caller"), 5, "")
+      and _same_value(check.get("forward"), [8, 1], "")
+      and _same_value(check.get("cache_lengths"), [8, 13, 14], "")
+    )
   if architecture == "GraniteMoeHybridForCausalLM":
 
     def field(name):

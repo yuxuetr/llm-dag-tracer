@@ -610,3 +610,43 @@ def test_pinned_worklist_cannot_be_chosen_by_the_capture():
     with pytest.raises(ValueError):
       pinned_cases(changed)
   assert pinned_cases(cases[::-1]) == clean
+
+
+def test_review_generation_counts_require_a_separate_head_and_cache_observation():
+  from config_inventory import typed
+  from config_review import supported_scope
+
+  row = {
+    **graph_context(),
+    "architecture": "BambaForCausalLM",
+    "checks": {"layers": {"status": "verified", "observed": 32}},
+  }
+  inputs = {"/num_hidden_layers": typed(32)}
+  item = {
+    "scope": "generation",
+    "expected": 1,
+    "control": 2,
+    "effective": [1, 1],
+    "control_effective": [2, 1],
+    "caller": 5,
+    "forward": [8, 1],
+    "cache_lengths": [8, 13, 14],
+  }
+  key = "num_logits_to_keep"
+  assert supported_scope("decoders", key, row, item, inputs)
+  for field in item:
+    assert not supported_scope(
+      "decoders", key, row, {k: v for k, v in item.items() if k != field}, inputs
+    )
+  for edit in (
+    {"scope": "inference"},
+    {"effective": [True, 1]},
+    {"control_effective": [2, 2]},
+    {"cache_lengths": [8, 13, 13]},
+    {"forward": [1, 1]},
+    {"expected": True},
+  ):
+    assert not supported_scope("decoders", key, row, {**item, **edit}, inputs)
+  assert not supported_scope(
+    "decoders", key, dict(row, architecture="MambaForCausalLM"), item, inputs
+  )

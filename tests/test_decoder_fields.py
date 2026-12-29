@@ -334,3 +334,76 @@ def test_granite_rejects_stale_controls_and_broken_owners(granite):
   stale[1].model.intermediate_size = 48
   with pytest.raises(ValueError, match="width"):
     decoder_fields(raw, model, stale)
+
+
+@pytest.fixture(scope="module", params=["bamba", "nemotron_h", "zamba"])
+def hybrid(request):
+  from recurrent_numerics import tiny_config
+
+  cfg = tiny_config(request.param)
+  raw = cfg.to_dict()
+  raw["num_hidden_layers"] = cfg.num_hidden_layers
+  graphs = [
+    trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
+    trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  raw["architectures"] = [graphs[0].model.resolved_class]
+  return raw, full_model(raw).eval(), graphs
+
+
+def test_generation_head_is_distinct_from_forward(hybrid):
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = hybrid
+  before = model.config.to_dict()
+  item = decoder_fields(raw, model, graphs)["selectors"]["num_logits_to_keep"]
+  assert item["scope"] == "generation"
+  assert item["caller"] == 5 and item["control"] == 2
+  assert item["effective"] == [1, 1] and item["control_effective"] == [2, 1]
+  assert item["forward"] == [8, 1] and item["cache_lengths"] == [8, 13, 14]
+  assert model.config.to_dict() == before
+  assert not model.lm_head._forward_hooks
+  for count in (0, 12):
+    data = dict(raw, num_logits_to_keep=count)
+    assert decoder_fields(data, full_model(data), graphs)["selectors"]["num_logits_to_keep"][
+      "effective"
+    ] == [8, 1]
+
+
+def test_generation_head_rejects_wrong_requests_and_dropped_history(hybrid, monkeypatch):
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = hybrid
+  with pytest.raises(ValueError, match="num_logits_to_keep"):
+    decoder_fields(dict(raw, num_logits_to_keep=True), model, graphs)
+  with monkeypatch.context() as patch:
+    patch.setattr(graphs[1].trace, "cache_len", 12)
+    with pytest.raises(ValueError, match="request"):
+      decoder_fields(raw, model, graphs)
+  with monkeypatch.context() as patch:
+    patch.setattr(graphs[0].outputs[0], "shape", [1, 1, 128])
+    with pytest.raises(ValueError, match="projection"):
+      decoder_fields(raw, model, graphs)
+
+  prepare = type(model).prepare_inputs_for_generation
+  with (
+    model.lm_head.register_forward_hook(lambda _, args, out: out[:, :0]),
+    pytest.raises(ValueError, match="generation head"),
+  ):
+    decoder_fields(raw, model, graphs)
+  for field, value in (("cache", None), ("logits_to_keep", True)):
+
+    def changed(self, *args, field=field, value=value, **kwargs):
+      result = prepare(self, *args, **kwargs)
+      if kwargs.get("cache") is not None:
+        result[field] = value
+      return result
+
+    with monkeypatch.context() as patch:
+      patch.setattr(type(model), "prepare_inputs_for_generation", changed)
+      with pytest.raises(ValueError, match="generation"):
+        decoder_fields(raw, model, graphs)
+  if raw["model_type"] == "bamba":
+    nullable = dict(raw, num_logits_to_keep=None)
+    with pytest.raises(ValueError, match="generation"):
+      decoder_fields(nullable, full_model(nullable), graphs)

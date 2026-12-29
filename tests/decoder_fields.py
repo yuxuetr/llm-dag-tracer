@@ -3,12 +3,14 @@
 from copy import deepcopy
 
 import torch
+from generative_cohort import PUBLIC_REQUESTS
 from position_fields import position_fields
 from torch.overrides import TorchFunctionMode
 
 from llm_dag_tracer import GraphIR, trace_model, verify
 from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import check_config_scalars, granite_routing_disabled
+from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES
 
 LFM2_EXTRAS = {
   "block_dim": "hidden_size",
@@ -41,7 +43,7 @@ def selector(raw, key, observed, scope, effective, control, control_effective, *
   if not verify._same_value(raw[key], observed, "") or verify._same_value(raw[key], control, ""):
     raise ValueError(f"wrong /{key} declaration or control")
   changed = not verify._same_value(effective, control_effective, "")
-  if changed != (scope == "inference"):
+  if changed != (scope in ("inference", "generation")):
     raise ValueError(f"inconclusive /{key} control")
   return dict(
     source="/" + key,
@@ -471,11 +473,125 @@ def granite_fields(raw, model, graphs):
   }
 
 
+def generation_lengths(model, graphs, count, caller):
+  cfg = model.config
+  if not verify._same_value(count, cfg.num_logits_to_keep, ""):
+    raise ValueError("wrong num_logits_to_keep")
+  kind = HYBRID_ATTENTION_TYPES[cfg.model_type]
+  owners = {i for i, name in enumerate(cfg.layer_types) if name == kind}
+  lengths = []
+  cache_lengths = []
+
+  def measure(cache, expected):
+    # get_seq_length() can be a scalar meta tensor. Inspect every K/V pair instead.
+    if cache is None or len(cache.layers) != len(cfg.layer_types):
+      raise ValueError("incomplete generation cache")
+    layers = {
+      i: layer for i, layer in enumerate(cache.layers) if getattr(layer, "keys", None) is not None
+    }
+    if (
+      not owners
+      or layers.keys() != owners
+      or any(
+        t is None or t.ndim != 4 or t.shape[-2] != expected
+        for layer in layers.values()
+        for t in (layer.keys, layer.values)
+      )
+    ):
+      raise ValueError("wrong generation cache length or owners")
+    cache_lengths.append(next(iter(layers.values())).keys.shape[-2])
+
+  with torch.device("meta"):
+    model = deepcopy(model).eval().to(dtype=getattr(torch, graphs[0].model.dtype))
+    for graph in graphs:
+      n, history = graph.trace.seq_len, graph.trace.cache_len
+      ids = torch.ones(1, history + n, dtype=torch.long)
+      cache = None
+      if history:
+        cache = model(input_ids=ids[:, :history], use_cache=True).cache
+        measure(cache, history)
+      data = model.prepare_inputs_for_generation(
+        ids,
+        next_sequence_length=n,
+        cache=cache,
+        use_cache=True,
+        is_first_iteration=not history,
+        logits_to_keep=caller,
+      )
+      if (
+        data.get("cache") is not cache
+        or data.get("input_ids") is None
+        or data["input_ids"].shape != (1, n)
+        or "logits_to_keep" not in data
+        or not verify._same_value(data["logits_to_keep"], count, "")
+      ):
+        raise ValueError("wrong generation inputs")
+      head = []
+      with model.lm_head.register_forward_hook(
+        lambda _, args, out, seen=head: seen.append((list(args[0].shape), list(out.shape)))
+      ):
+        result = model(**data)
+      kept = min(count or n, n)
+      logits = [1, kept, cfg.vocab_size]
+      if (
+        head != [([1, kept, cfg.hidden_size], logits)]
+        or list(result.logits.shape) != logits
+        or result.logits.dtype
+        != getattr(torch, next(t.dtype for t in graph.outputs if t.name == "logits"))
+        or (history and result.cache is not cache)
+      ):
+        raise ValueError("wrong generation head, logits or cache")
+      lengths.append(result.logits.shape[1])
+      measure(result.cache, history + n)
+  return lengths, cache_lengths
+
+
+def hybrid_fields(raw, model, graphs):
+  check_config_scalars(raw)
+  forward = []
+  for request, graph in zip(PUBLIC_REQUESTS, graphs, strict=True):
+    if graph.model.dtype != graphs[0].model.dtype or any(
+      not verify._same_value(getattr(graph.trace, k), v, "") for k, v in request.items()
+    ):
+      raise ValueError("wrong generation request")
+    verify.layer_structure(model, graph)
+    verify.output_projection(model, graph)
+    forward.append(next(t.shape[1] for t in graph.outputs if t.name == "logits"))
+  rows = {}
+  key = "num_logits_to_keep"
+  if key in raw:
+    caller = 5
+    control = 2 if raw[key] == 1 else 1
+    original, cache = generation_lengths(model, graphs, raw[key], caller)
+    changed = full_model(dict(raw, num_logits_to_keep=control))
+    alternate, other_cache = generation_lengths(changed, graphs, control, caller)
+    if cache != other_cache:
+      raise ValueError("generation cache drift")
+    rows[key] = selector(
+      raw,
+      key,
+      model.config.num_logits_to_keep,
+      "generation",
+      original,
+      control,
+      alternate,
+      caller=caller,
+      forward=forward,
+      cache_lengths=cache,
+    )
+  return {
+    "selectors": rows,
+    "checks": {"layers": {"observed": len(model.model.layers), "status": "verified"}},
+  }
+
+
 def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
   if raw["model_type"] != model.config.model_type:
     raise ValueError("wrong decoder family")
+  if raw["model_type"] in ("bamba", "nemotron_h", "zamba"):
+    return hybrid_fields(raw, model, graphs)
   if raw["model_type"] == "granitemoehybrid":
     return granite_fields(raw, model, graphs)
   if raw["model_type"] == "lfm2":

@@ -24852,3 +24852,29 @@ The three new tests failed before the fix. Run
 `python -m pytest -q tests/test_config.py -k 'hybrid or bamba or zamba or nemotron or invalid or nested or granite'`.
 Both builds passed 126 tests with 161 deselected. Ruff formatting,
 lint and Pyright passed on the changed files.
+
+### T793 results
+
+Run `python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --decoders`
+in the two [T792 environments](#t792-results) with the T773 matrix.
+The ordinary paired graphs project [8, 1] positions. Check both head
+paths and every original layer, then call prepare_inputs_for_generation
+with logits_to_keep=5 on a copy of the full-depth official meta model.
+Check what reaches the head, what it returns and the final logits.
+
+| Row | Precision | Hidden | Vocabulary | K/V owners | Count 1 | Count 2 |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| 20 Bamba | FP32 | 4096 | 128256 | 3 | 1, 1 | 2, 1 |
+| 40 Nemotron H | BF16 | 4480 | 131072 | 4 | 1, 1 | 2, 1 |
+| 69 Zamba | BF16 | 3712 | 32000 | 13 | 1, 1 | 2, 1 |
+
+Each pair is B1 prefill 8 and a separate one-token step on a live
+13-position history. K and V lengths were 8, 13 and 14 at every owner.
+Only the generated prefill projection changed. Scope `generation`
+covers this prepared call. It establishes neither sampled token values
+nor end-to-end generation quality. The forward denominator stays fixed.
+
+Both builds passed 35 tests in test_decoder_fields and test_config_inventory
+after seven initial failures, plus formatting, lint and Pyright.
+The decoder audit reached 65 selectors on 15 releases. Reconciliation
+rejected 1,476 edits and left 45 of 291 inputs unresolved.

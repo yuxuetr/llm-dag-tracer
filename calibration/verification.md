@@ -24502,3 +24502,42 @@ Both Transformers 5.26.0 and 5.28.0.dev0 (source 810061e9, PyTorch
 2.15.0) passed 40 tests, with 794 deselected. Ruff and Pyright
 passed for the changed files. The official release checks and matrix
 comparison follow separately. No report schema changes.
+
+### T785 results
+
+Use the [T773 inputs](#t773-results) in both offline environments.
+At T785 the following audit selects the three LFM2 releases. T786
+extends the same command to StarCoder2.
+
+```sh
+python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --decoders > decoders.json
+python -m pytest -q tests/test_decoder_fields.py
+```
+
+Both builds passed two tests, all three width checks and 29 selectors.
+All 62 layers were checked against full meta projections. The adjusted
+width truncates two thirds of block_ff_dim, truncates the scaled result
+and rounds up to block_multiple_of. The test with 50, 0.5 and 8 gives
+16. When adjustment is off the width is block_ff_dim.
+
+| Row | Depth | Observed width | Toggle adjustment | Stored only |
+| --- | ---: | ---: | ---: | ---: |
+| 26 | 16 | 8192 | 12288 | 7 |
+| 27 | 30 | 10752 | 7168 | 8 |
+| 28 | 16 | 4608 | 6656 | 7 |
+
+On row 27 doubling intermediate_size alone left 10,752 channels.
+Doubling block_ff_dim instead produced 21,504. The upstream control
+bypasses the local conflict guard deliberately. Scale and alignment
+changes had no effect until adjustment was enabled. Then they gave
+14,336 and 21,504 respectively. The tie_embedding toggle changed the
+actual weight identity. Both recorded paths also passed the projection
+check. Thus four inputs have inference links, two are inactive and
+one is overridden.
+
+Each of the 22 remaining extras survived a single-field change in a
+fresh official model without changing the observed dimensions, norms,
+gating or rotation. These comparisons reuse both graph paths, live
+normalization and recurrent layouts, the synthetic gate probe and
+rotary grid checks. Their scope is stored_only for these observations.
+Controls do not measure learned outputs or other runtimes.

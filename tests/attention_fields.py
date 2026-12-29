@@ -9,6 +9,7 @@ from pathlib import Path
 
 import transformers
 from config_inventory import pinned_cases, read_config
+from decoder_fields import decoder_fields
 from generation_fields import generation_fields
 from generative_cohort import PUBLIC_REQUESTS
 from huggingface_hub.constants import HF_HUB_CACHE
@@ -335,6 +336,13 @@ if __name__ == "__main__":
   scope = parser.add_mutually_exclusive_group()
   parser.set_defaults(inspect=attention_fields)
   scope.add_argument(
+    "--decoders",
+    dest="inspect",
+    action="store_const",
+    const=decoder_fields,
+    help="check LFM2 controls against the original modules and paired paths",
+  )
+  scope.add_argument(
     "--requests",
     dest="inspect",
     action="store_const",
@@ -385,7 +393,7 @@ if __name__ == "__main__":
     compute=args.compute,
   )
   result["matrix_sha256"] = hashlib.sha256(original).hexdigest()
-  if args.inspect in (position_fields, router_fields, recurrent_fields):
+  if args.inspect in (position_fields, router_fields, recurrent_fields, decoder_fields):
     result["selector_counts"] = dict(
       Counter(c["status"] for row in result["cases"] for c in row["selectors"].values())
     )
@@ -398,6 +406,10 @@ if __name__ == "__main__":
     raise SystemExit(0)  # Successful replay leaves the overall FLOP claims partial or unknown.
   if args.inspect is request_profiles:
     raise SystemExit(int(result["counts"] != {"verified": 143}))
+  if args.inspect is decoder_fields:
+    raise SystemExit(
+      int(result["counts"] != {"verified": 3} or result["selector_counts"] != {"verified": 29})
+    )
   if args.inspect is generation_fields:
     raise SystemExit(int(result["counts"] != {"verified": 621}))
   if args.inspect is position_fields:

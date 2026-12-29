@@ -1,0 +1,183 @@
+"""Distinguish a decoder setting from a retained, equal-valued extra."""
+
+from position_fields import position_fields
+
+from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer.causal_inventory import full_model
+from llm_dag_tracer.schema import check_config_scalars
+
+LFM2_EXTRAS = {
+  "block_dim": "hidden_size",
+  "conv_dim": "conv.in_proj",
+  "conv_dim_out": "conv.out_proj",
+  "num_heads": "num_attention_heads",
+  "block_norm_eps": "norm_eps",
+  "block_use_swiglu": "feed_forward",
+  "use_pos_enc": "rotary_emb",
+  "theta": "rope_theta",
+}
+
+
+def selector(raw, key, observed, scope, effective, control, control_effective, **evidence):
+  if not verify._same_value(raw[key], observed, "") or verify._same_value(raw[key], control, ""):
+    raise ValueError(f"wrong /{key} declaration or control")
+  changed = not verify._same_value(effective, control_effective, "")
+  if changed != (scope == "inference"):
+    raise ValueError(f"inconclusive /{key} control")
+  return dict(
+    source="/" + key,
+    expected=raw[key],
+    observed=observed,
+    status="verified",
+    scope=scope,
+    effective=effective,
+    control=control,
+    control_effective=control_effective,
+    **evidence,
+  )
+
+
+def retained(raw, model, graphs, names, observe):
+  original = observe(raw, model, graphs)
+  rows = {}
+  for key, consumer in names.items():
+    if key not in raw:
+      continue
+    value = raw[key]
+    if not verify._same_value(value, getattr(model.config, key, None), ""):
+      raise ValueError(f"wrong /{key} value")
+    control = not value if type(value) is bool else value * 2
+    changed = dict(raw, **{key: control})
+    alternate = full_model(changed).eval()
+    if not verify._same_value(control, getattr(alternate.config, key, None), ""):
+      raise ValueError(f"wrong /{key} control")
+    actual = observe(changed, alternate, graphs)
+    if not verify._same_value(original, actual, ""):
+      raise ValueError(f"unexpected effect of /{key}")
+    rows[key] = selector(
+      raw,
+      key,
+      getattr(model.config, key),
+      "stored_only",
+      original[key],
+      control,
+      actual[key],
+      consumer=consumer,
+    )
+  return rows
+
+
+def lfm2_consumers(raw, model, graphs):
+  cfg, stack = model.config, model.model
+  (grid,) = position_fields(raw, model, graphs)["grids"]
+  for graph in graphs:
+    verify.normalization_paths(model, graph)
+    verify.recurrent_geometry(model, graph)
+  conv = [layer.conv for layer in stack.layers if hasattr(layer, "conv")]
+  if not conv or any(
+    c.in_proj.in_features != cfg.hidden_size or c.out_proj.out_features != cfg.hidden_size
+    for c in conv
+  ):
+    raise ValueError("wrong convolution width")
+  return {
+    "block_dim": cfg.hidden_size,
+    "conv_dim": conv[0].in_proj.in_features,
+    "conv_dim_out": conv[0].out_proj.out_features,
+    "num_heads": cfg.num_attention_heads,
+    "block_norm_eps": cfg.norm_eps,
+    "block_use_swiglu": verify._ffn_activation(stack, cfg, cfg.num_hidden_layers) == "silu",
+    "use_pos_enc": bool(grid["layers"]),
+    "theta": grid["parameters"]["rope_theta"],
+  }
+
+
+def lfm2_width(raw, model):
+  cfg = model.config
+  size = raw["block_ff_dim"]
+  if cfg.intermediate_size != size:
+    raise ValueError("wrong block_ff_dim")
+  for key in ("block_auto_adjust_ff_dim", "block_multiple_of", "block_ffn_dim_multiplier"):
+    if not verify._same_value(raw[key], getattr(cfg, key), ""):
+      raise ValueError(f"wrong /{key}")
+  if raw["block_auto_adjust_ff_dim"]:
+    size = int((size * 2 // 3) * raw["block_ffn_dim_multiplier"])
+    size += -size % raw["block_multiple_of"]
+  verify._dense_ffn_elements(model.model, cfg, cfg.num_hidden_layers, True)
+  widths = [layer.feed_forward.w2.in_features for layer in model.model.layers]
+  if size <= 0 or any(w != size for w in widths):
+    raise ValueError("wrong adjusted MLP width")
+  return widths[0]
+
+
+def lfm2_fields(raw, model, graphs):
+  cfg = model.config
+  width = lfm2_width(raw, model)
+  if any(g.model.intermediate_size != width for g in graphs):
+    raise ValueError("wrong graph width")
+  tied = model.lm_head.weight is model.model.embed_tokens.weight
+  for graph in graphs:
+    if verify.output_projection(model, graph) is not tied:
+      raise ValueError("wrong output projection sharing")
+  rows = retained(raw, model, graphs, LFM2_EXTRAS, lfm2_consumers)
+
+  def rebuild(**edits):
+    changed = dict(raw, **edits)
+    return lfm2_width(changed, full_model(changed))
+
+  switch = "block_auto_adjust_ff_dim"
+  adjust = raw[switch]
+  alternate = rebuild(block_auto_adjust_ff_dim=not adjust)
+  rows[switch] = selector(
+    raw, switch, cfg.block_auto_adjust_ff_dim, "inference", width, not adjust, alternate
+  )
+  if not adjust:
+    for key, control in (("block_multiple_of", width * 2), ("block_ffn_dim_multiplier", 2.0)):
+      changed = rebuild(**{key: control})
+      enabled = rebuild(block_auto_adjust_ff_dim=True, **{key: control})
+      if enabled == alternate:
+        raise ValueError(f"insensitive enabled control for {key}")
+      rows[key] = selector(
+        raw, key, getattr(cfg, key), "inactive", width, control, changed, enabled_control=enabled
+      )
+  if "intermediate_size" in raw:
+    # Deliberately feed contradictory aliases only to the upstream constructor.
+    control = raw["block_ff_dim"] * 2
+    block = rebuild(block_ff_dim=control)
+    if block == width:
+      raise ValueError("insensitive block_ff_dim control")
+    rows["intermediate_size"] = selector(
+      raw,
+      "intermediate_size",
+      cfg.intermediate_size,
+      "overridden",
+      width,
+      control,
+      rebuild(intermediate_size=control),
+      block_control=block,
+    )
+  if "tie_embedding" in raw:
+    other = full_model(dict(raw, tie_embedding=not tied))
+    rows["tie_embedding"] = selector(
+      raw,
+      "tie_embedding",
+      cfg.tie_word_embeddings,
+      "inference",
+      tied,
+      not tied,
+      other.lm_head.weight is other.model.embed_tokens.weight,
+    )
+  return {
+    "checks": {"width": {"observed": width, "status": "verified"}},
+    "selectors": rows,
+  }
+
+
+def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
+  if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
+    raise ValueError("expected prefill and decode")
+  if raw["model_type"] != model.config.model_type:
+    raise ValueError("wrong decoder family")
+  if raw["model_type"] == "lfm2":
+    check_config_scalars(raw)
+    return lfm2_fields(raw, model, graphs)
+  return {"checks": {}, "selectors": {}}

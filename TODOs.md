@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **10/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **11/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4191,9 +4191,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P486 — Detect lost evidence and changed verdicts
 
-**Progress** — **0/1 engine tasks complete** (T737). **P1**
+**Progress** — **1/1 engine tasks complete** (T737). **P1**
 
-- [ ] **T737** *(TODO)* T736. Compare matrices by stable keys using the existing [drift checks](tests/evidence_drift.py) where applicable. Detect removed releases, fields, sources and modes, changed values or status, and unjustified exclusions. Report build and revision differences explicitly. Fail on unexplained regressions even when aggregate counts match. Reordering inputs and restoring the original must recover the baseline.
+- [x] **T737** *(DONE)* T736. Compare matrices by stable keys using the existing [drift checks](tests/evidence_drift.py) where applicable. Detect removed releases, fields, sources and modes, changed values or status, and unjustified exclusions. Report build and revision differences explicitly. Fail on unexplained regressions even when aggregate counts match. Reordering inputs and restoring the original must recover the baseline. — Reordering and restoration passed. An equal-count verdict swap failed on exactly two SmolLM cells. [T737](calibration/verification.md#t737-results).
 
 ## P487 — Audit both builds and publish reproduction steps
 

@@ -21880,3 +21880,18 @@ two Qwen reference text towers left parent coverage unknown.
 Paired changes preserving totals, an altered layer representative
 and double charging shared embeddings failed the targeted checks.
 A missing inventory kept its 21 planned public cells.
+
+### T731 results
+
+Append `--paired "$PAIRED"` to [T729](#t729-results) with the paired
+header directory from T726. Run pytest on test_verification_matrix.py
+and test_checkpoint_cohort.py. Both builds passed 10 and 47 tests.
+Each replay checked 66 shape inventories. Of 50 indexes, 47 sizes
+agreed with the tensor ranges. R1, V3 and V3.2 retained their original
+index values alongside the smaller stored totals. The other 16 releases
+were single files. SmolLM-135M retained all 272 dtype discrepancies
+without losing its shape result. RWKV and Nemotron Mini lack safetensors
+at these revisions and dots.llm1.base lacks indexed shards.
+An initial draft inferred absent index sizes from the actual storage
+total. A changed and a missing declaration now produce a conflict and
+an unknown respectively. Native weight observations remain absent.

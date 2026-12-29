@@ -215,3 +215,38 @@ def test_missing_inventory_keeps_public_slots():
   assert len(keys) == len(case["cells"]) == 21
   matrix.complete_inventory(case)
   assert len(case["cells"]) == 21
+
+
+def test_storage_disagreements_are_local():
+  inventory = {
+    "header_sha256": "a" * 64,
+    "storage_bytes": 300,
+    "issues": {},
+    "dtype_breakdown": [{"dtype": "float32", "bytes": 300}],
+    "shards": 2,
+  }
+  pair: dict = {
+    "index_sha256": "b" * 64,
+    "inventory": inventory,
+    "index": {"total_size": 300, "shards": 2},
+  }
+
+  def statuses():
+    return {c["field"]: c["status"] for c in matrix.storage_cells(pair)}
+
+  clean = statuses()
+  assert set(clean.values()) == {"verified"}
+  inventory["issues"] = {"projection": ["dtype"]}
+  assert statuses() == dict(clean, storage_dtype="mismatch")
+  inventory["issues"] = {}
+  pair["index"]["total_size"] = 600
+  assert statuses() == dict(clean, index_total_size="conflict")
+  del pair["index"]["total_size"]
+  assert statuses()["index_total_size"] == "unknown"
+  pair["index"]["total_size"] = 300
+  assert statuses() == clean
+  single = {"raw_header_sha256": "c" * 64, "inventory": dict(inventory, shards=1)}
+  assert {c["field"]: c["status"] for c in matrix.storage_cells(single)}[
+    "index_total_size"
+  ] == "not_applicable"
+  assert {c["status"] for c in matrix.storage_cells(None, "missing_indexed_shards")} == {"unknown"}

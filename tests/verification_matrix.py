@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from checkpoint_cohort import check_capture, validated
+from checkpoint_cohort import check_capture, pair_checkpoint, unavailable_archive, validated
 from evidence_mutations import (
   _TEXT_TOWERS,
   _UNKNOWN_CONTEXT,
@@ -15,6 +15,7 @@ from evidence_mutations import (
 )
 from generative_cohort import load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
+from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES
 
 from llm_dag_tracer.schema import ParamBreakdown, read_json_unique
@@ -333,7 +334,116 @@ def parent_parameters(doc: dict, inventory: dict):
     yield cell(doc, "parent", "parameters", [row])
 
 
-def build(binary: Path, first: Path, second: Path, reference: Path, expansion_cache: Path) -> dict:
+STORAGE = {
+  "tensor_shapes": "issues",
+  "storage_dtype": "issues",
+  "storage_bytes": "bytes",
+  "shard_ownership": "shards",
+  "index_total_size": "bytes",
+}
+
+
+def storage_cells(pair: dict | None, reason: str = "missing_pair"):
+  """Split only the independent checks completed inside pair_checkpoint."""
+  for field, unit in STORAGE.items():
+    result: dict = {
+      "group": "checkpoint",
+      "component": "text",
+      "field": field,
+      "unit": unit,
+      "profile": {"source": "archive"},
+      "comparisons": [],
+    }
+    if pair is None:
+      yield dict(result, status="unknown", reason=reason)
+      continue
+    inv = pair["inventory"]
+    indexed = "index_sha256" in pair
+    if not indexed and field in ("index_total_size", "shard_ownership"):
+      yield dict(result, status="not_applicable", reason="single_file")
+      continue
+    # The pinned reader rejects non-contiguous ranges or wrong shard ownership.
+    source = "checkpoint_header"
+    status = "match"
+    expected, observed = [], []
+    if field == "index_total_size":
+      expected = inv["storage_bytes"]
+      observed = pair["index"].get("total_size")
+      if observed is None:
+        yield dict(result, status="unknown", reason="missing_index_total_size")
+        continue
+      source = "index.metadata.total_size"
+      if expected != observed:
+        status = "conflict"
+    elif field == "storage_bytes":
+      expected = sum(row["bytes"] for row in inv["dtype_breakdown"])
+      observed = inv["storage_bytes"]
+    elif field == "shard_ownership":
+      expected = pair["index"]["shards"]
+      observed = inv["shards"]
+    else:
+      source = "framework_model:stored_tensors"
+      observed = sorted(
+        k
+        for k, issues in inv["issues"].items()
+        if any((issue == "dtype") == (field == "storage_dtype") for issue in issues)
+      )
+    if status == "match" and expected != observed:
+      status = "mismatch"
+    result.update(status="verified" if status == "match" else status)
+    result["comparisons"].append(
+      {
+        "field": field,
+        "status": status,
+        "unit": unit,
+        "source": source,
+        "pointer": "/archive/inventory",
+        "expected": expected,
+        "observed": observed,
+        "reason": {
+          "match": "exact",
+          "conflict": "index_range_disagreement",
+          "mismatch": "different_value",
+        }[status],
+        "evidence": {"header_sha256": inv["header_sha256"], "shards": inv.get("shards", 1)},
+      }
+    )
+    yield result
+
+
+def checkpoint(case: dict, doc: dict | None, binary: Path, paired: Path | None):
+  if case["cohort"] != "public":
+    return
+  pair = None
+  reason = "missing_report"
+  if doc:
+    case["native_weights"] = {
+      t["mode"]: t["weights"]["status"] for t in doc["components"][0]["traces"]
+    }
+    repo = case["repo"]
+    if repo not in (*PAIRED, SMOL, *DEEPSEEK_FP8):
+      reason = unavailable_archive(case)
+    elif paired is None:
+      reason = "archive_not_requested"
+    else:
+      if not __debug__:
+        raise ValueError("archive fixtures require enabled assertions")
+      path = paired / (repo.split("/")[-1].lower() + ".json")
+      reason = "missing_pair"
+      if path.is_file():
+        pair = pair_checkpoint(doc, validated(binary, path), include_index=True)
+        case["archive"] = pair
+  case["cells"].extend(storage_cells(pair, reason))
+
+
+def build(
+  binary: Path,
+  first: Path,
+  second: Path,
+  reference: Path,
+  expansion_cache: Path,
+  paired: Path | None = None,
+) -> dict:
   import transformers
 
   cases = []
@@ -344,6 +454,7 @@ def build(binary: Path, first: Path, second: Path, reference: Path, expansion_ca
         cell for component in case["components"] for cell in missing_architecture(component)
       ]
       complete_inventory(case)
+      checkpoint(case, doc, binary, paired)
       continue
     if case["provenance"]["transformers_version"] != transformers.__version__:
       raise ValueError(f"wrong build for {case['repo']}")
@@ -371,6 +482,7 @@ def build(binary: Path, first: Path, second: Path, reference: Path, expansion_ca
         case["parent_inventory"] = checks["multimodal"]
         case["cells"].extend(parent_parameters(doc, checks["multimodal"]))
     complete_inventory(case)
+    checkpoint(case, doc, binary, paired)
   return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
 
 
@@ -378,4 +490,5 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   for key in ("binary", "first", "second", "reference", "expansion_cache"):
     parser.add_argument(key, type=Path)
+  parser.add_argument("--paired", type=Path)
   print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True, allow_nan=False))

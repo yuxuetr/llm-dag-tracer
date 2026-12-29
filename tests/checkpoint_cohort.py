@@ -456,7 +456,9 @@ def check_released_mtp(model, names, stored: dict) -> dict:
     }
 
 
-def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = None) -> dict:
+def pair_checkpoint(
+  doc: dict, archived: dict, graphs: list[GraphIR] | None = None, *, include_index: bool = False
+) -> dict:
   import torch
   import transformers
 
@@ -508,6 +510,7 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       if indexed
       else spec["file_size"] - path.stat().st_size
     )
+    declared_size = size
     if repo in DEEPSEEK_FP8:
       if (
         size != inventory.get("index_total_size")
@@ -532,6 +535,8 @@ def pair_checkpoint(doc: dict, archived: dict, graphs: list[GraphIR] | None = No
       "coverage": weights["coverage"],
       "inventory": inventory,
     }
+    if indexed and include_index:
+      report["index"] = {"total_size": declared_size, "shards": len(spec["shards"])}
     if graphs is not None:
       if sorted(g.trace.mode for g in graphs) != ["decode", "prefill"]:
         raise ValueError(f"{repo}: expected both graph modes")

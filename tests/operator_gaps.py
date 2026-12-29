@@ -278,6 +278,62 @@ def _expert_bmm(graph: GraphIR, nodes: list[OpNode], path: str) -> dict | None:
   }
 
 
+def traced_products(graph: GraphIR) -> dict[str, int]:
+  """Re-execute the public cohort's product shapes under PyTorch's own counter."""
+  import torch
+  from torch.utils.flop_counter import FlopCounterMode
+
+  from llm_dag_tracer.arithmetic import PRODUCTS
+
+  totals: Counter[str] = Counter()
+  for node in graph.nodes:
+    op = node.op
+    if node.kind != "op" or (op not in PRODUCTS and not node.flops):
+      continue
+    error = f"unverified product {op} at {node.id}"
+    try:
+      args = [
+        torch.empty(t.shape, device="meta", dtype=getattr(torch, t.dtype)) for t in node.inputs
+      ]
+      with FlopCounterMode(display=False) as counter:
+        if op in ("nn.Linear", "aten.linear.default"):
+          out = torch.nn.functional.linear(*args)
+        elif op == "aten.bmm.default":
+          out = torch.bmm(*args)
+        elif op == "aten.matmul.default":
+          out = torch.matmul(*args)
+        elif op == "aten.einsum.default":
+          out = torch.einsum(node.attrs["arg_0"][1:-1], *args)
+        elif op == "aten.conv1d.default":
+          axes = [
+            read_json_unique(node.attrs.get(f"arg_{i}", default))[0]
+            for i, default in ((3, "[1]"), (4, "[0]"), (5, "[1]"))
+          ]
+          groups = read_json_unique(node.attrs.get("arg_6", "1"))
+          out = torch.conv1d(
+            *args, stride=axes[0], padding=axes[1], dilation=axes[2], groups=groups
+          )
+        elif op == "aten.scaled_dot_product_attention.default":
+          # The pinned graphs already expand KV heads. Exclude mask, scale and softmax.
+          q, k, v = args[:3]
+          out = (q @ k.transpose(-2, -1)) @ v
+        else:
+          raise ValueError(error)
+    except (RuntimeError, TypeError, ValueError, IndexError, KeyError, AttributeError) as exc:
+      raise ValueError(error) from exc
+    measured = counter.get_total_flops()
+    if (
+      not measured
+      or measured != node.flops
+      or len(node.outputs) != 1
+      or list(out.shape) != node.outputs[0].shape
+      or str(out.dtype).removeprefix("torch.") != node.outputs[0].dtype
+    ):
+      raise ValueError(error)
+    totals[op] += measured
+  return dict(totals)
+
+
 def check_router_work(model, graph: GraphIR) -> None:
   """Replay every original router, including group choices before the final expert IDs."""
   import torch

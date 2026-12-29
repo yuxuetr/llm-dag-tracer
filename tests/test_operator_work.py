@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from operator_gaps import audit, capture, check_router_work, replay
+from operator_gaps import audit, capture, check_router_work, replay, traced_products
 
 from llm_dag_tracer import GraphIR, trace_nn_module, verify
 
@@ -82,6 +82,8 @@ def test_sdpa_broadcast_matches_cpu_products(query, key, value, gqa, groups, exp
   graph = trace_nn_module(Attention(), tuple(x.to("meta") for x in args), model_id="broadcast")
   assert graph.outputs[0].shape == list(output.shape)
   assert graph.summary.full_flops == expected
+  if not gqa:
+    assert sum(traced_products(graph).values()) == expected
   work = verify.sdpa_work(graph)
   assert work["counts"] == {"match": 1, "mismatch": 0, "unknown": 0}
   assert work["traced"] == {

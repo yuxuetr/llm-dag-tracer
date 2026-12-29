@@ -36,6 +36,14 @@ _LAYOUT = {
 }
 CONV1D = {"nn.Conv1d", "aten.conv1d.default"}
 BIASED = LINEAR | CONV1D | {"aten.addmm.default", "aten.baddbmm.default"}
+PRODUCTS = BIASED | {
+  "aten.mm.default",
+  "aten.bmm.default",
+  "aten.matmul.default",
+  "aten.einsum.default",
+  "aten.conv2d.default",
+  "aten.scaled_dot_product_attention.default",
+}
 BINARY = {
   "aten.add.Tensor": torch.add,
   "aten.add_.Tensor": torch.Tensor.add_,
@@ -773,6 +781,9 @@ def _recorded_product(node: OpNode) -> int | None:
 
 def graph_totals(graph: GraphIR) -> dict[str, int | None]:
   """Reconcile measured operator subtotals. Unknown work stays outside the sum."""
+  ids = [n.id for n in graph.nodes if n.kind == "op"]
+  if len(ids) != graph.summary.num_ops or len(set(ids)) != len(ids):
+    raise ValueError("missing or duplicate graph operators")
   repeats = {
     g.traced_layer_idx: len(g.original_layer_indices) for g in graph.layer_folding.mappings
   }
@@ -799,8 +810,8 @@ def graph_totals(graph: GraphIR) -> dict[str, int | None]:
           work = _recorded_product(node)
         except (RuntimeError, IndexError, OverflowError) as error:
           raise ValueError(f"invalid product flops at {node.id}") from error
-        # Explicit zeros are part of the archived subtotal, not a zero-cost claim.
-        if work is None and node.flops == 0:
+        # A zero on an unresolved product cannot establish the MAC subtotal.
+        if work is None and node.flops == 0 and node.op not in PRODUCTS:
           work = 0
     for metric, amount in (("flops", work), ("activation_bytes", size)):
       if amount is None or metric not in node.model_fields_set:

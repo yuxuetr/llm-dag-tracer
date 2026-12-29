@@ -1135,6 +1135,7 @@ python tests/matrix_report.py matrix.json --cohort public --model HuggingFaceTB/
 python tests/matrix_report.py matrix.json --field outputs --profile '{"mode":"decode","batch_size":1}'
 python tests/matrix_report.py matrix.json --reason index_range_disagreement --details
 python tests/matrix_report.py matrix.json --cohort public --field rope_scaling --details
+python tests/matrix_report.py matrix.json --cohort public --field traced_flops --details
 ```
 
 The SmolLM query verifies tensor shapes and byte counts while reporting
@@ -1150,6 +1151,14 @@ in `declaration`. A verified default does not establish a publisher
 claim. Inactive settings require a checked stack and both graphs.
 See the [per-model results](calibration/verification.md#t747-results)
 for the evidence and remaining checks.
+
+For the 69 public captures, `traced_flops` includes a `product_flops`
+breakdown from [independent PyTorch replay](calibration/verification.md#t753-results).
+It counts each traced product once, with two FLOPs per MAC. For routing
+and indexed attention, `opaque_flops.sites[].calls` records the visible
+work per representative call. Multiply by `repeat_count` once to compare
+with `expanded_work`. The byte counts describe logical operands and
+results. Kernel arithmetic and physical memory traffic remain unknown.
 
 ### Offline attention and routing checks
 

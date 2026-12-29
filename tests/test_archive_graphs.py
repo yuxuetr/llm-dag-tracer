@@ -311,8 +311,38 @@ def test_graph_totals_preserve_expansion(mode):
   assert arithmetic.graph_totals(full)["full_flops"] is None
 
 
+def test_invalid_linear_cannot_be_replaced_by_a_recorded_zero(capture):
+  from llm_dag_tracer import GraphIR, arithmetic
+
+  _, _, _, graphs = capture
+  graph = GraphIR.model_validate_json(graphs["prefill"])
+  node = next(n for n in graph.nodes if n.op == "nn.Linear" and len(n.inputs) == 2)
+  before = arithmetic.graph_totals(graph)
+  saved = node.flops
+  assert saved > 0 and node.repeat_count
+  graph.summary.traced_flops -= saved
+  graph.summary.full_flops -= node.repeat_count * saved
+  node.flops = 0
+  with pytest.raises(ValueError, match=node.id):
+    arithmetic.graph_totals(graph)
+  node.inputs[1].shape[-1] += 1
+  invalid = arithmetic.graph_totals(graph)
+  assert invalid["traced_flops"] is None and invalid["full_flops"] is None
+  assert invalid["traced_activation_bytes"] == before["traced_activation_bytes"]
+  node.inputs[1].shape[-1] -= 1
+  graph.nodes.remove(node)
+  with pytest.raises(ValueError, match="missing"):
+    arithmetic.graph_totals(graph)
+  graph.nodes.append(node)
+  node.flops = saved
+  graph.summary.traced_flops += saved
+  graph.summary.full_flops += node.repeat_count * saved
+  assert arithmetic.graph_totals(graph) == before
+
+
 def test_recount_convolution_broadcast_and_contraction_on_cpu():
   import torch
+  from operator_gaps import traced_products
   from torch.utils.flop_counter import FlopCounterMode
 
   from llm_dag_tracer import arithmetic, trace_nn_module
@@ -330,6 +360,7 @@ def test_recount_convolution_broadcast_and_contraction_on_cpu():
   )
   totals = arithmetic.graph_totals(graph)
   assert totals["full_flops"] == counter.get_total_flops() == 2 * (24 * 3 + 24 * 5 + 32 * 5)
+  assert sum(traced_products(graph).values()) == counter.get_total_flops()
   assert totals["full_activation_bytes"] == sum(t.nbytes for t in outputs)
   for op in ("aten.conv1d.default", "aten.matmul.default", "aten.einsum.default"):
     node = next(n for n in graph.nodes if n.op == op)

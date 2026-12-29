@@ -22699,3 +22699,54 @@ locked and source SHA-256 digests, respectively, are
 and `400408dfc98810b679ac0692c45136adec0d983700caccd6ea3c2a3d870c937e`.
 476 original checks remain open on the 69 native passes, with another
 520 on the six native blockers.
+
+### T753 results
+
+On row 01 prefill, changing the first unbiased linear weight's last
+dimension from 2,048 to 2,049 while removing its 67,108,864 FLOPs from
+the node and both summaries used to leave a traced total of
+2,655,518,720. An unresolved contraction can no longer justify a zero.
+An invalid product with no independent count leaves both product totals
+unknown, preserving separately checked activation bytes. Missing or
+duplicate operators fail the graph inventory check.
+
+Recompute all public `compute_report` rows with the T752 reports and
+their digest-bound graph pairs. For each traced product, replay static
+operands on meta under PyTorch's `FlopCounterMode`. For attention,
+execute Q times transposed K and the resulting matrix times V. These
+graphs already have expanded KV heads. Scale, mask, softmax and biases
+stay outside the two-FLOPs-per-MAC subtotal. Compare every shape, dtype
+and count, then reconcile the sum with `graph_totals`, the original
+report and the `traced_flops` observation. The scoped reader command
+in [the README](../README.md#per-release-field-verification) returns
+138 partial comparisons and 12 unknown profiles from the six blockers.
+
+| Traced work across 69 captures | Locked | Source |
+| --- | ---: | ---: |
+| Product nodes, both modes | 4,095 | 4,095 |
+| Prefill product FLOPs | 871,437,805,568 | 871,437,805,568 |
+| Decode product FLOPs | 111,301,080,064 | 111,301,080,064 |
+| Matmul nodes | 1,751 | 1,747 |
+| Einsum nodes | 20 | 24 |
+
+These sums are cross-checks over heterogeneous inputs. Each path
+matched its own report. The four substitutions are the two indexer
+score products on each DeepSeek V3.2 path. They move 2,555,904 FLOPs
+between operator categories. The other 1,846 module linears, 42 ATen
+linears, 182 convolutions, 166 attention calls and 88 BMMs agree.
+
+On each profile, select a linear without bias where available and a
+biased projection for Phi. Zero the node and compensate both summaries.
+Then change its contraction dimension, remove the operator and finally
+restore it. Each build withheld credit or rejected all 414 mutations
+and recovered all 138 clean subtotals. Existing reference graph totals
+also matched. Against T752, `matrix_delta` reported exactly 138 added
+`product_flops` breakdowns. The two builds now differ in 138 records,
+including the two new breakdown differences, without a verdict change.
+
+Run `python tests/check_warnings.py -q tests/test_operator_work.py tests/test_verification_matrix.py tests/test_archive_graphs.py tests/test_verify.py`.
+The CPU convolution, broadcast, contraction and attention references
+matched the meta counters. Both builds passed 686 tests and full
+Pyright. Ruff passed. 476 original checks remain open, including the
+138 partial traced totals. The full-depth expansion and explicit scalar
+checks have separate scopes.

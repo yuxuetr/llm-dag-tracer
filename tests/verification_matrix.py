@@ -18,7 +18,7 @@ from generative_cohort import check_cache_step, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
 from operator_gaps import audit as operator_audit
-from operator_gaps import check_router_work
+from operator_gaps import check_router_work, traced_products
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 
@@ -884,7 +884,7 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
         )
 
 
-def compute_cells(doc: dict, graph: GraphIR):
+def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False):
   component = graph.model.component
   (i,) = [i for i, c in enumerate(doc["components"]) if c["id"] == component]
   traces = doc["components"][i]["traces"]
@@ -902,6 +902,11 @@ def compute_cells(doc: dict, graph: GraphIR):
       doc, field, path + field, trace.get("compute", {}).get(field), expected, "GraphIR", unit
     )
     result = cell(doc, component, "compute", [row], profile=scope)
+    if replay_products and field == "traced_flops" and expected is not None:
+      products = traced_products(graph)
+      if sum(products.values()) != expected:
+        raise ValueError(f"inconsistent product replay for {component}/{graph.trace.mode}")
+      result["product_flops"] = products
     if field.endswith("_flops") and coverage != "complete" and result["status"] == "verified":
       result.update(status="partial", reason="recorded_products_only")
     yield result
@@ -963,7 +968,7 @@ def compute_report(case: dict, doc: dict, binary: Path, graphs: Path):
   case["operator_inputs"] = [hashlib.sha256(data).hexdigest() for data in blobs]
   for data in blobs:
     graph = GraphIR.model_validate_json(data)
-    case["cells"].extend(compute_cells(doc, graph))
+    case["cells"].extend(compute_cells(doc, graph, replay_products=case["cohort"] == "public"))
 
 
 def build(

@@ -583,6 +583,38 @@ def test_partial_operation_measurements(capture):  # noqa: F811
   assert recount()["traced_flops"]["status"] == "unknown"
 
 
+def test_traced_products_are_replayed_independently(capture):  # noqa: F811
+  _, doc, _, graphs = capture
+  graph = matrix.GraphIR.model_validate_json(graphs["decode"])
+
+  def recount():
+    return next(
+      r
+      for r in matrix.compute_cells(doc, graph, replay_products=True)
+      if r["field"] == "traced_flops"
+    )
+
+  clean = recount()
+  assert clean["status"] == "partial"
+  assert sum(clean["product_flops"].values()) == graph.summary.traced_flops
+  assert clean["product_flops"]["aten.scaled_dot_product_attention.default"] == 2 * 2 * 4 * 6 * 8
+  trace = doc["components"][0]["traces"][0]
+  trace["compute"]["traced_flops"] -= 2
+  assert recount()["status"] == "mismatch"
+  trace["compute"]["traced_flops"] += 2
+  linear = next(n for n in graph.nodes if n.op == "nn.Linear" and len(n.inputs) == 2)
+  saved = linear.flops
+  linear.flops = 0
+  with pytest.raises(ValueError, match=linear.id):
+    matrix.traced_products(graph)
+  linear.inputs[1].shape[-1] += 1
+  with pytest.raises(ValueError, match=linear.id):
+    matrix.traced_products(graph)
+  linear.inputs[1].shape[-1] -= 1
+  linear.flops = saved
+  assert recount() == clean
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 

@@ -22180,3 +22180,74 @@ and one weight normalization warning matched by test, category and
 count. Both builds passed Pyright, 93 Rust CLI/PyO3 tests and Clippy.
 Standalone Rust passed 51 tests, Clippy and wasm32 checking. Ruff
 lint, formatting, Rustfmt and whitespace checks passed.
+
+### T739 results
+
+At `0911bea` the [per-model worklist](../TODOs.md#per-model-worklist)
+expands to exactly 538 distinct checks on each [T738](#t738-results)
+capture. Each key has one owner in T740–T756. The two environments
+share the same starting keys, statuses and reasons. Observations and
+source hashes remain build-specific. This inventory check changes
+no verdicts.
+
+Run the following on each **original** T738 matrix after checking its
+file digest above. The expected digest was also reproduced by expanding
+the 69 table rows against both pin manifests. Compare subsequent runs
+by identity using `matrix_delta` and inspect the changed evidence.
+
+```sh
+python - "$ROOT/matrix.json" <<'CHECK'
+from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+import json, sys
+
+def encode(x):
+  return json.dumps(x, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+data = json.loads(Path(sys.argv[1]).read_bytes())
+cases = [c for c in data["cases"] if c["cohort"] == "public"
+         and not c.get("excluded") and c["native"]["status"] == "passed"]
+assert len(cases) == len({c["repo"] for c in cases}) == 69
+rows = {}
+for c in cases:
+  pin = [c[k] for k in ("repo", "revision", "sha256", "architecture")]
+  for r in c["cells"]:
+    if r["status"] in ("verified", "not_applicable"):
+      continue
+    key = encode(pin + [r[k] for k in ("component", "group", "field", "profile")])
+    assert key not in rows, key
+    rows[key] = [r["status"], r.get("reason") or r["comparisons"][0]["reason"]]
+assert Counter(v[0] for v in rows.values()) == dict(unknown=118, partial=414, mismatch=3, conflict=3)
+digest = sha256(encode(rows).encode()).hexdigest()
+print(data["transformers_version"], len(rows), digest)
+assert digest == "f8b019eb8f9d4324a590d82b51b1760773756d8b84e69f0196e548dba146604e"
+CHECK
+```
+
+For each build, removing a SmolLM-135M decode cell, duplicating it or
+exchanging its partial verdict with the storage mismatch failed the
+worklist comparison. Restoring the cells cleared each failure. The
+[batch filter](../TODOs.md#how-to-work-one-cell) returned 1 on RWKV
+batches 2 and 3, and 0 on batch 1. The 59 matrix and archive graph
+tests passed per build.
+
+For each of the 69 cases on each build, rechecked the pinned config,
+capture and both graph digests. Recounted `sum(node.flops)` and
+`sum(node.flops * node.repeat_count)` over operator nodes for each
+of 138 paths. All matched the recorded subtotals. These sums cannot
+establish completeness. The 36 paths with opaque work contain 64 top-k,
+four searchsorted and two indexed-write nodes before layer expansion.
+Both extra operator types occur only on DeepSeek V3.2 in this subset.
+
+To reproduce the rotary split, read each pinned config as raw JSON and
+pass a fresh copy to `AutoConfig.for_model(**config)` on each installation.
+Inspect `rope_parameters` against the original `rope_scaling` key for the
+62 unknowns. Ordinary theta and type defaults occur on 25 explicit nulls
+and 22 omissions. Six effective settings include a partial rotary factor
+(four nulls, two omissions). Eight lack effective parameters. The remaining
+case is Olmo-3-1025-7B. All six declared YaRN values occur under
+`full_attention` in both graphs and the official configuration. Eight
+layers use full attention and 24 use the sliding default. The original
+comparison looks for the six keys at the root. T743 must test the scope
+and negative controls before changing that verdict.

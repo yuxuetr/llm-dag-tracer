@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **12/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **13/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T751, top-k kernel work](#p500--bound-top-k-kernel-work).
+Next is [T752, DeepSeek V3.2 mixed kernels](#p501--separate-deepseek-v32-mixed-kernels).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4445,9 +4445,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P500 — Bound top-k kernel work
 
-**Progress** — **0/1 engine tasks complete** (T751). **P1**
+**Progress** — **1/1 engine tasks complete** (T751). **P1**
 
-- [ ] **T751** *(TODO)* T739. The 17 topk rows contribute 34 profiles. Reconcile every selector site in [operator_gaps](tests/operator_gaps.py) against layer multiplicity, token count, candidates, selected pairs and observed routes where available. Exercise ties, repeated choices and a lost selector. Keep comparisons, transfers and floating-point work separate. Only an independently counted implementation can settle opaque FLOPs.
+- [x] **T751** *(DONE)* T739. The 17 topk rows contribute 34 profiles. Reconcile every selector site in [operator_gaps](tests/operator_gaps.py) against layer multiplicity, token count, candidates, selected pairs and observed routes where available. Exercise ties, repeated choices and a lost selector. Keep comparisons, transfers and floating-point work separate. Only an independently counted implementation can settle opaque FLOPs. — Both builds reproduced 54 top-k sites and rejected 108 omissions or repeat edits on the 34 pure routing paths. All 34 kernel costs remain unknown. 476 original checks remain open. [T751](calibration/verification.md#t751-results).
 
 ## P501 — Separate DeepSeek V3.2 mixed kernels
 

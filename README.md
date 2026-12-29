@@ -1132,6 +1132,12 @@ pretrained weights.
 
 ### Per-release field verification
 
+The [latest two-build audit](calibration/verification.md#t773-results)
+reproduced all 5,995 cells on the 69 native passes. Of 5,673 applicable
+cells, 5,197 verified and 476 remain open. The [configuration inventory](calibration/verification.md#configuration-evidence)
+counts raw declarations separately. A model can have verified parameter
+counts and still lack a context limit or a complete computation total.
+
 With the [offline inputs](calibration/verification.md#t736-results) for
 one build, generate a local matrix and inspect individual observations.
 

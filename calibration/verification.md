@@ -23820,3 +23820,234 @@ include equal-shaped precision swaps, wrong batch factors, repeated
 expansion, missing aliases, active count edits, shifted cache ports,
 mixed sliding and full attention, and BF16 convolution with FP32
 recurrent state. All 143 new requests are outside the T757 denominator.
+
+### T773 results
+
+Rebuild the [T757](#t757-results) sample at `023d0db`. Use Python
+3.12.9, Torch 2.15.0 and Diffusers 0.43.0 offline. The locked process
+imported Transformers 5.26.0 from `.venv/lib/python3.12/site-packages`.
+The source interpreter imported 5.28.0.dev0 from
+`/Users/hal/build/google-ai/transformers/src/transformers` at clean
+revision `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Check `transformers.__file__` and `transformers.__version__` in each
+interpreter. Installed distribution metadata alone can identify the
+wrong build.
+
+#### Original matrix
+
+Both batches, all 101 exported reports and all 70 paired-header files
+matched the corresponding T757 artifacts byte for byte. The first
+matrix used the original paired-header files during regeneration.
+The second used the newly generated copies. Both use the new captures.
+
+| Native group | Verified / applicable | Excluded | Remaining |
+| --- | ---: | ---: | --- |
+| Task | 207 / 207 | 0 | None |
+| Architecture comparisons | 947 / 952 | 290 inactive | Five context limits |
+| Layer schedules | 69 / 69 | 0 | None |
+| Logical parameters | 1,201 / 1,201 | 0 | None |
+| Physical checkpoint | 294 / 313 | 32 inactive | 15 unavailable, three conflicts, one mismatch |
+| Trace profiles | 1,242 / 1,242 | 0 | None |
+| Path checks | 339 / 339 | 0 | None |
+| Cache | 345 / 345 | 0 | None |
+| Runtime controls | 1 / 3 | 0 | Two RWKV mismatches |
+| Compute | 552 / 1,002 | 0 | 414 partial totals and 36 unknown kernel profiles |
+
+These are agreements with the available references under the tested
+conditions. The two standard requests per model cover 138/138 paths.
+They verify neither every possible request nor the numerical behavior
+of published weights. In particular **0/138** have complete FLOP
+evidence. All 138 do have [verified product and explicit arithmetic
+subtotals](#t770-results). Later [CPU controls](#t771-results) measure
+separate synthetic inputs.
+
+The 69 native passes retain **5,197/5,673 applicable** (91.61%),
+plus 322 inactive. The six [native blockers](#remaining-evidence)
+retain 103 verified and 520 open, with 499 unknown, 12 unsupported
+and nine mismatches. Together 75 public releases have 5,300/6,296
+applicable verified (84.18%). **0/75** have every applicable field
+verified. The gated Llama release remains excluded. The 27 reference
+cases retain 538/670 applicable, with 160 inactive. The five operator
+references retain 40/70. Numerical suites have a separate denominator.
+
+#### Changes and reproducibility
+
+Use [T738's build commands](#t738-results) with fresh directories,
+including `--controls --patched-numerics`. Compare each second matrix
+to the first with `cmp` and `matrix_report.py --baseline`. Both pairs
+gave identical bytes and zero drift.
+
+| Build | SHA-256 of both matrices in this run |
+| --- | --- |
+| Locked | `5d3b650c74a870dabf8e13d9724222ce4abe8ac254c8aa581f7a5dcb59f01d8d` |
+| Source | `715b0329a38801d170dae757b1f83e727699c7d379eb9e6b203aa987cfbd53a5` |
+
+With `BASE` pointing to T757 from the same build, use the following
+comparison. The identity includes architecture, component and full
+profile. Compare the complete record, including typed values and
+evidence. The following command also identifies the 476 open cells
+by their sorted key digest.
+
+```sh
+python - "$BASE" "$ROOT/matrix.json" <<'PY'
+from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+import json, sys
+from evidence_drift import matrix_delta
+from matrix_report import canonical, view
+
+def native(data):
+  result = {}
+  for c in data["cases"]:
+    if c["cohort"] != "public" or c["native"]["status"] != "passed":
+      continue
+    pin = [c[k] for k in ("repo", "revision", "sha256", "architecture")]
+    for r in c["cells"]:
+      key = canonical(pin + [r[k] for k in ("component", "group", "field", "profile")])
+      assert key not in result, key
+      result[key] = r
+  return result
+
+
+before, after = [json.loads(Path(p).read_bytes()) for p in sys.argv[1:]]
+old, new = native(before), native(after)
+assert old.keys()==new.keys() and len(new)==5995
+assert all(canonical(old[k])==canonical(new[k]) for k in old)
+pending={k:v for k,v in new.items() if v["status"] not in {"verified","not_applicable"}}
+assert len(pending)==476
+print("pending",sha256(canonical(sorted(pending)).encode()).hexdigest())
+cases=[c for c in after["cases"] if c["cohort"]=="public" and c["native"]["status"]=="passed"]
+focus=view(dict(after,cases=cases))
+assert len(cases)==len(focus["models"])==69
+for row in focus["groups"]:
+ print(row['group'],row["eligible"],row["counts"])
+print("changes",matrix_delta(before,after)["changes"][:7])
+print("open",Counter(r["field"] for r in pending.values()))
+print("matrix hashes",*[sha256(Path(p).read_bytes()).hexdigest() for p in sys.argv[1:]])
+PY
+```
+
+On both builds all 5,995 native cells were identical. No additions,
+deletions, regressions or closures. The pending digest is
+`f5c4639261d91967cc64adfa1a7a894471df2bb7755b923bf009b248995d31da`.
+The [release and field list](#remaining-checks-by-release-and-field)
+therefore still applies. T757 to T773 drift consists of five
+case metadata changes per build. Rows 09, 14 and 15 add FP8 pair
+details and row 16 adds the [precision discrepancy](#t768-results)
+diagnostic. The Qwen3-Embedding reference graph changed only in
+`model.model_id` and `enrichment.source` due to the temporary path.
+The lock-to-source drift JSON matches T757 byte for byte at 138
+differences and zero changed field verdicts.
+
+Separate supplemental observations include [320/414](#t763-results)
+verified cache continuations, [124/129](#t767-results) position
+checks, [369/621](#t769-results) generation and token checks and
+[142/143](#t772-results) new request profiles. The repeated RWKV
+failure is additional evidence for an existing issue. Native synthetic
+numerics remain 139/145 on lock and 141/145 on source. Isolated patched
+copies reach 145/145 on each build. No patched observation contributes
+native credit.
+
+#### Configuration evidence
+
+Start from the [T760 inventory](#t760-results). The 2,526 declared
+leaves still have 292 exclusions and no unmapped entries. Keep the
+681 omitted constructor defaults separate. Among 2,234 remaining
+declarations, 1,181 have a direct link to a verified comparison,
+282 have indirect links to at least one verified comparison and
+four have only inactive evidence.
+
+For each of the original 767 uncovered leaves, join the supplemental
+files below to the original inventory by pinned release, path and
+typed value. Require a verified check and exclude settings marked
+stored only or overridden. This gives **476 additional links** on
+69 releases. Deducting repeated observations of the same declaration
+matters for routers. Count a layer-independent field only once per
+release.
+
+| First additional evidence | Newly linked raw leaves |
+| --- | ---: |
+| [Cache and window settings](#t762-results) | 103 |
+| [Attention and projections](#t764-results) | 89 |
+| [Expert routing](#t765-results) | 43 |
+| [Recurrent and hybrid settings](#t766-results) | 83 |
+| [Position settings](#t767-results) | 0 new single-source leaves |
+| [Token IDs](#t769-results) | 158 |
+
+Together **1,939/2,234** have a link to at least one verified
+comparison. Including the four inactive links gives 1,943/2,234.
+This measures traceability. It cannot establish that all uses of a
+field are correct. The other 291 leaves on 60 releases need review
+under this rule. They include multi-field derivations and settings
+already discussed in narrower scopes, such as sliding switches and
+initialization values. These leaves and the 476 additional links
+have different identities from the 476 open matrix cells.
+
+To reproduce the join, save the supplemental commands from the linked
+sections as `out/verification-matrix/tN/BUILD.json`, using the original
+T757 input and the same build for every file. Set `mode` to `locked`
+or `source`. The first two checks expose the declaration under a
+named key. Later reports use the literal config pointer as source.
+
+```sh
+python - <<'PY'
+from collections import Counter
+import hashlib, json, os
+from pathlib import Path
+
+def load(task):
+  return (Path("out/verification-matrix") / f"t{task}" / (os.environ["mode"] + ".json")).read_bytes()
+
+def rows(task):
+  doc = json.loads(load(task))
+  assert doc["matrix_sha256"] == hashlib.sha256(load(757)).hexdigest()
+  return doc["cases"]
+
+added = {}
+for task in (762, 764, 765, 766, 767, 769):
+  for base, case in zip(rows(760), rows(task), strict=True):
+    assert all(base[k] == case[k] for k in ("repo", "revision", "sha256", "report_sha256", "provenance"))
+    checks = case.get("checks") if task != 762 else {k: case[k] for k in ("use_cache", "sliding_window") if k in case}
+    for name, check in checks.items():
+      key = "/" + name if task == 762 else check.get("source")
+      raw = base["raw"].get(key) if isinstance(key, str) else None
+      if not raw or raw["coverage"] != "uncovered" or check["status"] != "verified":
+        continue
+      field = "declared" if task == 762 else "expected"
+      if check.get("scope", "inference") != "inference" or field not in check:
+        continue
+      if json.dumps(raw["value"]) == json.dumps(check[field]):
+        added.setdefault((base["repo"], key), task)
+print(Counter(added.values()))
+assert len(added) == 476
+PY
+```
+
+#### Regression gates
+
+Follow the [T757 gates](#t757-results) and include all current tests.
+Run `python tests/check_warnings.py --with-generation --collect-only -q`
+independently. Compare the collected IDs with all passes from the five
+groups, including `tests/generation_components.py` with
+`--with-generation`. Each build passed 706 architecture, 645 inventory,
+1,166 path, 863 verification and 330 generator tests. The 3,710 unique
+IDs match collection. All 18 export assignment warnings and the
+single legacy weight normalization warning match the reviewed tests,
+categories and counts. All 100 files passed Ruff lint and format checks.
+Pyright on `src tests` passed on both builds.
+
+The Rust CLI/PyO3 suites passed 93 tests per build. Standalone Rust
+passed 51 tests including the reader example. Both Clippy configurations,
+Rustfmt and the wasm32 check passed. The isolated Python and Rust
+readers agreed on both batches. The two evidence mutation summaries
+and operator census matched T757. The standalone checkpoint census
+only added the three [FP8 details](#t768-results).
+
+On each build, repeat the [T757 mutations](#t757-results), taking
+the 476 unresolved cells as the initial set. Every deletion, profile
+substitution and duplicate was detected. All 476 restorations matched.
+Changing any of the 69 revisions or removing a source, changing the
+report digest or changing a graph digest on each of 101 captures
+triggered drift. The other gates rejected 514 report edits, 276 graph
+edits, 232 sign changes and 56 axis changes per build.

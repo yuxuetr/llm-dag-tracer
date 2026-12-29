@@ -539,6 +539,10 @@ To replay a saved graph, call `llm_dag_tracer.verify.sdpa_work(graph)`.
 Inspect `counts` and `rows` before using `expanded`. Matrix FLOPs already
 contribute to the graph total. The [dense reference](docs/model-evidence-v1.md#fused-attention)
 does not measure kernel instructions or make compute coverage complete.
+For attention, LayerNorm, softmax and the [checked activations](calibration/verification.md#t771-results),
+each operand needs a matching weight record or one consistent input
+edge. Missing operands leave the site's work unknown. Preserve graph
+inputs and edges when extracting a subgraph for replay.
 
 ### Graph wiring comparisons
 

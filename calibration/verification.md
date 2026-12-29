@@ -23698,3 +23698,67 @@ component and its total together. Remove each explicit, function,
 conditional, SDPA, expert and setup breakdown, then one call per opaque
 profile. Both builds rejected 3,008 edits each, accepted restoration
 and passed 141 tests and Pyright. Ruff passed.
+
+### T771 results
+
+Removing an input edge on row 01 still yielded a standalone match
+for SDPA and counted LayerNorm and SiLU on both paths. The matrix
+already required these operands in [T755](#t755-results). Now the
+individual reports withhold work when a source is missing, ambiguous
+or inconsistent. A valid numeric shape alone cannot certify the source.
+
+On every original graph, remove one incoming edge per site in the
+following set together and inspect each standalone verdict. Both
+builds withheld 1,416 site counts and restored the original reports.
+The affected sites were 166 SDPA, 96 LayerNorm, 30 softmax, 662 SiLU,
+324 Softplus, 70 sigmoid, 34 GELU, 32 ReLU and two tanh calls.
+Synthetic controls cut and duplicate each port in isolation. In the
+two-layer SiLU test the removed operand costs 1,536 scalar FLOPs
+and 512 exponentials. Adjacent calls retain their counts.
+
+**CPU controls.** With Torch 2.15.0 on CPU, compare float64 attention
+against two products and a stable softmax. Use empty, partial and full
+rows with boolean and additive masks. For two heads with three queries
+and five keys, Q/K width four and V width four or six, the two dense
+references cost 480 or 600 product FLOPs. Scaling and softmax cost
+114 scalar FLOPs, plus 30 for additive bias. Both references have
+24 comparisons and 30 exponentials. With the boolean mask this CPU
+dispatched a fused attention operator for width four and two BMMs
+with a safe softmax for width six. These dispatches do not reveal
+arithmetic inside the kernels.
+
+The affine LayerNorm check uses a constant and a nonconstant row.
+Scalar formulas matched LayerNorm, SiLU and both GELU variants to
+absolute tolerance 1e-12. Their separate arithmetic counts are 44,
+18, 24 and 48. The [Softplus controls](#t756-results) check both sides
+of each threshold and equality. Real branch frequencies remain unknown.
+
+**Row 15.** On synthetic CPU inputs use 128-wide BF16 keys, FP32
+scores and 2,048 selection slots. Test an active and a padded final
+token on each request. Compare compacted contents and physical token
+IDs with a direct enumeration. For one indexer invocation the observed
+tensor volumes are as follows. They exclude router calls, storage
+traffic and internal workspaces.
+
+| Dispatch | Prefill | Decode |
+| --- | ---: | ---: |
+| Floating scatter-add source elements | 1,024 | 128 |
+| Selection input / result bytes | 256 / 768 | 56 / 168 |
+| Search argument / result bytes | 131,144 / 65,536 | 16,504 / 8,192 |
+| Indexed-write argument / payload bytes | No call | 272 / 256 |
+
+The paired 5.26.0 and 5.28.0.dev0 runs also exercise all binary masks
+from [T752](#t752-results). Repeat [T770](#t770-results) and compare
+the JSON byte for byte within each build. Both matched. Each build
+passed 167 focused tests and Pyright. Ruff passed. The 450 total
+compute claims remain open. To assign an actual kernel cost would
+require evidence of the backend, executed kernel, input values and
+work measured for that specific path.
+
+```sh
+python -m pytest -q tests/test_operator_work.py tests/test_verification_matrix.py \
+  tests/test_generative_cohort.py -k 'operator_work or verification_matrix or binary_mask or indexed_' \
+  --tb=short --show-capture=no
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" src/llm_dag_tracer/verify.py \
+  tests/{test_operator_work,test_verification_matrix}.py
+```

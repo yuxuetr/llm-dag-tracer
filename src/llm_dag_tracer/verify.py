@@ -7905,11 +7905,17 @@ def sdpa_work(graph: GraphIR) -> dict:
   traced: Counter[str] = Counter()
   expanded: Counter[str] = Counter()
   rows = []
+  paths = None
   for node in graph.nodes:
     if node.kind != "op" or node.op != "aten.scaled_dot_product_attention.default":
       continue
     recorded = node.flops if "flops" in node.model_fields_set else None
-    row = arithmetic.sdpa(node)
+    row: dict[str, Any] = arithmetic.sdpa(node)
+    if row["status"] == "match":
+      if paths is None:
+        paths = _Paths(graph)
+      if not _bound_operator_inputs(paths, node):
+        row = {"status": "unknown", "reason": "unverified_sdpa_input"}
     row.update(node_id=node.id, recorded_flops=recorded)
     counts[row["status"]] += 1
     if row["status"] == "match" and node.repeat_count:
@@ -7939,6 +7945,14 @@ def _bound_operator_input(paths: _Paths, node, port: int) -> bool:
     and operand.role == ("weight" if weight.kind == "param" else weight.kind)
     and operand.dtype == weight.dtype
     and operand.shape == weight.shape
+  )
+
+
+def _bound_operator_inputs(paths: _Paths, node) -> bool:
+  return (
+    len(paths.nodes) == len(paths.graph.nodes)
+    and len(paths.weights) == len(paths.graph.weights)
+    and all(_bound_operator_input(paths, node, i) for i in range(len(node.inputs)))
   )
 
 
@@ -7981,14 +7995,20 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
         result = "unverified_compaction"
     else:
       result = arithmetic.count(node, destination=destination)
-      if node.op in ("aten.softplus.default", "aten.baddbmm.default") and isinstance(result, tuple):
+      if isinstance(result, tuple) and node.op in (
+        "aten.baddbmm.default",
+        "aten.layer_norm.default",
+        "aten.softmax.int",
+        "aten.gelu.default",
+        "aten.silu.default",
+        "aten.sigmoid.default",
+        "aten.relu.default",
+        "aten.tanh.default",
+        "aten.softplus.default",
+      ):
         if paths is None:
           paths = _Paths(graph)
-        if (
-          len(sources) != len(graph.nodes)
-          or len(paths.weights) != len(graph.weights)
-          or not all(_bound_operator_input(paths, node, i) for i in range(len(node.inputs)))
-        ):
+        if not _bound_operator_inputs(paths, node):
           result = f"unverified_{node.op.split('.')[1]}_input"
     if isinstance(result, str):
       status = result if result in counts else "unknown"

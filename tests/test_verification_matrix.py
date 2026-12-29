@@ -867,7 +867,9 @@ def test_scalar_products_and_fused_attention_stay_separate(capture):  # noqa: F8
   active = next(n for n in graph.nodes if n.op == "aten.silu.default")
   edge = next(e for e in graph.edges if e.dst_node == active.id)
   graph.edges.remove(edge)
-  assert matrix.operator_audit([("graph", graph)])["scalar_flops"] == scalar["subtotal"]
+  incomplete = matrix.operator_audit([("graph", graph)])
+  assert incomplete["scalar_flops"] == scalar["subtotal"] - work[active.op]
+  assert incomplete["other"].get("exp", 0) == counts["other"]["exp"] - 2 * 4 * 64
   with pytest.raises(ValueError, match=active.id):
     matrix.scalar_work(graph, counts)
   graph.edges.append(edge)

@@ -30,6 +30,177 @@ def attention():
     return trace_nn_module(Attention(), tuple(x.to("meta") for x in args), model_id="sdpa")
 
 
+@pytest.mark.parametrize("fixture", ["attention", "nonlinear"])
+def test_fused_work_requires_connected_operands(request, fixture):
+  graph = request.getfixturevalue(fixture).model_copy(deep=True)
+  fused = fixture == "attention"
+  report = verify.sdpa_work if fused else verify.operator_work
+  original = report(graph)
+  selected = {"layer_norm", "softmax", "gelu", "silu", "sigmoid", "relu", "tanh"}
+  targets = {
+    r["node_id"]
+    for r in original["rows"]
+    if fused or (r["status"] == "counted" and r["op"].split(".")[1] in selected)
+  }
+  assert len(targets) == (4 if fused else 9)
+  for i, edge in enumerate(graph.edges):
+    if edge.dst_node not in targets:
+      continue
+    graph.edges.pop(i)
+    for copies in (0, 2):
+      if copies:
+        graph.edges.extend([edge, edge])
+      changed = report(graph)
+      for old, row in zip(original["rows"], changed["rows"], strict=True):
+        if row["node_id"] == edge.dst_node:
+          assert row["status"] == "unknown" and row["reason"].startswith("unverified_")
+          assert "traced" not in row and "traced_other" not in row
+          assert row.get("traced_flops") is None
+        else:
+          assert row == old
+      if copies:
+        del graph.edges[-2:]
+    graph.edges.insert(i, edge)
+  assert report(graph) == original
+
+
+@pytest.mark.parametrize("width", [4, 6])
+@pytest.mark.parametrize("bias", [False, True])
+def test_masked_cpu_attention_and_dense_reference(width, bias):
+  from torch.utils._python_dispatch import TorchDispatchMode
+
+  class Attention(torch.nn.Module):
+    def forward(self, q, k, v, mask):
+      return torch.nn.functional.scaled_dot_product_attention(q, k, v, mask)
+
+  calls = []
+
+  class Observe(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      calls.append(str(func))
+      return func(*args, **(kwargs or {}))
+
+  generator = torch.Generator().manual_seed(771)
+  q, k, v = (
+    torch.randn(1, 2, n, d, dtype=torch.float64, generator=generator)
+    for n, d in ((3, 4), (5, 4), (5, width))
+  )
+  keep = torch.tensor([[True, False, True, False, False], [False] * 5, [True] * 5])
+  mask = torch.zeros_like(keep, dtype=q.dtype).masked_fill(~keep, -torch.inf) if bias else keep
+  args = (q, k, v, mask)
+  with Observe():
+    actual = Attention()(*args)
+  # A fully masked query contributes zero even though dense reference work covers the row.
+  scores = ((q @ k.transpose(-2, -1)) / 2).masked_fill(~keep, -torch.inf)
+  weights = (scores - scores.amax(-1, keepdim=True)).exp().masked_fill(~keep, 0)
+  expected = (weights / weights.sum(-1, keepdim=True).clamp_min(1)) @ v
+  torch.testing.assert_close(actual, expected, atol=1e-12, rtol=0)
+  assert any("attention" in op for op in calls) or calls.count("aten.bmm.default") == 2
+  graph = trace_nn_module(Attention(), tuple(t.to("meta") for t in args), model_id="masked")
+  counts = verify.sdpa_work(graph)["traced"]
+  # Six rows. Four comparisons and adds, five each of scale, shift and division.
+  assert counts == {
+    "matrix_flops": 60 * (4 + width),
+    "scalar_flops": 6 * (19 + 5 * bias),
+    "exp": 30,
+    "comparisons": 24,
+  }
+
+
+def test_norm_and_activation_cpu_reference():
+  import math
+
+  class Block(torch.nn.Module):
+    def forward(self, x, w, b):
+      f = torch.nn.functional
+      z = f.layer_norm(x, (3,), w, b, 1e-5)
+      return z, f.silu(z), f.gelu(z), f.gelu(z, approximate="tanh")
+
+  args = tuple(
+    torch.tensor(x, dtype=torch.float64)
+    for x in ([[1, 1, 1], [-1, 2, 3]], [2, -1, 0.5], [-0.2, 0, 0.25])
+  )
+  actual = Block()(*args)
+  x, w, b = [t.tolist() for t in args]
+  values = []
+  for row in x:
+    center = sum(row) / 3
+    variance = sum((v - center) ** 2 for v in row) / 3
+    values.extend(
+      (v - center) / math.sqrt(variance + 1e-5) * w[i] + b[i] for i, v in enumerate(row)
+    )
+  for output, formula in zip(
+    actual,
+    (
+      lambda a: a,
+      lambda a: a / (1 + math.exp(-a)),
+      lambda a: a * (1 + math.erf(a / math.sqrt(2))) / 2,
+      lambda a: a * (1 + math.tanh(math.sqrt(2 / math.pi) * (a + 0.044715 * a**3))) / 2,
+    ),
+    strict=True,
+  ):
+    expected = torch.tensor([formula(a) for a in values], dtype=torch.float64).reshape(2, 3)
+    torch.testing.assert_close(output, expected, rtol=0, atol=1e-12)
+  graph = trace_nn_module(Block(), tuple(t.to("meta") for t in args), model_id="block")
+  report = verify.operator_work(graph)
+  assert [r["traced_flops"] for r in report["rows"]] == [44, 18, 24, 48]
+  assert report["traced_other"] == {"rsqrt": 2, "exp": 6, "erf": 6, "tanh": 6}
+
+
+@pytest.mark.parametrize("keys,length", [(8, 8), (14, 1)])
+@pytest.mark.parametrize("last", [0, 1])
+def test_indexer_cpu_dispatch_and_logical_volume(keys, length, last):
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers.cache_utils import DynamicCompressedLayer
+  from transformers.models.deepseek_v32.modeling_deepseek_v32 import (
+    prepare_indexer_keys,
+    select_indexer_tokens,
+  )
+
+  calls = []
+
+  class Observe(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      out = func(*args, **(kwargs or {}))
+      if func == torch.ops.aten.scatter_add_.default:
+        calls.append(("scatter", args[3].numel()))
+      if func == torch.ops.aten.index_put_.default:
+        # Include both index vectors and the payload, excluding the resident cache.
+        calls.append(("write", sum(i.nbytes for i in args[1]) + args[2].nbytes, args[2].nbytes))
+      if func == torch.ops.aten.topk.default:
+        calls.append(("select", args[0].nbytes, sum(t.nbytes for t in out)))
+      if func == torch.ops.aten.searchsorted.Tensor:
+        calls.append(("search", args[0].nbytes + args[1].nbytes, out.nbytes))
+      return out
+
+  bits = [int(i % 3 != 1) for i in range(keys - 1)] + [last]
+  counts = torch.tensor([[0, *bits]]).cumsum(1)
+  values = torch.arange(1, keys + 1, dtype=torch.bfloat16).view(1, keys, 1).expand(1, keys, 128)
+  scores = torch.arange(keys, dtype=torch.float32).view(1, 1, keys).expand(1, length, keys)
+  cache = DynamicCompressedLayer()
+  if length == 1:
+    past = prepare_indexer_keys(values[:, :-1], counts[:, :-1])
+    cache.update_compressed_states(past, counts[:, :-1], keys - 1)
+  with Observe():
+    new = prepare_indexer_keys(values[:, -length:], counts)
+    present = cache.update_compressed_states(new, counts, length)
+    selected = select_indexer_tokens(scores, counts, 2048)
+  visible = [i for i, b in enumerate(bits) if b]
+  assert present[0, :, 0].tolist() == [i + 1 for i in visible] + [0] * (keys - len(visible))
+  chosen = visible[::-1] if last else []
+  assert selected[0, -1].tolist() == chosen + [-1] * (2048 - len(chosen))
+  expected: list[tuple] = [("scatter", 128 * length)]
+  if length == 1:
+    expected.append(("write", 2 * 8 + 128 * 2, 128 * 2))
+  expected.extend(
+    [
+      ("select", 4 * length * keys, 12 * length * keys),
+      ("search", 8 * (keys + 1 + 2048 * length), 4 * 2048 * length),
+    ]
+  )
+  assert calls == expected
+
+
 def test_sdpa_work(attention):
   graph = attention.model_copy(deep=True)
   nodes = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
@@ -536,7 +707,7 @@ def test_non_linear_arithmetic_separates_calls_and_comparisons(nonlinear):
 def test_softmax_axis_and_special_calls_expand_with_repeats(nonlinear):
   graph = nonlinear.model_copy(deep=True)
   node = next(n for n in graph.nodes if n.op == "aten.softmax.int")
-  graph.nodes = [node]
+  graph.nodes = [n for n in graph.nodes if n.kind == "input" or n is node]
   node.attrs["arg_1"] = "0"
   node.repeat_count = 4
   work = verify.operator_work(graph)
@@ -602,16 +773,19 @@ def test_matching_meta_output_does_not_prove_dtype_support(reductions, nonlinear
     assert_unknown(graph, [candidate])
 
 
-def test_layer_norm_float_affine_with_reduced_precision_inputs(nonlinear):
-  graph = nonlinear.model_copy(deep=True)
-  norm = next(n for n in graph.nodes if n.op == "aten.layer_norm.default")
-  graph.nodes = [norm]
+def test_layer_norm_float_affine_with_reduced_precision_inputs():
+  class Norm(torch.nn.Module):
+    def forward(self, x, weight, bias):
+      return torch.layer_norm(x, [3], weight, bias)
+
   weight = torch.ones(3)
   for dtype in (torch.float16, torch.bfloat16):
     x = torch.ones(2, 3, dtype=dtype)
     eager = torch.layer_norm(x, [3], weight, weight)
     assert eager.shape == x.shape and eager.dtype == dtype
-    norm.inputs[0].dtype = norm.outputs[0].dtype = str(dtype).removeprefix("torch.")
+    graph = trace_nn_module(
+      Norm(), tuple(t.to("meta") for t in (x, weight, weight)), model_id="mixed"
+    )
     report = verify.operator_work(graph)
     assert report["traced_subtotal"] == 44
     assert report["traced_other"] == {"rsqrt": 2}
@@ -622,18 +796,18 @@ def test_audit_partitions_paths_repeats_and_fused_work(attention):
   nodes = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
   nodes[0].repeat_count = 3
   nodes[1].flops += 2
-  graph.nodes = [n for n in graph.nodes if n.kind == "op"]
-  extra = graph.nodes[0].model_copy(deep=True)
+  extra = nodes[0].model_copy(deep=True)
   extra.op, extra.id, extra.flops, extra.repeat_count = "custom.kernel", "opaque", 12, 2
   graph.nodes.append(extra)
-  graph.summary.num_ops = len(graph.nodes)
-  graph.summary.traced_flops = sum(n.flops for n in graph.nodes)
-  graph.summary.full_flops = sum(n.flops * (n.repeat_count or 0) for n in graph.nodes)
+  ops = [n for n in graph.nodes if n.kind == "op"]
+  graph.summary.num_ops = len(ops)
+  graph.summary.traced_flops = sum(n.flops for n in ops)
+  graph.summary.full_flops = sum(n.flops * (n.repeat_count or 0) for n in ops)
   measured = audit([("tiny", graph)])
   assert measured["recorded_flops"] == graph.summary.full_flops
   assert measured["recorded_expert_bmm"] == {}
   assert measured["paths"] == 1
-  assert sum(measured["nodes"].values()) == len(graph.nodes)
+  assert sum(measured["nodes"].values()) == len(ops)
   assert measured["nodes"]["layout"] > 0
   assert measured["nodes"]["opaque"] == 2
   assert measured["nodes"]["sdpa"] == 3

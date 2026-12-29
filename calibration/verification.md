@@ -22310,3 +22310,34 @@ Replayed `checkpoint` for rows 16 and 18 with T738's paired headers.
 SmolLM2-360M retained 290 BF16 tensors. Recomputing `storage_cells`
 for the other 64 archived inventories and comparing the complete
 matrices with `matrix_delta` found no changes on either installation.
+
+### T742 results
+
+At `bbb99a9` the matrix comparison alone accepted an equal byte count
+with only one of two expected shards. The pinned reader already rejects
+a missing file. A shard count mismatch now prevents credit for the other
+four archive checks even when their local totals happen to agree.
+
+```sh
+python -m pytest -q tests/test_sharded_headers.py tests/test_verification_matrix.py \
+  -k "deepseek_fp8_release or deepseek_index_against_raw_ranges or storage_disagreements"
+```
+
+Each build passed seven cases. Recounting the original JSON ranges from
+offset zero on every shard checked all owners and lengths independently
+of the inventory reader. Each release has 163 shards. Ranges include
+the scales, router tensors and extra predictor. The index total equals
+two bytes per stored element for all three. That arithmetic does not
+establish the publisher's intent or the physical width of mixed tensors.
+
+| Row | Release | Tensors | Stored bytes | Index bytes |
+| --- | --- | ---: | ---: | ---: |
+| 09 | DeepSeek-R1 | 91,991 | 688,574,839,360 | 1,369,062,772,000 |
+| 14 | DeepSeek-V3 | 91,991 | 688,574,839,360 | 1,369,062,772,000 |
+| 15 | DeepSeek-V3.2 | 92,425 | 689,471,107,200 | 1,370,793,842,752 |
+
+Changing only the declared total to the physical size broke the pinned
+digest. Removing the final shard failed and restoring it passed.
+Replaying `checkpoint` for rows 09, 13, 14 and 15 and replacing their
+archive cells in each complete T738 matrix produced zero changes with
+`matrix_delta`. All three conflicts remain. V2-Lite retained five matches.

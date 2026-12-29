@@ -245,6 +245,9 @@ def test_storage_disagreements_are_local():
   inventory["dtype_breakdown"][0]["dtype"] = "unknown"
   assert statuses() == dict(clean, storage_bytes="unknown")
   inventory["dtype_breakdown"][0]["dtype"] = "float32"
+  inventory["shards"] = 1
+  assert statuses() == {k: "mismatch" if k == "shard_ownership" else "unknown" for k in clean}
+  inventory["shards"] = 2
   pair["index"]["total_size"] = 600
   assert statuses() == dict(clean, index_total_size="conflict")
   del pair["index"]["total_size"]

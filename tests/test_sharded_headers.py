@@ -1019,6 +1019,56 @@ def test_mixtral_original_experts(tmp_path, repo):
 
 
 @pytest.mark.parametrize("repo", DEEPSEEK_FP8)
+def test_deepseek_index_against_raw_ranges(tmp_path, repo):
+  _, index, lock = unpack_pair(tmp_path, repo)
+  spec = lock["header"]
+  original = index.read_bytes()
+  manifest = json.loads(original)
+  owners = manifest["weight_map"].copy()
+  widths = {"F8_E4M3": 1, "BF16": 2, "F32": 4}
+  physical = elements = 0
+  for shard in sorted(spec["shards"]):
+    raw = (index.parent / shard).read_bytes()[8:]
+    assert hashlib.sha256(raw).hexdigest() == spec["shards"][shard]["sha256"]
+    entries = json.loads(raw)
+    entries.pop("__metadata__", None)
+    cursor = 0
+    for name, tensor in sorted(entries.items(), key=lambda item: item[1]["data_offsets"][0]):
+      assert owners.pop(name) == shard
+      count = math.prod(tensor["shape"])
+      elements += count
+      end = cursor + widths[tensor["dtype"]] * count
+      assert tensor["data_offsets"] == [cursor, end]
+      cursor = end
+    physical += cursor
+  assert not owners and len(spec["shards"]) == 163
+  assert manifest["metadata"]["total_size"] == 2 * elements != physical
+
+  def pinned():
+    return read_indexed_safetensors(
+      index,
+      index_sha256=spec["sha256"],
+      shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+    )
+
+  # An apparently corrected total alone cannot replace the pinned index.
+  manifest["metadata"]["total_size"] = physical
+  index.write_text(json.dumps(manifest))
+  with pytest.raises(ValueError, match="index digest"):
+    pinned()
+  index.write_bytes(original)
+  last = index.parent / max(spec["shards"])
+  saved = last.read_bytes()
+  last.unlink()
+  with pytest.raises(ValueError, match="missing shard"):
+    pinned()
+  last.write_bytes(saved)
+  archive = pinned()
+  assert sum(t.nbytes for t in archive.tensors.values()) == physical
+  assert archive.index_total_size == 2 * elements
+
+
+@pytest.mark.parametrize("repo", DEEPSEEK_FP8)
 def test_deepseek_fp8_release(tmp_path, repo):
   from checkpoint_cohort import reconcile_layout, storage_delta
 

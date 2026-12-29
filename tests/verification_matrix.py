@@ -388,6 +388,9 @@ def storage_cells(pair: dict | None, reason: str = "missing_pair"):
     if not indexed and field in ("index_total_size", "shard_ownership"):
       yield dict(result, status="not_applicable", reason="single_file")
       continue
+    if indexed and inv["shards"] != pair["index"]["shards"] and field != "shard_ownership":
+      yield dict(result, status="unknown", reason="incomplete_shard_inventory")
+      continue
     # The pinned reader rejects non-contiguous ranges or wrong shard ownership.
     source = "checkpoint_header"
     status = "match"

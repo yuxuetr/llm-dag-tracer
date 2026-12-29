@@ -26,6 +26,71 @@ def coverage_delta(name: str, before: dict, after: dict) -> list[list]:
   return lost
 
 
+def _canonical(value, name=""):
+  """Only collections of independent observations have unordered membership."""
+  if isinstance(value, dict):
+    return {k: _canonical(v, k) for k, v in value.items()}
+  if isinstance(value, list):
+    items = [_canonical(v) for v in value]
+    if name in {"comparisons", "sources", "profiles", "direct_cached_calls"}:
+      items.sort(key=_encoded)
+    return items
+  return value
+
+
+def _encoded(value):
+  return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _matrix_index(data: dict) -> dict:
+  records = {}
+
+  def put(identity, row, omit=()):
+    key = _encoded(identity)
+    if key in records:
+      raise ValueError(f"duplicate matrix key {key}")
+    records[key] = {k: _encoded(_canonical(v, k)) for k, v in row.items() if k not in omit}
+
+  if data["version"] != 1 or not data["cases"]:
+    raise ValueError("expected a nonempty v1 matrix")
+  put({"kind": "build"}, data, ("cases", "numerics"))
+  for case in data["cases"]:
+    release = {k: case[k] for k in ("cohort", "name", "repo")}
+    put(release, case, ("cells",))
+    for row in case["cells"]:
+      key = {k: row[k] for k in ("component", "group", "field", "profile")}
+      put({**release, **key}, row)
+  if "numerics" in data:
+    probes = data["numerics"]
+    put({"kind": "numerics"}, probes, ("suites",))
+    for suite in probes["suites"]:
+      put({"suite": suite["suite"], "variant": suite["variant"]}, suite)
+  return records
+
+
+def matrix_delta(before: dict, after: dict) -> dict:
+  """Match releases first, so revision and build changes stay explicit."""
+  a, b = _matrix_index(before), _matrix_index(after)
+  changes = []
+  for key in sorted(a.keys() | b.keys()):
+    identity = json.loads(key)
+    if key not in a or key not in b:
+      changes.append({**identity, "change": "removed" if key in a else "added"})
+      continue
+    left, right = a[key], b[key]
+    changed = sorted(k for k in left.keys() | right.keys() if left.get(k) != right.get(k))
+    if changed:
+      item = {**identity, "change": "changed", "attributes": changed}
+      for name in ("revision", "status", "excluded"):
+        if name in changed:
+          item[name] = [json.loads(doc.get(name, "null")) for doc in (left, right)]
+      changes.append(item)
+  return {
+    "versions": [before["transformers_version"], after["transformers_version"]],
+    "changes": changes,
+  }
+
+
 def compare(locked: Path, candidate: Path) -> dict:
   files = sorted({p.name for root in (locked, candidate) for p in root.glob("*.json")})
   if not files:

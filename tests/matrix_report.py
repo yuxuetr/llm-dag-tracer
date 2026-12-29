@@ -5,6 +5,8 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from evidence_drift import matrix_delta
+
 from llm_dag_tracer.schema import read_json_unique
 
 
@@ -146,9 +148,19 @@ if __name__ == "__main__":
   )
   parser.add_argument("--require-field", action="append", default=[], metavar="GROUP.FIELD")
   parser.add_argument("--details", action="store_true")
+  parser.add_argument(
+    "--baseline", type=Path, help="compare the entire matrix and fail on any drift"
+  )
   options = vars(parser.parse_args())
+  data = read_json_unique(options.pop("matrix").read_bytes())
+  if baseline := options.pop("baseline"):
+    if any(v is not None and v is not False and v != [] for v in options.values()):
+      parser.error("baseline comparison requires unfiltered matrices")
+    delta = matrix_delta(read_json_unique(baseline.read_bytes()), data)
+    print(canonical(delta))
+    raise SystemExit(int(bool(delta["changes"])))
   if options["require_field"] and (options["status"] or options["reason"]):
     parser.error("a required field cannot be filtered by its outcome")
-  result = view(read_json_unique(options.pop("matrix").read_bytes()), **options)
+  result = view(data, **options)
   print(canonical(result))
   raise SystemExit(int(bool(result["failures"])))

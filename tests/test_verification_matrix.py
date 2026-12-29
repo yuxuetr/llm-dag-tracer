@@ -454,7 +454,7 @@ def mixed_matrix():
     "cases": [
       base,
       dict(base, name="b", repo="org/b", cells=[]),
-      dict(base, name="c", repo="org/c", excluded="gated"),
+      dict(deepcopy(base), name="c", repo="org/c", excluded="gated"),
     ],
   }
 
@@ -498,3 +498,61 @@ def test_require_field_rejects_unbacked_verdict():
     view(data, **options)
   cell["comparisons"] = old
   assert not view(data, **options)["failures"]
+
+
+def test_matrix_drift_checks_individual_cells():
+  from evidence_drift import matrix_delta
+
+  baseline = mixed_matrix()
+  baseline["cases"][0]["cells"][0]["comparisons"][0]["evidence"] = {
+    "sources": ["config", "framework"]
+  }
+  clean = deepcopy(baseline)
+  clean["cases"][0]["cells"][0]["comparisons"][0]["evidence"]["sources"].reverse()
+  clean["cases"][0]["cells"].reverse()
+  clean["cases"].reverse()
+  assert not matrix_delta(baseline, clean)["changes"]
+  for mutate in (
+    lambda c: c.pop(1),
+    lambda c: c[0].update(excluded="gated"),
+    lambda c: c[0].update(revision="b" * 40),
+    lambda c: c[0]["cells"].pop(1),
+    lambda c: c[0]["cells"][0]["profile"].update(mode="other"),
+    lambda c: c[0]["cells"][0]["comparisons"][0]["evidence"]["sources"].pop(),
+    lambda c: c[0]["cells"][0]["comparisons"][0].update(observed=8.0),
+    lambda c: c[0]["cells"][0]["comparisons"][0].update(source=None),
+    lambda c: (
+      c[0]["cells"][0].update(status="mismatch"),
+      c[0]["cells"][1].update(status="verified"),
+    ),
+  ):
+    changed = deepcopy(baseline)
+    mutate(changed["cases"])
+    diff = matrix_delta(baseline, changed)
+    assert diff["changes"] and all(item.get("repo") != "org/c" for item in diff["changes"])
+    assert not matrix_delta(baseline, clean)["changes"]
+  versions = matrix_delta(baseline, dict(baseline, transformers_version="next"))
+  assert versions["versions"] == ["pin", "next"] and versions["changes"]
+  for rows in (clean["cases"], clean["cases"][-1]["cells"]):
+    rows.append(rows[0])
+    with pytest.raises(ValueError, match="duplicate"):
+      matrix_delta(baseline, clean)
+    rows.pop()
+
+
+def test_drift_keeps_numerics_separate():
+  from evidence_drift import matrix_delta
+
+  data = mixed_matrix()
+  group = {
+    "variant": "native",
+    "suite": "test",
+    "profiles": [{"status": "verified"}, {"status": "conflict"}],
+  }
+  data["numerics"] = {"suites": [group], "direct_cached_calls": []}
+  other = deepcopy(data)
+  profiles = other["numerics"]["suites"][0]["profiles"]
+  profiles.reverse()
+  assert not matrix_delta(data, other)["changes"]
+  profiles.pop()
+  assert matrix_delta(data, other)["changes"][0]["suite"] == "test"

@@ -21996,3 +21996,20 @@ verified observation for every requested field and all returned profiles
 of that field. Empty selections fail this gate. Outcome filters are
 disabled for requirements. Synthetic suites remain outside the release
 counts. No filtered fraction certifies a whole model.
+
+### T737 results
+
+Compare two complete matrices with
+`PYTHONPATH=tests:src python tests/matrix_report.py candidate.json --baseline matrix.json`.
+Exit 0 means identical records modulo ordering of cases, cells, comparisons,
+sources and synthetic profiles. Preserve ordered dimensions, steps and layer
+schedules. Exit 1 reports any drift, including gains, build changes and
+revision changes. Review the changed attributes with the T736 filters.
+Duplicate identities and malformed inputs fail before comparison.
+
+Both pins returned 0 after reversing case and cell order on the paired
+audit. Swapping only the shape and dtype verdicts on SmolLM preserved
+aggregate counts and returned 1 with exactly those two changes. Restoration
+returned 0. Additional tests remove a release, field, source or numerical
+profile, change mode or revision, add an exclusion and change an integer
+to a float. Each change fails independently of the unaffected neighbor.

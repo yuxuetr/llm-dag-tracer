@@ -926,7 +926,7 @@ def compute_cells(doc: dict, graph: GraphIR, *, replay_products: bool = False, m
     "status": "partial",
     "reason": "explicit_operators_only",
     "subtotal": counts["scalar_flops"],
-    **(scalar_work(graph, counts) if model is not None and not counts["conditional"] else {}),
+    **(scalar_work(graph, counts) if model is not None else {}),
     "conditional": counts["conditional"],
     "expert_products": list(counts["recorded_expert_bmm"].values()),
     "other": counts["other"],

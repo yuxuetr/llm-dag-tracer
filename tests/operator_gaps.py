@@ -345,7 +345,24 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
 
   import torch
   from torch._export.utils import _compiling_state_context
+  from torch.utils._python_dispatch import TorchDispatchMode
   from torch.utils.flop_counter import FlopCounterMode
+
+  observed = Counter()
+
+  class ConditionalCalls(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      if func == torch.ops.aten.softplus.default or (
+        func == torch.ops.aten.scatter_add_.default and args[0].is_floating_point()
+      ):
+        # The integer scatter for indexer ranks is a different operation.
+        owner = max(counter.mod_tracker.parents, key=len)
+        tensor = args[0] if func == torch.ops.aten.softplus.default else args[3]
+        attrs = tuple(
+          (f"arg_{i}", str(v)) for i, v in enumerate(args[1:], 1) if not isinstance(v, torch.Tensor)
+        )
+        observed[owner, str(func), tuple(tensor.shape), str(tensor.dtype), attrs] += 1
+      return func(*args, **(kwargs or {}))
 
   batch, length = graph.trace.batch_size, graph.trace.seq_len
   decode = graph.trace.mode == "decode"
@@ -365,10 +382,44 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
         if model.config.model_type not in ("mamba", "falcon_mamba"):
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.
-    with _compiling_state_context(), FlopCounterMode(display=False) as counter:
+    with _compiling_state_context(), FlopCounterMode(display=False) as counter, ConditionalCalls():
       output = model(input_ids=ids, use_cache=decode, **kwargs)
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")
+  expected = Counter()
+  origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
+  for node in graph.nodes:
+    if node.op == "aten.softplus.default":
+      port = 0
+    elif node.op == "aten.scatter_add_.default" and node.outputs[0].dtype.startswith(
+      ("float", "bfloat")
+    ):
+      port = 2
+    else:
+      continue
+    layer = match_folded_layer_namespace(node.namespace)
+    if (
+      not layer
+      or len(node.inputs) != port + 1
+      or not node.repeat_count
+      or node.repeat_count != len(origins.get(layer[0], []))
+    ):
+      raise ValueError(f"wrong conditional inputs at {node.id}")
+    idx, prefix, _ = layer
+    tensor = node.inputs[port]
+    for i in origins[idx]:
+      owner = prefix.rpartition(".")[0] + f".{i}" + node.namespace.removeprefix(prefix)
+      name = type(model).__name__ + "." + owner.replace("/", ".")
+      expected[
+        name,
+        node.op,
+        tuple(tensor.shape),
+        "torch." + tensor.dtype,
+        tuple(sorted(node.attrs.items())),
+      ] += 1
+  if observed != expected:
+    bad = next(iter((expected - observed) or (observed - expected)))
+    raise ValueError(f"wrong conditional call at {bad}")
   return {
     name.removeprefix(type(model).__name__ + "."): sum(counts.values())
     for name, counts in counter.get_flop_counts().items()
@@ -493,6 +544,7 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
   other: Counter[str] = Counter()
   fused: Counter[str] = Counter()
   updates: Counter[str] = Counter()
+  conditional: dict[str, dict] = {}
   charged = set()
   counted = 0
   for node in nodes:
@@ -506,8 +558,13 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
     ):
       continue
     repeat = node.repeat_count
-    if not repeat or not all(
-      verify._bound_operator_input(paths, node, i) for i in range(len(node.inputs))
+    if (
+      not repeat
+      or repeat < 0
+      or not node.inputs
+      or (op == "softplus.default" and len(node.inputs) != 1)
+      or (op == "scatter_add_.default" and len(node.inputs) != 3)
+      or not all(verify._bound_operator_input(paths, node, i) for i in range(len(node.inputs)))
     ):
       raise ValueError(f"unbound scalar work at {node.id}")
     size = math.prod(out.shape) * repeat
@@ -543,6 +600,26 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
     if op == "div_.Tensor" and x.role == "weight" and graph.model.model_type == "rwkv":
       # Rescaling mutates the parameter. It is outside the per-token subtotal.
       updates[node.attrs["arg_1"]] += size
+      continue
+    if op == "softplus.default":
+      bounds = conditional.setdefault(
+        "softplus",
+        {"nodes": 0, "expanded_nodes": 0, "scalar_flops": [0, 0], "exp": [0, 0], "log1p": [0, 0]},
+      )
+      bounds["nodes"] += 1
+      bounds["expanded_nodes"] += repeat
+      other["comparisons"] += source
+      if float(node.attrs.get("arg_1", "1")) != 1:
+        bounds["scalar_flops"][0] += source
+        bounds["scalar_flops"][1] += 2 * source
+      for key in ("exp", "log1p"):
+        bounds[key][1] += source
+      continue
+    if op == "scatter_add_.default":
+      scatter = conditional.setdefault("if_binary_attention_mask", Counter())
+      scatter["nodes"] += 1
+      scatter["expanded_nodes"] += repeat
+      scatter["expanded_flops"] += math.prod(node.inputs[1].shape) * repeat
       continue
     if op in ("nn.Linear", "linear.default", "conv1d.default"):
       amount = size  # Only the bias survives the matrix-only filter above.
@@ -588,6 +665,10 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
       amount = source
     elif op == "sum.dim_IntList":
       amount = source - size
+    elif op == "cumsum.default":
+      amount = source - source // x.shape[int(node.attrs["arg_1"])]
+    elif op == "clamp.default":
+      other["comparisons"] += 2 * source
     elif op == "softmax.int":
       rows = source // x.shape[int(node.attrs["arg_1"])]
       other["comparisons"] += source - rows
@@ -608,6 +689,8 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
     counted += 1
   if counted != counts["nodes"]["counted"] or explicit.total() != counts["scalar_flops"]:
     raise ValueError("wrong explicit scalar subtotal")
+  if conditional != counts["conditional"]:
+    raise ValueError("wrong conditional work or missing bounds")
   for name, reference in (("other", other), ("sdpa", fused)):
     if dict(reference) != counts[name]:
       raise ValueError(f"wrong {name} subtotal")

@@ -22839,3 +22839,40 @@ scalar breakdowns changed, including the two weight update records.
 Both builds passed 143 tests using the T753 command without
 `tests/test_verify.py`, plus full Pyright and Ruff. All 114 remain
 partial. There are 476 open checks per build.
+
+### T756 results
+
+Run the T754 full-depth comparison with an ATen dispatch observer
+inside the counter. Match every floating Softplus and scatter-add call
+by original module, operand shape, dtype and arguments on all 138 paths.
+A missing condition can otherwise look like a purely explicit path.
+The integer scatter used for ranks stays outside this check.
+
+| Work on the 24 conditional paths | Prefill | Decode |
+| --- | ---: | ---: |
+| Explicit FLOPs outside conditional work | 4,222,978,688 | 852,268,424 |
+| Separate SDPA scalar reference | 2,142,720 | 475,200 |
+| Softplus calls before / after expansion | 162 / 588 | 162 / 588 |
+| Softplus comparisons | 14,967,296 | 2,631,808 |
+| Scatter-add calls before / after expansion | 2 / 61 | 2 / 61 |
+| Additions if the input mask is binary | 62,464 | 7,808 |
+
+Rows 20, 24–25, 40, 58, 61–64, 66 and 69 use the default Softplus
+parameters. Each comparison is unconditional. The separate exponential
+and log1p counts range from zero to the comparison count. Beta one
+requires no explicit scaling. Row 69 calls Softplus twice per block.
+The decode input of row 20 has 128 × 64 elements per block despite the
+single new token. Row 15 contributes the two binary-mask profiles.
+Neither the mask values nor the nonlinear branch counts are known.
+
+Run the T755 tests with `tests/test_generative_cohort.py` added and
+`-k 'operator_work or verification_matrix or archive_graphs or binary_mask or indexed_'`.
+Both builds passed 174 tests, Pyright and Ruff. CPU controls include
+both sides of the threshold, equality on the nonlinear side, non-unit
+beta, all binary masks of lengths 8 and 14 and a nonbinary overflow.
+Model controls also reject a changed threshold, missing operator, wrong
+scatter axis or lost operand. Dropping each of the 336 input edges
+separately, deleting each conditional record or editing its bound
+failed all 384 checks per build. Clean restorations passed.
+`matrix_delta` found exactly 24 added explicit breakdowns against T755.
+All 476 original gaps remain open.

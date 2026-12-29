@@ -761,6 +761,68 @@ def test_scalar_products_and_fused_attention_stay_separate(capture):  # noqa: F8
   assert matrix.scalar_work(graph, counts) == {"explicit_flops": work}
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("family", ["mamba", "deepseek_v32"])
+def test_conditional_arithmetic_matches_full_calls(family, mode):
+  import torch
+  from test_generative_cohort import indexed_config, mamba_config
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  softplus = family == "mamba"
+  cfg = mamba_config(family) if softplus else indexed_config(index_topk=3)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+    model.tie_weights()
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  counts = matrix.operator_audit([("graph", graph)])
+  assert sum(matrix.scalar_work(graph, counts)["explicit_flops"].values()) == counts["scalar_flops"]
+  clean = matrix.expanded_products(model, graph)
+  kind = "softplus" if softplus else "if_binary_attention_mask"
+  bounds = counts["conditional"][kind]
+  size = 2 * (4 if mode == "prefill" else 1) * (64 if softplus else 8)
+  if softplus:
+    assert bounds["exp"] == bounds["log1p"] == [0, size]
+    bounds["exp"][1] -= 1
+  else:
+    assert bounds["expanded_flops"] == size
+    bounds["expanded_flops"] += 1
+  with pytest.raises(ValueError, match="conditional"):
+    matrix.scalar_work(graph, counts)
+  counts = matrix.operator_audit([("graph", graph)])
+  op = "aten.softplus.default" if softplus else "aten.scatter_add_.default"
+  site = next(
+    n for n in graph.nodes if n.op == op and n.outputs[0].dtype.startswith(("float", "bfloat"))
+  )
+  saved = site.attrs.copy()
+  site.attrs["arg_2" if softplus else "arg_1"] = "21" if softplus else "-1"
+  with pytest.raises(ValueError, match="conditional"):
+    matrix.expanded_products(model, graph)
+  site.attrs = saved
+  if softplus:
+    base = matrix.scalar_work(graph, counts)
+    site.attrs = {"arg_1": "2", "arg_2": "2"}
+    scaled = matrix.operator_audit([("graph", graph)])
+    assert scaled["conditional"][kind]["scalar_flops"] == [size, 2 * size]
+    assert matrix.scalar_work(graph, scaled) == base
+    site.attrs = saved
+  site.op = "aten.detach_.default"
+  with pytest.raises(ValueError, match="conditional"):
+    matrix.expanded_products(model, graph)
+  site.op = op
+  edge = next(e for e in graph.edges if e.dst_node == site.id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match=site.id):
+    matrix.scalar_work(graph, counts)
+  graph.edges.append(edge)
+  operand = site.inputs.pop()
+  with pytest.raises(ValueError, match=site.id):
+    matrix.scalar_work(graph, counts)
+  site.inputs.append(operand)
+  assert matrix.expanded_products(model, graph) == clean
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 

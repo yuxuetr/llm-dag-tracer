@@ -24878,3 +24878,28 @@ Both builds passed 35 tests in test_decoder_fields and test_config_inventory
 after seven initial failures, plus formatting, lint and Pyright.
 The decoder audit reached 65 selectors on 15 releases. Reconciliation
 rejected 1,476 edits and left 45 of 291 inputs unresolved.
+
+### T794 results
+
+The explicit Zamba list on row 69 happens to match the default
+schedule. Verify both graphs against all 76 owners, the shared attention
+weights and private bridges. Check five additional full-depth meta
+constructors. With the list present, period 6 → 7 and offset 4 → 5
+separately leave layers 2, 7, 13, …, 73 unchanged. Remove only the list
+to exercise the fallback. Layer 2 is fixed. From index 3, select indices
+where (i − 3) modulo period equals offset. The period control gives
+2, 7, 14, …, 70 and the offset control gives 2, 8, 14, …, 74. Count
+both pointers as overridden. A ten-layer synthetic list [2, 6] differs
+from its own fallback [2, 5, 8] and survives both edits.
+
+A zero period raised ZeroDivisionError before Transformers applied
+the layer_types alias. Only layers_block_type bypasses that arithmetic.
+Validate a positive period before derivation and a reachable integer
+offset for the implicit schedule using the framework class defaults.
+Keep explicit schedules independent of unused offsets.
+
+Repeat T793 plus `tests/test_config.py` with
+`-k 'decoder_fields or config_inventory or zamba'`. Eight failures
+preceded the fix. Both builds passed 46 tests (285 deselected), Ruff
+and Pyright, with 67 selectors on 15 releases. Reconciliation rejected
+1,488 edits. There are 43 remaining inputs.

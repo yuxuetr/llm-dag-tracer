@@ -650,3 +650,45 @@ def test_review_generation_counts_require_a_separate_head_and_cache_observation(
   assert not supported_scope(
     "decoders", key, dict(row, architecture="MambaForCausalLM"), item, inputs
   )
+
+
+def test_review_zamba_requires_both_schedules_and_every_owner():
+  from config_inventory import typed
+  from config_review import supported_scope
+
+  row = {
+    "architecture": "ZambaForCausalLM",
+    "checks": {"layers": {"status": "verified", "observed": 10}},
+  }
+  inputs = {
+    "/num_hidden_layers": typed(10),
+    "/attn_layer_period": typed(3),
+    "/attn_layer_offset": typed(2),
+    **{f"/layers_block_type/{i}": typed("hybrid" if i in (2, 6) else "mamba") for i in range(10)},
+  }
+  for key, control, enabled in (
+    ("attn_layer_period", 4, [2, 5, 9]),
+    ("attn_layer_offset", 0, [2, 3, 6, 9]),
+  ):
+    item = {
+      "scope": "overridden",
+      "expected": inputs["/" + key]["value"],
+      "control": control,
+      "effective": [2, 6],
+      "control_effective": [2, 6],
+      "enabled": [2, 5, 8],
+      "enabled_control": enabled,
+    }
+    assert supported_scope("decoders", key, row, item, inputs)
+    for field in item:
+      assert not supported_scope(
+        "decoders", key, row, {k: v for k, v in item.items() if k != field}, inputs
+      )
+    for field in inputs:
+      assert not supported_scope(
+        "decoders", key, row, item, {k: v for k, v in inputs.items() if k != field}
+      )
+    for field in ("effective", "control_effective", "enabled", "enabled_control"):
+      assert not supported_scope(
+        "decoders", key, row, dict(item, **{field: item[field][::-1]}), inputs
+      )

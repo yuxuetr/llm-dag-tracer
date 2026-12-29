@@ -1661,3 +1661,43 @@ def test_decode_rejects_broken_recurrent_state(change):
   ids = torch.ones((1, 1), dtype=torch.long)
   with pytest.raises(ValueError, match="recurrent.*layer 0"):
     wrapper(ids, ids, ids, torch.zeros(1, 16, 4))
+
+
+@pytest.mark.parametrize(
+  "key, value",
+  [
+    ("attn_layer_period", 0),
+    ("attn_layer_period", -1),
+    ("attn_layer_period", True),
+    ("attn_layer_offset", -1),
+    ("attn_layer_offset", 6),
+    ("attn_layer_offset", 2.0),
+  ],
+)
+def test_zamba_checks_only_derived_attention_schedules(key, value):
+  from llm_dag_tracer.verify import compare_config
+
+  raw = {"model_type": "zamba", "num_hidden_layers": 8, key: value}
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  with pytest.raises(ValueError, match=key):
+    load_config(raw)
+  with pytest.raises(ValueError, match=key):
+    compare_config(raw, doc, "text")
+
+
+def test_zamba_only_native_block_list_bypasses_period_arithmetic():
+  from llm_dag_tracer.verify import compare_config
+
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  raw = {"model_type": "zamba", "num_hidden_layers": 8, "attn_layer_period": 0}
+  explicit = ["linear_attention"] * 7 + ["hybrid"]
+  cfg = dict(raw, layers_block_type=explicit)
+  assert load_config(cfg)[0].layer_types == explicit
+  compare_config(cfg, doc, "text")
+  alias = dict(raw, layer_types=explicit)
+  with pytest.raises(ValueError, match="attn_layer_period"):
+    load_config(alias)
+  with pytest.raises(ValueError, match="attn_layer_period"):
+    compare_config(alias, doc, "text")
+  assert load_config(dict(alias, attn_layer_period=6))[0].layer_types == explicit
+  assert load_config({"model_type": "zamba", "num_hidden_layers": 8})[0].layer_types[7] == "hybrid"

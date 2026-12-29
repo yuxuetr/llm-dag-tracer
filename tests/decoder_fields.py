@@ -546,6 +546,59 @@ def generation_lengths(model, graphs, count, caller):
   return lengths, cache_lengths
 
 
+def zamba_schedule(raw, model, graphs):
+  keys = ("attn_layer_period", "attn_layer_offset")
+  if not all(key in raw for key in keys) or raw.get("layers_block_type") is None:
+    return {}
+  depth = raw["num_hidden_layers"]
+  period, offset = (raw[key] for key in keys)
+  for key in keys:
+    if type(raw[key]) is not int or raw[key] != getattr(model.config, key):
+      raise ValueError(f"wrong /{key}")
+  if not 0 <= offset < period or "layer_types" in raw:
+    raise ValueError("ambiguous Zamba schedule")
+  for graph in graphs:
+    if not verify.attention_geometry(model, graph):
+      raise ValueError("missing Zamba attention")
+
+  def owners(data, reference=None):
+    current = full_model(data) if reference is None else reference
+    cfg = current.config
+    _, schedule = verify._declared_schedule(data)
+    if schedule is None:
+      p, start = (data[key] for key in keys)
+      schedule = [
+        "hybrid" if i == 2 or (i >= 3 and (i - 3) % p == start) else "linear_attention"
+        for i in range(depth)
+      ]
+    if cfg.layer_types != schedule or any(getattr(cfg, k) != data[k] for k in keys):
+      raise ValueError("wrong Zamba schedule")
+    verify._zamba_ffn(current.model, cfg, depth)
+    return [i for i, block in enumerate(current.model.layers) if hasattr(block, "shared_transf")]
+
+  original = owners(raw, model)
+  implicit = {k: v for k, v in raw.items() if k != "layers_block_type"}
+  enabled = owners(implicit)
+  rows = {}
+  for key, control in zip(keys, (period + 1, (offset + 1) % period), strict=True):
+    alternate = owners(dict(raw, **{key: control}))
+    changed = owners(dict(implicit, **{key: control}))
+    if changed == enabled:
+      raise ValueError(f"inconclusive /{key} schedule")
+    rows[key] = selector(
+      raw,
+      key,
+      getattr(model.config, key),
+      "overridden",
+      original,
+      control,
+      alternate,
+      enabled=enabled,
+      enabled_control=changed,
+    )
+  return rows
+
+
 def hybrid_fields(raw, model, graphs):
   check_config_scalars(raw)
   forward = []
@@ -557,7 +610,7 @@ def hybrid_fields(raw, model, graphs):
     verify.layer_structure(model, graph)
     verify.output_projection(model, graph)
     forward.append(next(t.shape[1] for t in graph.outputs if t.name == "logits"))
-  rows = {}
+  rows = zamba_schedule(raw, model, graphs) if raw["model_type"] == "zamba" else {}
   key = "num_logits_to_keep"
   if key in raw:
     caller = 5

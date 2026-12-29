@@ -76,6 +76,7 @@ from llm_dag_tracer.schema import (
   check_generation_count,
   check_granite_position,
   check_smollm3_schedule,
+  check_zamba_schedule,
   declared_label_count,
   find_folded_layer_segment,
   granite_routing_disabled,
@@ -540,6 +541,8 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   _check_attention_groups(data, family, prefix)
   if family == "smollm3" and cls is not None:
     check_smollm3_schedule(data, cls, prefix)
+  if family == "zamba" and cls is not None:
+    check_zamba_schedule(data, cls, prefix)
   if cls is not None and family == "mamba2":
     for key in ("num_heads", "head_dim", "n_groups", "state_size", "conv_kernel", "chunk_size"):
       value = data.get(key, getattr(cls, key, None))

@@ -39,7 +39,7 @@ PAIRED = {
 DECODERS = {
   "BambaForCausalLM": {"num_logits_to_keep"},
   "NemotronHForCausalLM": {"num_logits_to_keep"},
-  "ZambaForCausalLM": {"num_logits_to_keep"},
+  "ZambaForCausalLM": {"num_logits_to_keep", "attn_layer_period", "attn_layer_offset"},
   "Lfm2ForCausalLM": {
     *LFM2_EXTRAS,
     "block_auto_adjust_ff_dim",
@@ -211,6 +211,31 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     and not _same_value(observed, inputs.get("/num_hidden_layers", {}).get("value"), "")
   ):
     return False
+  if key in ("attn_layer_period", "attn_layer_offset"):
+    period = inputs.get("/attn_layer_period", {}).get("value")
+    offset = inputs.get("/attn_layer_offset", {}).get("value")
+    if type(period) is not int or type(offset) is not int or not 0 <= offset < period:
+      return False
+    kinds = [inputs.get(f"/layers_block_type/{i}", {}).get("value") for i in range(observed)]
+    owners = [i for i, kind in enumerate(kinds) if kind == "hybrid"]
+    change_period = key == "attn_layer_period"
+    step = period + 1 if change_period else period
+    start = offset if change_period else (offset + 1) % period
+    enabled = [2, *range(3 + offset, observed, period)]
+    changed = [2, *range(3 + start, observed, step)]
+    return (
+      scope == "overridden"
+      and type(value) is int
+      and value == (period if change_period else offset)
+      and control == (step if change_period else start)
+      and bool(owners)
+      and all(k in ("mamba", "linear_attention", "hybrid") for k in kinds)
+      and _same_value(owners, effective, "")
+      and _same_value(owners, alternate, "")
+      and enabled != changed
+      and _same_value(enabled, check.get("enabled"), "")
+      and _same_value(changed, check.get("enabled_control"), "")
+    )
   if key == "num_logits_to_keep":
     return (
       scope == "generation"

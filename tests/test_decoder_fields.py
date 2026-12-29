@@ -343,6 +343,15 @@ def hybrid(request):
   cfg = tiny_config(request.param)
   raw = cfg.to_dict()
   raw["num_hidden_layers"] = cfg.num_hidden_layers
+  # Isolate generation checks from the supplemental mixer and schedule controls.
+  for key in (
+    "use_mamba_kernels",
+    "mamba_hidden_act",
+    "hidden_mamba_act",
+    "attn_layer_period",
+    "attn_layer_offset",
+  ):
+    raw.pop(key, None)
   graphs = [
     trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
     trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
@@ -407,3 +416,30 @@ def test_generation_head_rejects_wrong_requests_and_dropped_history(hybrid, monk
     nullable = dict(raw, num_logits_to_keep=None)
     with pytest.raises(ValueError, match="generation"):
       decoder_fields(nullable, full_model(nullable), graphs)
+
+
+def test_zamba_schedule_uses_explicit_owners_even_when_the_defaults_disagree(monkeypatch):
+  from decoder_fields import decoder_fields
+  from recurrent_numerics import tiny_config
+
+  data = tiny_config("zamba").to_dict()
+  data.update(
+    architectures=["ZambaForCausalLM"],
+    num_hidden_layers=10,
+    layers_block_type=["hybrid" if i in (2, 6) else "mamba" for i in range(10)],
+  )
+  raw, model, graphs = paired(data)
+  fields = decoder_fields(raw, model, graphs)["selectors"]
+  for key, enabled in (("attn_layer_period", [2, 5, 9]), ("attn_layer_offset", [2, 3, 6, 9])):
+    assert fields[key]["scope"] == "overridden"
+    assert fields[key]["effective"] == fields[key]["control_effective"] == [2, 6]
+    assert fields[key]["enabled"] == [2, 5, 8]
+    assert fields[key]["enabled_control"] == enabled
+    with pytest.raises(ValueError, match=key):
+      decoder_fields(dict(raw, **{key: True}), model, graphs)
+  with pytest.raises(ValueError, match="schedule"):
+    decoder_fields(dict(raw, layers_block_type=raw["layers_block_type"][::-1]), model, graphs)
+  with monkeypatch.context() as patch:
+    patch.setattr(graphs[-1].model, "layer_types", model.config.layer_types[::-1])
+    with pytest.raises(ValueError, match="schedule"):
+      decoder_fields(raw, model, graphs)

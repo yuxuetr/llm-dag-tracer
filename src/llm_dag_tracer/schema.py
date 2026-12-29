@@ -235,6 +235,20 @@ def check_smollm3_schedule(data: dict, cls: type, prefix: str) -> None:
     raise ValueError(f"Sliding attention conflicts with {prefix}use_sliding_window")
 
 
+def check_zamba_schedule(data: dict, cls: type, prefix: str) -> None:
+  # Transformers applies the layer_types alias only after computing the default list.
+  if data.get("layers_block_type") is not None:
+    return
+  period = data.get("attn_layer_period", cls.attn_layer_period)
+  offset = data.get("attn_layer_offset", cls.attn_layer_offset)
+  if type(period) is not int or period <= 0:
+    raise ValueError(f"Invalid {prefix}attn_layer_period={period!r}")
+  if data.get("layer_types") is not None:
+    return
+  if type(offset) is not int or not 0 <= offset < period:
+    raise ValueError(f"Invalid {prefix}attn_layer_offset={offset!r} for period {period}")
+
+
 def check_granite_position(value: Any, prefix: str = "") -> None:
   # Only "rope" enables rotation. Official Hybrid releases also explicitly use "nope".
   if value is not None and (not isinstance(value, str) or value not in ("rope", "nope")):

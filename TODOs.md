@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **21/24 tasks complete** (T703–T726).
-Continue with [Phi MoE](#p473--check-phi-moe-task-and-long-positions).
+[P452–P475](#p452p475-design-and-acceptance) — **22/24 tasks complete** (T703–T726).
+Continue with [native execution conflicts](#p474--recheck-native-execution-conflicts).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4044,9 +4044,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P473 — Check Phi MoE task and long positions
 
-**Progress** — **0/1 engine tasks complete** (T724). **P1**
+**Progress** — **1/1 engine tasks complete** (T724). **P1**
 
-- [ ] **T724** *(TODO)* T723. Verify the exact declared class, LongRoPE boundaries, SparseMixer and logits cast. Test the built-in class separately and do not silently substitute it for the published task.
+- [x] **T724** *(DONE)* T723. Verify the exact declared class, LongRoPE boundaries, SparseMixer and logits cast. Test the built-in class separately and do not silently substitute it for the published task. — Both builds checked 160 meta handoffs and 32,776 synthetic routing pairs. LongRoPE, output dtype and exact task conflicts persist. [T724](calibration/verification.md#t724-results).
 
 ## P474 — Recheck native execution conflicts
 

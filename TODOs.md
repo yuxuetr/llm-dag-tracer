@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P533–P536](#p533p536-design-and-acceptance) — **1/4 tasks complete** (T784–T787).
+[P533–P536](#p533p536-design-and-acceptance) — **2/4 tasks complete** (T784–T787).
 Review 40 LFM2 and StarCoder2 declarations from the 110 remaining at T783.
 
 [P528–P532](#p528p532-design-and-acceptance) — **5/5 tasks complete** (T779–T783).
@@ -4779,9 +4779,9 @@ pretraining_tp and FP8 activation settings when a consumer can be exercised.
 
 ## P534 — Verify LFM2 controls against live consumers
 
-**Progress** — **0/1 engine tasks complete** (T785). **P0**
+**Progress** — **1/1 engine tasks complete** (T785). **P0**
 
-- [ ] **T785** *(TODO)* T784. Check 29 pointers across rows 26–28. Independently vary equal aliases, adjustment, inactive scale and alignment, sharing, and retained convolution, normalization, gating, head and rotation settings. Check all layer widths and paired graph evidence.
+- [x] **T785** *(DONE)* T784. Check 29 pointers across rows 26–28. Independently vary equal aliases, adjustment, inactive scale and alignment, sharing, and retained convolution, normalization, gating, head and rotation settings. Check all layer widths and paired graph evidence. — Both builds agreed on four inference links, two inactive inputs, one override and 22 retained values. [T785](calibration/verification.md#t785-results).
 
 ## P535 — Separate StarCoder2 declarations from observed execution
 

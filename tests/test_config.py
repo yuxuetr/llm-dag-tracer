@@ -1098,6 +1098,37 @@ def test_granite_hybrid_position_modes_are_family_specific():
   assert bert.position_embedding_type == "absolute"
 
 
+@pytest.mark.parametrize("family", ["bamba", "nemotron_h", "zamba"])
+def test_hybrid_generation_count_is_checked_before_slicing(family):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+  from llm_dag_tracer.verify import compare_config
+
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  raw = {"model_type": family}
+  assert load_config(raw)[0].num_logits_to_keep == 1
+  for count in (0, 1, 2, 17, None):
+    cfg = dict(raw, num_logits_to_keep=count)
+    if count is None and family != "bamba":
+      with pytest.raises(ValueError, match="num_logits_to_keep"):
+        compare_config(cfg, doc, "text")
+      continue
+    assert load_config(cfg)[0].num_logits_to_keep == count
+    compare_config(cfg, doc, "text")
+
+  for count in (-1, False, 2.0, "2"):
+    cfg = dict(raw, num_logits_to_keep=count)
+    for data, prefix in ((cfg, ""), ({"model_type": "llama", "text_config": cfg}, "text_config.")):
+      with pytest.raises(ValueError, match=prefix + "num_logits_to_keep"):
+        load_config(data)
+      with pytest.raises(ValueError, match=prefix + "num_logits_to_keep"):
+        compare_config(data, doc, "text")
+  model_config = tf.AutoConfig.for_model(family, num_logits_to_keep=-1)
+  for check in (load_config, plan_layer_folding):
+    with pytest.raises(ValueError, match="num_logits_to_keep"):
+      check(model_config)
+  assert load_config({"model_type": "llama", "num_logits_to_keep": -1})[0].num_logits_to_keep == -1
+
+
 def test_granite_shared_mlp_width_is_always_positive():
   for n, k in [(0, 0), (4, 2)]:
     raw = {

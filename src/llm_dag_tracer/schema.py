@@ -241,6 +241,14 @@ def check_granite_position(value: Any, prefix: str = "") -> None:
     raise ValueError(f"Invalid {prefix}position_embedding_type={value!r}")
 
 
+def check_generation_count(family: str | None, value: Any, prefix: str = "") -> None:
+  if family not in ("bamba", "nemotron_h", "zamba") or (family == "bamba" and value is None):
+    return
+  # Zero keeps all positions. Negative counts silently drop the start of the sequence.
+  if type(value) is not int or value < 0:
+    raise ValueError(f"Invalid {prefix}num_logits_to_keep={value!r}")
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -269,6 +277,8 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if "num_logits_to_keep" in data:
+    check_generation_count(family, data["num_logits_to_keep"], prefix)
   if family == "granitemoehybrid":
     check_granite_position(data.get("position_embedding_type"), prefix)
   if family in (

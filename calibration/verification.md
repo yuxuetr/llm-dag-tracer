@@ -24835,3 +24835,20 @@ Zamba schedule against its period and offset defaults, Falcon's
 attention and residual switches and DeepSeek V2 Lite's greedy
 versus grouped routing. Keep distributed execution and FP8 runtime
 claims open until independently observed.
+
+### T792 results
+
+On Transformers 5.26.0 and 5.28.0.dev0 (810061e9e7a4), Torch 2.15.0
+and Python 3.12.9, loading and comparison accepted -1 on rows 20, 40
+and 69. Bamba's official meta generation path then returned shapes
+[1, 7, 128256] for eight input positions and [1, 0, 128256] for a single
+step after 13. Zero kept all positions. Reject negative counts and
+non-integers in these families, including nested and constructed inputs.
+Preserve Bamba's declared nullable type. In this experiment null added an
+axis ([1, 1, 8, 128256] on prefill). It cannot be credited as equivalent
+to zero. No pinned row uses null.
+
+The three new tests failed before the fix. Run
+`python -m pytest -q tests/test_config.py -k 'hybrid or bamba or zamba or nemotron or invalid or nested or granite'`.
+Both builds passed 126 tests with 161 deselected. Ruff formatting,
+lint and Pyright passed on the changed files.

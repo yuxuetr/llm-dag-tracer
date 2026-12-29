@@ -73,6 +73,7 @@ from llm_dag_tracer.schema import (
   Seq2SeqParams,
   TraceMode,
   check_config_scalars,
+  check_generation_count,
   check_granite_position,
   check_smollm3_schedule,
   declared_label_count,
@@ -472,6 +473,8 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
 
 
 def _check_hybrid_config(config: PretrainedConfig) -> None:
+  if hasattr(config, "num_logits_to_keep"):
+    check_generation_count(config.model_type, config.num_logits_to_keep)
   if config.model_type == "granitemoehybrid":
     check_granite_position(config.position_embedding_type)
   # Bamba derives layer_types from indices, Nemotron H can decode a pattern,

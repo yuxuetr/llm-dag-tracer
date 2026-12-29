@@ -25,6 +25,10 @@ def capture():
     "vocab_size": 128,
     "tie_word_embeddings": False,
   }
+  return causal_capture(cfg)
+
+
+def causal_capture(cfg):
   raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
   lock: dict = {"model_id": "test/causal", "revision": "a" * 40, "raw_sha256": digest(raw)}
   identity = {
@@ -36,14 +40,14 @@ def capture():
   }
   item = {
     "id": "text",
-    "model_type": "qwen2",
+    "model_type": cfg["model_type"],
     "architecture": cfg,
     "architectures": cfg["architectures"],
-    "resolved_class": "Qwen2ForCausalLM",
+    "resolved_class": cfg["architectures"][0],
     "traces": [],
     "layers": [
       {"index": i, "stack": "layers", "type": "full_attention", "representative": 0}
-      for i in range(2)
+      for i in range(cfg["num_hidden_layers"])
     ],
   }
   graphs = {}

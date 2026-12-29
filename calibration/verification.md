@@ -22406,3 +22406,35 @@ graph and CPU reference. On each of the eight paths, call
 remove the base, add one to it or inject linear scaling by two.
 All 24 mutations failed per build. Restored graphs passed.
 490 original checks remain open per build.
+
+### T746 results
+
+Replay rows 20, 30–32, 39 and 58 on the T738 builds. Run
+`python -m pytest -q tests/test_verification_matrix.py tests/test_archive_graphs.py tests/test_semantics.py::test_partial_rotation_bounds_and_tail`.
+Both builds passed 72 tests and Pyright. Only the six effective scaling
+cells changed from unknown to verified against T745. 484 remain open.
+
+| Row | Family | Input | Fraction | Rotated | Untouched |
+| --- | --- | --- | ---: | ---: | ---: |
+| 20 | Bamba | omitted | 0.5 | 64 | 64 |
+| 30 | Phi | null | 0.5 | 32 | 32 |
+| 31 | Phi-3 sliding | null | 1 | 128 | 0 |
+| 32 | Phi-3 full | null | 1 | 128 | 0 |
+| 39 | Nemotron | omitted | 0.5 | 64 | 64 |
+| 58 | Qwen3 Next | null | 0.25 | 64 | 192 |
+
+Count only the attention layers of each verified schedule. On both
+paths use a CPU instance of the official rotary class and two synthetic
+query heads with distinct channel values and one reversed, negated key
+head. For rotated width d, pair channel j with j+d/2 as the real and
+imaginary parts. Multiply by exp(i × position × theta^(-2j/d)) in
+complex128. Compare to the installed `apply_rotary_pos_emb` with absolute
+tolerance 1e-6 and relative tolerance 1e-5. Check the tail unchanged
+exactly. Phi passes only the prefix to this function, so check its tail
+in the graph. These are synthetic inputs, independent of trained weights.
+
+On both builds all 12 paths passed. Moving the slice one channel left
+without changing its width failed for all 24 Q/K tails, including empty
+ones. Reducing the factor by 0.01 failed on all paths. Restoring each
+graph passed. The matrix also rejects a Boolean fraction and withholds
+credit when the fraction loses its source.

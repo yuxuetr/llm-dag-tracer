@@ -1254,9 +1254,12 @@ def test_partial_rotation_bounds_and_tail(family, factor, mode):
     join = parent(graph, cat)
     neg = parent(graph, parent(graph, parent(graph, join, 1)))
     assert neg.op == "aten.neg.default"
+    # A shifted slice has the right width but copies a rotated channel into the tail.
+    shifted = {**tail.attrs, "arg_2": str(int(8 * factor) - 1), "arg_3": "7"}
     for node, key, wrong in (
       (neg, "op", "aten.abs.default"),
       (tail, "attrs", {**tail.attrs, "arg_2": "0"}),
+      (tail, "attrs", shifted),
       (cat, "attrs", {"arg_1": "1"}),
     ):
       original = getattr(node, key)

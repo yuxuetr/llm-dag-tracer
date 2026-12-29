@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 import verification_matrix as matrix
 from generative_cohort import load_pins
-from test_archive_graphs import capture  # noqa: F401
+from test_archive_graphs import capture, causal_capture  # noqa: F401
 
 
 def test_planned_before_reports(tmp_path):
@@ -399,6 +399,53 @@ def test_default_scaling_needs_both_rotary_paths(capture, input_kind):  # noqa: 
   with pytest.raises(ValueError, match="rotary"):
     list(matrix.runtime_cells(cfg, doc, altered))
   assert scaling(list(matrix.runtime_cells(cfg, doc, graphs))) == good
+
+
+@pytest.mark.parametrize("factor", [0.5, 1.0])
+def test_partial_rotary_width_and_evidence(factor):
+  cfg = {
+    "model_type": "phi3",
+    "architectures": ["Phi3ForCausalLM"],
+    "hidden_size": 32,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "intermediate_size": 64,
+    "vocab_size": 64,
+    "pad_token_id": 0,
+    "eos_token_id": 2,
+    "tie_word_embeddings": False,
+    "rope_theta": 10000,
+    "partial_rotary_factor": factor,
+    "rope_scaling": None,
+  }
+  raw, doc, _, graphs = causal_capture(cfg)
+  config = json.loads(raw)
+  graph = matrix.GraphIR.model_validate_json(graphs["decode"])
+  settings = graph.model.rope_scaling
+  assert settings and settings["partial_rotary_factor"] == factor
+  arch = doc["components"][0]["architecture"]
+  arch.update(head_dim=8, rope_scaling=settings)
+  runtime = list(matrix.runtime_cells(config, doc, graphs))
+
+  def scaling():
+    cells = matrix.architecture(config, doc, 0, runtime=runtime)
+    return next(r for r in cells if r["field"] == "rope_scaling")
+
+  good = scaling()
+  assert good["status"] == "verified" and good["scope"] == "effective"
+  observed = good["comparisons"][0]["observed"]
+  assert observed["rotary_width"] == 8 * factor
+  assert observed["unrotated_width"] == 8 * (1 - factor)
+  for bad in (True, 0.75):
+    settings["partial_rotary_factor"] = bad
+    assert scaling()["status"] != "verified"
+  settings["partial_rotary_factor"] = factor
+  path = "/components/0/architecture/rope_scaling/partial_rotary_factor"
+  doc["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+  assert scaling()["status"] == "unknown"
+  del doc["evidence"][path]
+  assert scaling() == good
 
 
 def test_cache_child_evidence_has_priority(capture):  # noqa: F811

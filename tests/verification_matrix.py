@@ -24,7 +24,7 @@ from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
 from llm_dag_tracer import GraphIR, arithmetic
 from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
-from llm_dag_tracer.semantics import check_paths
+from llm_dag_tracer.semantics import PARTIAL_ROTARY_FAMILIES, check_paths
 from llm_dag_tracer.verify import (
   _DECLARATIONS,
   _config_scope,
@@ -242,15 +242,15 @@ def missing_architecture(component: str):
     }
 
 
-def effective_rotary(config, item, model, runtime, fields):
+def effective_rotary(config, doc, model, runtime, fields):
   """Keep the absent declaration separate from what the paired paths actually use."""
+  item = doc["components"][0]
   original = fields["rope_scaling"]
   if (
     config.get("rope_scaling") is not None
     or "rope_parameters" in config
     or original["status"] != "unknown"
     or original["comparisons"][0]["reason"] != "missing_declaration"
-    or item["architecture"].get("rope_scaling") is not None
   ):
     return original
   # attention_geometry checks the folded Q/K paths, layer ownership and
@@ -274,9 +274,25 @@ def effective_rotary(config, item, model, runtime, fields):
     return original
   cfg = model.config
   params = getattr(cfg, "rope_parameters", None)
-  if not isinstance(params, dict) or set(params) != {"rope_type", "rope_theta"}:
+  arch = item["architecture"]
+  scaling = arch.get("rope_scaling")
+  if not isinstance(params, dict) or params.get("rope_type") != "default":
     return original
-  if params["rope_type"] != "default":
+  partial = cfg.model_type in PARTIAL_ROTARY_FAMILIES
+  key = "partial_rotary_factor"
+  if partial:
+    pointer = original["comparisons"][0]["pointer"]
+    if (
+      set(params) != {"rope_type", "rope_theta", key}
+      or not isinstance(scaling, dict)
+      or type(scaling.get(key)) not in (float, int)
+      or type(config.get(key, params[key])) not in (float, int)
+      or config.get(key, params[key]) != params[key]
+      or fields["layer_types"]["status"] != "verified"
+      or any(not _known_field(doc, f"{pointer}/{k}", scaling.get(k)) for k in params)
+    ):
+      return original
+  elif set(params) != {"rope_type", "rope_theta"} or scaling is not None or key in config:
     return original
   rotary = getattr(model, "rotary_emb", None)
   if cfg.model_type == "granitemoehybrid" and cfg.position_embedding_type == "nope":
@@ -290,7 +306,6 @@ def effective_rotary(config, item, model, runtime, fields):
       comparisons=proof["comparisons"],
     )
   else:
-    arch = item["architecture"]
     width = arch.get("head_dim")
     if (
       rotary is None
@@ -300,12 +315,19 @@ def effective_rotary(config, item, model, runtime, fields):
       or arch.get("rope_theta") != params["rope_theta"]
     ):
       return original
+    measured = 2 * rotary.inv_freq.numel()
+    expected = {"rope_type": "default", "rotary_width": width}
+    observed = {"rope_type": rotary.rope_type, "rotary_width": measured}
+    if partial:
+      size = int(width * params[key])
+      expected.update(settings=params, rotary_width=size, unrotated_width=width - size)
+      observed.update(settings=scaling, unrotated_width=width - measured)
     result = observation(
       "architecture",
       "rope_scaling",
       {},
-      {"rope_type": "default", "rotary_width": width},
-      {"rope_type": rotary.rope_type, "rotary_width": 2 * rotary.inv_freq.numel()},
+      expected,
+      observed,
       "settings",
       "framework_model:" + type(rotary).__name__,
       "rotary_emb/inv_freq",
@@ -360,8 +382,8 @@ def architecture(config: dict, doc: dict, index: int, *, runtime: list[dict] | N
     else:
       result = cell(doc, component, "architecture", raw)
     fields[field] = result
-  if component == "text" and runtime:
-    fields["rope_scaling"] = effective_rotary(scope, item, model, runtime, fields)
+  if index == 0 and component == "text" and runtime:
+    fields["rope_scaling"] = effective_rotary(scope, doc, model, runtime, fields)
   yield from fields.values()
 
 

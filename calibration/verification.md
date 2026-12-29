@@ -24347,3 +24347,26 @@ These discrepancies are visible as `matches_effective: false`.
 No inference credit is given for them or for coincident legacy
 values. The synthetic case without intermediate_size checks the
 exact multiplier and rejects a stale explicit width.
+
+### T782 results
+
+Repeat [T781](#t781-results) on both builds. Each passed 21 tests,
+Ruff and Pyright. The recurrent audit now yields 143 comparisons and
+45 selectors, including 21 with scope `initialization`. Reruns using
+a restored generator state reproduced the selector reports byte for byte.
+
+For rows 40, 61, 62, 63, 64, 66 and 69 isolate the first recurrent
+mixer and materialize only its synthetic FP32 time-step bias. Replay
+the official task's initialization method with CPU seed 782. Compare
+softplus of the recovered bias in FP64 with
+`max(floor, low * (high / low) ** u)` for independent seeded uniform
+draws u at relative tolerance 2e-6 and zero absolute tolerance.
+The seven sample counts were 128, 4,096, 5,120, 2,048, 3,072, 8,192
+and 7,424. All 30,080 passed in each of four runs per build. Use
+the pinned inputs, halve only the lower limit, double only the
+upper limit, then set only the floor equal to the upper limit.
+No original draw was clamped. All draws were clamped in the last run.
+The synthetic negative control ignoring that floor failed on all
+four families. Tests check restoration of the CPU generator, reference
+config and meta parameters. These observations do not inspect learned
+biases or establish a runtime clamp.

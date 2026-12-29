@@ -12,7 +12,7 @@ import cache_profiles
 import config_inventory
 from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
 from position_fields import position_fields
-from recurrent_fields import recurrent_fields
+from recurrent_fields import TIME_STEPS, recurrent_fields
 from router_fields import router_fields
 
 from llm_dag_tracer.repo_probe import header_inventory_sha256, read_indexed_safetensors
@@ -22,6 +22,7 @@ from llm_dag_tracer.verify import _same_value
 IDENTITY = ("row", "repo", "revision", "sha256", "architecture", "report_sha256", "provenance")
 CONTROLS = {
   "recurrent": {
+    *TIME_STEPS,
     "expand",
     "d_inner",
     "d_model",
@@ -183,6 +184,8 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
         not in (
           ("storage",)
           if name == "storage"
+          else ("initialization",)
+          if path[1:] in TIME_STEPS
           else ("inference", "prefill", "inactive", "stored_only", "overridden")
         )
         or any(

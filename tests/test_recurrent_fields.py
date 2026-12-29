@@ -22,6 +22,58 @@ def states(request):
   return raw, full_model(raw).eval(), graphs
 
 
+@pytest.mark.parametrize("family", ["mamba", "falcon_mamba", "nemotron_h", "zamba"])
+def test_time_step_bias_is_initialized_without_touching_the_reference(family, monkeypatch):
+  import torch
+  from recurrent_fields import time_step_fields
+
+  cfg = tiny_config(family)
+  raw = cfg.to_dict()
+  raw["architectures"] = [
+    {
+      "mamba": "MambaForCausalLM",
+      "falcon_mamba": "FalconMambaForCausalLM",
+      "zamba": "ZambaForCausalLM",
+      "nemotron_h": "NemotronHForCausalLM",
+    }[family]
+  ]
+  model = full_model(raw).eval()
+  layer = (model.backbone if hasattr(model, "backbone") else model.model).layers[0]
+  mixer = layer.mamba if family == "zamba" else layer.mixer
+  before = model.config.to_dict()
+  rng = torch.get_rng_state()
+  clean = time_step_fields(raw, model, mixer)
+  assert set(clean) == {"time_step_min", "time_step_max", "time_step_floor"}
+  assert all(r["scope"] == "initialization" and r["status"] == "verified" for r in clean.values())
+  assert clean["time_step_floor"]["clamped"] == 0
+  assert clean["time_step_floor"]["control_clamped"] > 0
+  assert torch.equal(rng, torch.get_rng_state())
+  assert model.config.to_dict() == before
+  assert all(p.is_meta for p in model.parameters())
+  for key in clean:
+    with pytest.raises(ValueError, match=key):
+      time_step_fields({k: v for k, v in raw.items() if k != key}, model, mixer)
+    with pytest.raises(ValueError, match=key):
+      time_step_fields(dict(raw, **{key: True}), model, mixer)
+    with pytest.raises(ValueError, match=key):
+      time_step_fields(dict(raw, **{key: raw[key] * 1.1}), model, mixer)
+
+  # This change leaves the pinned run untouched and breaks only the clamp control.
+  init = type(model)._init_weights
+
+  def ignore_floor(self, module):
+    self.config.time_step_floor = raw["time_step_floor"]
+    init(self, module)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(type(model), "_init_weights", ignore_floor)
+    with pytest.raises(ValueError, match="time_step_floor"):
+      time_step_fields(raw, model, mixer)
+  assert torch.equal(rng, torch.get_rng_state())
+  assert model.config.to_dict() == before
+  assert time_step_fields(raw, model, mixer) == clean
+
+
 def test_mamba_legacy_width_and_depth_are_not_dependencies():
   from recurrent_fields import recurrent_fields
 

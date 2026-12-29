@@ -1,12 +1,85 @@
 """Compare recurrent settings with every original mixer and the two live state paths."""
 
-from copy import deepcopy
-from math import prod
+from copy import copy, deepcopy
+from math import isfinite, prod
 
+import torch
 from generative_cohort import check_cache_step
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES
+
+TIME_STEPS = ("time_step_min", "time_step_max", "time_step_floor")
+
+
+def time_step_fields(raw: dict, model, mixer) -> dict:
+  """Replay one official mixer initializer with only the target bias materialized."""
+  cfg = model.config
+  for key in TIME_STEPS:
+    value = raw.get(key)
+    if (
+      not isinstance(value, (float, int))
+      or isinstance(value, bool)
+      or not isfinite(value)
+      or not verify._same_value(value, getattr(cfg, key, None), "")
+    ):
+      raise ValueError(f"invalid {key}")
+  low, high, floor = (raw[k] for k in TIME_STEPS)
+  if not 0 < low < high or not 0 <= floor < high:
+    raise ValueError("unsupported time_step_min, time_step_max or time_step_floor")
+
+  # Isolate both config consumers. Mamba reads the mixer, Zamba and Nemotron the task.
+  task = copy(model)
+  probe = deepcopy(mixer)
+  task.config = probe.config = deepcopy(cfg)
+  if cfg.model_type == "zamba":
+    owner, name = probe, "dt_proj_bias"
+  elif cfg.model_type == "nemotron_h":
+    owner, name = probe, "dt_bias"
+  else:
+    owner, name = probe.dt_proj, "bias"
+  shape = getattr(owner, name).shape
+  if not shape.numel():
+    raise ValueError("missing time step bias")
+  rng = torch.Generator().manual_seed(782)
+  seed_state = rng.get_state()
+  u = torch.rand(shape, generator=rng, dtype=torch.float32, device="cpu").double()
+
+  def check(a, b, bound, field):
+    task.config.time_step_min = a
+    task.config.time_step_max = b
+    task.config.time_step_floor = bound
+    bias = torch.nn.Parameter(torch.full(shape, torch.nan, dtype=torch.float32))
+    setattr(owner, name, bias)
+    torch.set_rng_state(seed_state)
+    task._init_weights(probe)
+    # Recover positive steps instead of duplicating the inverse-softplus implementation.
+    steps = torch.nn.functional.softplus(bias.double())
+    reference = a * (b / a) ** u
+    if not torch.allclose(steps, reference.clamp_min(bound), rtol=2e-6, atol=0):
+      raise ValueError(f"wrong initialized bias for {field}")
+    return int((reference < bound).sum())
+
+  with torch.no_grad(), torch.device("cpu"), torch.random.fork_rng(devices=[]):
+    clamped = check(low, high, floor, "pinned time steps")
+    check(low / 2, high, floor, "time_step_min")
+    check(low, high * 2, floor, "time_step_max")
+    control = check(low, high, high, "time_step_floor")
+    if clamped == control or control != shape.numel():
+      raise ValueError("inconclusive time_step_floor control")
+  result = {
+    key: {
+      "source": "/" + key,
+      "scope": "initialization",
+      "status": "verified",
+      "expected": raw[key],
+      "observed": getattr(cfg, key),
+      "samples": shape.numel(),
+    }
+    for key in TIME_STEPS
+  }
+  result["time_step_floor"].update(clamped=clamped, control_clamped=control)
+  return result
 
 
 def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
@@ -250,6 +323,8 @@ def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       "conv_use_xavier_init",
     )
   }
+  if (selective or zamba or nemotron) and any(key in raw for key in TIME_STEPS):
+    selectors.update(time_step_fields(raw, model, modules[0]))
   return {
     "owners": owners,
     "checks": checks,

@@ -406,7 +406,7 @@ if __name__ == "__main__":
     )
   if args.inspect is recurrent_fields:
     raise SystemExit(
-      int(result["counts"] != {"verified": 143} or result["selector_counts"] != {"verified": 24})
+      int(result["counts"] != {"verified": 143} or result["selector_counts"] != {"verified": 45})
     )
   if args.inspect is router_fields:
     raise SystemExit(

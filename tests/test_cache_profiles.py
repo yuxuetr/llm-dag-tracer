@@ -84,3 +84,61 @@ def test_missing_cache_output_cannot_prove_a_disabled_request():
   finally:
     handle.remove()
   assert cache_settings(raw, model, ["full_attention"] * 2)["use_cache"]["status"] == "verified"
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_logical_cache_retention_at_window_boundary(mixed):
+  from cache_profiles import window_growth
+
+  schedule = ["sliding_attention", "full_attention" if mixed else "sliding_attention"]
+  raw = dict(
+    tiny("qwen2"),
+    use_sliding_window=True,
+    sliding_window=16,
+    max_position_embeddings=32,
+    layer_types=schedule,
+  )
+  model = full_model(raw).eval()
+  report = window_growth(raw, model, schedule)
+  assert report["boundary"] == "verified"
+  assert [p["cache_len"] for p in report["profiles"]] == [13, 14, 15, 16, 17]
+  # Two heads * 8 channels * K and V * 4 bytes per element.
+  assert [p["growth_bytes"] for p in report["profiles"]] == [256, 256] + [128 if mixed else 0] * 3
+  for sample in report["profiles"]:
+    assert sample["after"][0] == min(sample["cache_len"] + 1, 15) * 128
+    assert sample["growth_bytes"] == sum(sample["after"]) - sum(sample["before"])
+
+  def evict_early(module, args, output):
+    if output.logits.shape[1] == 1 and output.cache.layers[0].get_seq_length() == 16:
+      layer = output.cache.layers[0]
+      layer.keys = layer.keys[:, :, 1:, :]
+    return output
+
+  handle = model.register_forward_hook(evict_early)
+  try:
+    with pytest.raises(ValueError, match="length 16, layer 0"):
+      window_growth(raw, model, schedule)
+  finally:
+    handle.remove()
+  if mixed:
+    with pytest.raises(ValueError, match="layer 0"):
+      window_growth(raw, model, schedule[::-1])
+  assert window_growth(raw, model, schedule) == report
+
+
+def test_window_beyond_context_never_earns_saturation_credit():
+  from cache_profiles import window_growth
+
+  raw = dict(
+    tiny("qwen2"),
+    use_sliding_window=True,
+    sliding_window=64,
+    max_position_embeddings=32,
+    max_window_layers=0,
+  )
+  model = full_model(raw).eval()
+  report = window_growth(raw, model, ["sliding_attention"] * 2)
+  assert report["boundary"] == "untested"
+  assert report["outside_limit"] == [62, 63, 64, 65]
+  assert [p["cache_len"] for p in report["profiles"]] == [13, 30, 31]
+  assert all(p["growth_bytes"] == 256 for p in report["profiles"])

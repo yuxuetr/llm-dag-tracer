@@ -157,6 +157,90 @@ def cache_settings(raw: dict, model, schedule: list[str]) -> dict:
   return result
 
 
+def window_growth(raw: dict, model, schedule: list[str]) -> dict:
+  """Count retained K/V tensor bytes, independent of allocation or underlying storage."""
+  window = raw["sliding_window"]
+  limit = raw["max_position_embeddings"]
+  depth = raw["num_hidden_layers"]
+  heads = raw["num_key_value_heads"]
+  width, remainder = divmod(raw["hidden_size"], raw["num_attention_heads"])
+  precision = raw.get("dtype") or raw.get("torch_dtype") or "float32"
+  element_bytes = {"bfloat16": 2, "float16": 2, "float32": 4}[precision]
+  if remainder or raw.get("head_dim", width) != width or len(schedule) != depth:
+    raise ValueError("inconsistent sliding cache dimensions")
+  # The mixed OLMo schedule is explicit. The other active pins use sliding K/V throughout.
+  kinds = raw.get("layer_types") or ["sliding_attention"] * depth
+  if len(kinds) != depth or "sliding_attention" not in kinds:
+    raise ValueError("missing sliding attention schedule")
+  for i, kind in enumerate(kinds):
+    if kind != schedule[i] or kind not in ("full_attention", "sliding_attention"):
+      raise ValueError(f"wrong window schedule at layer {i}")
+
+  def snapshot(cache, length):
+    if cache is None or len(cache.layers) != depth:
+      raise ValueError(f"missing cache at length {length}")
+    sizes = []
+    for i, layer in enumerate(cache.layers):
+      sliding = kinds[i] == "sliding_attention"
+      retained = min(length, window - 1) if sliding else length
+      shape = (1, heads, retained, width)
+      if (
+        layer.is_sliding is not sliding
+        or getattr(layer, "sliding_window", None) != (window if sliding else None)
+        or layer.get_seq_length() != length
+      ):
+        raise ValueError(f"wrong cache policy at length {length}, layer {i}")
+      size = 0
+      for name in ("keys", "values"):
+        value = getattr(layer, name, None)
+        if (
+          not isinstance(value, torch.Tensor)
+          or value.shape != shape
+          or value.dtype != getattr(torch, precision)
+          or value.nbytes != heads * retained * width * element_bytes
+        ):
+          raise ValueError(f"wrong {name} at length {length}, layer {i}")
+        size += value.nbytes
+      sizes.append(size)
+    return sizes
+
+  histories = {13, window - 2, window - 1, window, window + 1}
+  if window > limit:
+    histories.update((limit - 2, limit - 1))
+  profiles = []
+  with torch.device("meta"), torch.no_grad():
+    for n in sorted(h for h in histories if 0 < h < limit):
+      ids = torch.ones((1, n), dtype=torch.long)
+      cache = model(input_ids=ids, use_cache=True).cache
+      # The decode mutates the same cache, so freeze integer byte counts first.
+      before = snapshot(cache, n)
+      step = model(input_ids=ids[:, :1], cache=cache, use_cache=True)
+      after = snapshot(step.cache, n + 1)
+      profiles.append(
+        {
+          "cache_len": n,
+          "before": before,
+          "after": after,
+          "growth_bytes": sum(after) - sum(before),
+        }
+      )
+  return {
+    "mode": "decode",
+    "seq_len": 1,
+    "batch_size": 1,
+    "mask": None,
+    "dtype": precision,
+    "window": window,
+    "limit": limit,
+    "heads": heads,
+    "width": width,
+    "layers": kinds,
+    "profiles": profiles,
+    "outside_limit": sorted(h for h in histories if h >= limit),
+    "boundary": "verified" if window <= limit else "untested",
+  }
+
+
 def audit(matrix: dict, expansion_cache: Path) -> dict:
   if matrix["transformers_version"] != transformers.__version__:
     raise ValueError("wrong Transformers build")
@@ -180,6 +264,8 @@ def audit(matrix: dict, expansion_cache: Path) -> dict:
       if row["group"] == "architecture" and row["field"] == "layer_types"
     )
     checks = cache_settings(raw, model, schedule)
+    if checks.get("sliding_window", {}).get("behavior") == "active":
+      checks["window_growth"] = window_growth(raw, model, schedule)
     identity = {
       k: case[k]
       for k in ("repo", "revision", "sha256", "architecture", "provenance", "report_sha256")
@@ -195,6 +281,9 @@ def audit(matrix: dict, expansion_cache: Path) -> dict:
     rows.append(dict(identity, row=i, component="text", profile=profile, **checks))
   return {
     "cases": rows,
+    "boundaries": dict(
+      Counter(c["window_growth"]["boundary"] for c in rows if "window_growth" in c)
+    ),
     "counts": {
       field: dict(Counter(row[field]["status"] for row in rows if field in row))
       for field in ("use_cache", "sliding_window")
@@ -212,4 +301,6 @@ if __name__ == "__main__":
   result["matrix_sha256"] = hashlib.sha256(raw).hexdigest()
   print(json.dumps(result, allow_nan=False, sort_keys=True))
   expected = {"use_cache": {"verified": 69}, "sliding_window": {"verified": 34}}
-  raise SystemExit(int(result["counts"] != expected))
+  raise SystemExit(
+    int(result["counts"] != expected or result["boundaries"] != {"verified": 5, "untested": 1})
+  )

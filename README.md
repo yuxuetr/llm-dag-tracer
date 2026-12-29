@@ -1185,6 +1185,10 @@ with the same mask. A null override means the argument was omitted.
 `sliding_window.observed` follows the layer order. Each entry is a
 window length, null for a full K/V layer or `non_kv` for another layer.
 Keep unsupported mask controls separate from the three main requests.
+For the six active windows see [the boundary measurements](calibration/verification.md#t762-results).
+`window_growth.profiles` lists retained K/V bytes per layer before and
+after decoding one token without a mask. Growth measures logical tensor
+bytes. The meta device provides no measurement of allocated memory.
 
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish

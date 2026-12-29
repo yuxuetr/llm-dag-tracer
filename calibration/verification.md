@@ -23174,3 +23174,38 @@ logits, long-context behavior or device memory were measured here.
 Run `python -m pytest -q tests/test_cache_profiles.py tests/test_config_inventory.py tests/test_verification_matrix.py`.
 Both builds passed 69 tests, including missing output, flipped switches,
 invalid types and exchanged layer schedules. Pyright and Ruff passed.
+
+### T762 results
+
+Repeat the [T761 command](#t761-results) in each build. The additional
+`window_growth` section runs the six active releases on full-depth
+meta with batch 1, explicit cache, no mask and one decode token.
+Capture the first byte totals before the in-place update. Each layer
+must advance its logical position from n to n+1. For t tokens the
+retained sequence dimension is t on full layers and min(t, W−1) on
+sliding layers. Multiply by two for K and V, the declared K/V heads,
+hidden size divided by query heads and the byte width. Compare shape,
+dtype, window and individual tensor sizes as well as total growth.
+
+| Row | W | KiB added at 13 and W−2 | KiB added at W−1, W and W+1 |
+| --- | ---: | ---: | ---: |
+| 04 OLMo-3-7B | 4,096 | 512 | 128 |
+| 06 StarCoder2-15B | 4,096 | 160 | 0 |
+| 07 StarCoder2-3B | 4,096 | 60 | 0 |
+| 08 StarCoder2-7B | 4,096 | 64 | 0 |
+| 31 Phi-3-medium-4k | 2,047 | 200 | 0 |
+
+On row 04 the 24 sliding layers stop growing while the eight full
+layers continue. Row 33 Phi-4-mini adds 128 KiB at histories 13,
+131,070 and 131,071. Its 262,144-token window exceeds the 131,072-token
+configured context. All four boundary probes are outside the limit
+and saturation remains **untested**.
+
+Both builds matched for all 28 profiles and 966 layer transitions.
+A second calculation using each T757 short-history byte slope divided
+by its layer count reproduced all before and after vectors. Removing
+the new sections left the T761 results unchanged. These are logical
+tensor sizes. No device allocation or trained values were measured.
+The same three test files now pass 72 tests per build, including a
+one-token eviction error at saturation, swapped schedule, restoration
+and out-of-range controls. Pyright, Ruff and whitespace checks passed.

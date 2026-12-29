@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **5/19 tasks complete** (T739–T757).
-Track the [538 original checks on 69 pinned models](#per-model-worklist). **537 remain open** per build.
-Next is [T744, explicit null RoPE](#p493--check-explicit-null-rotary-declarations).
+[P488–P506](#p488p506-design-and-acceptance) — **6/19 tasks complete** (T739–T757).
+Track the [538 original checks on 69 pinned models](#per-model-worklist). **512 remain open** per build.
+Next is [T745, omitted RoPE](#p494--check-omitted-scaling-with-ordinary-rotary-parameters).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4403,9 +4403,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P493 — Check explicit null rotary declarations
 
-**Progress** — **0/1 engine tasks complete** (T744). **P1**
+**Progress** — **1/1 engine tasks complete** (T744). **P1**
 
-- [ ] **T744** *(TODO)* T743. The 25 null rows each need one check. Preserve null, inspect official defaults and each active layer's frequency construction, dimensions and position handling on both paths. Compare against a tiny independent phase reference. Test an injected scale with the same base. Record a scoped effective result without inventing a publisher declaration.
+- [x] **T744** *(DONE)* T743. The 25 null rows each need one check. Preserve null, inspect official defaults and each active layer's frequency construction, dimensions and position handling on both paths. Compare against a tiny independent phase reference. Test an injected scale with the same base. Record a scoped effective result without inventing a publisher declaration. — Both builds confirmed 23 default grids and two inactive Granite hybrid settings. The 25 null declarations remain explicit. 512 checks remain open. [T744](calibration/verification.md#t744-results).
 
 ## P494 — Check omitted scaling with ordinary rotary parameters
 

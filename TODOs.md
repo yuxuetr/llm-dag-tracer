@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **10/16 tasks complete** (T758–T773).
-The six P0 checks and field audits through positional behavior are complete.
-Next check quantization and physical storage. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **11/16 tasks complete** (T758–T773).
+The six P0 checks and field audits through physical storage are complete.
+Next check generation settings and special tokens. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4590,9 +4590,9 @@ in [verification.md](calibration/verification.md).
 
 ## P517 — Reconcile quantization and physical storage
 
-**Progress** — **0/1 engine tasks complete** (T768). **P1**
+**Progress** — **1/1 engine tasks complete** (T768). **P1**
 
-- [ ] **T768** *(TODO)* T760, T767. On rows 09, 14 and 15 check FP8 format, block dimensions, scale owners and shapes, mixed widths and tensor spans against pinned headers. Reconcile logical counts and physical bytes separately. Reject a moved scale or compensating byte edits. Recheck row 16's BF16 declaration against FP32 storage and the inventory gaps on rows 39, 59 and 60. Keep conflicts and missing evidence visible until independently resolved at the same revision.
+- [x] **T768** *(DONE)* T760, T767. On rows 09, 14 and 15 check FP8 format, block dimensions, scale owners and shapes, mixed widths and tensor spans against pinned headers. Reconcile logical counts and physical bytes separately. Reject a moved scale or compensating byte edits. Recheck row 16's BF16 declaration against FP32 storage and the inventory gaps on rows 39, 59 and 60. Keep conflicts and missing evidence visible until independently resolved at the same revision. — Both builds checked 137,548 FP8 weight and scale pairs and rejected compensating byte edits on four mixed-width releases. All 345 checkpoint verdicts are unchanged, including 19 open. [T768](calibration/verification.md#t768-results).
 
 ## P518 — Verify generation defaults and special tokens
 

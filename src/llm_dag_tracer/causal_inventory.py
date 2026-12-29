@@ -1,5 +1,7 @@
 """Independent full-depth parameter observations for official causal models."""
 
+from copy import deepcopy
+
 import torch
 from transformers import AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
@@ -7,7 +9,8 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 def full_model(config: dict):
   """Instantiate only a registered local model from the already bound declaration."""
-  cfg = CONFIG_MAPPING[config["model_type"]].from_dict(config)
+  # Some constructors normalize nested rotary settings in place.
+  cfg = CONFIG_MAPPING[config["model_type"]].from_dict(deepcopy(config))
   with torch.device("meta"):
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
     model.tie_weights()

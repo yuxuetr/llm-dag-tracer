@@ -107,6 +107,19 @@ def test_cell_keeps_alias_conflicts():
   assert len(conflict["comparisons"][0]["declarations"]) == 2
 
 
+def test_full_model_does_not_backfill_raw_rotary_settings():
+  cfg = {
+    "model_type": "llama",
+    "architectures": ["LlamaForCausalLM"],
+    "rope_scaling": {"type": "linear", "factor": 2.0},
+    "num_hidden_layers": 1,
+  }
+  original = deepcopy(cfg)
+  model = matrix.full_model(cfg)
+  assert model.config.rope_parameters["rope_type"] == "linear"
+  assert cfg == original
+
+
 def test_configuration_matrix():
   from pathlib import Path
 

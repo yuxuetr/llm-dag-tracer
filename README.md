@@ -1130,6 +1130,7 @@ python tests/matrix_report.py matrix.json --cohort public --model HuggingFaceTB/
   --group checkpoint --details --require-field checkpoint.tensor_shapes
 python tests/matrix_report.py matrix.json --field outputs --profile '{"mode":"decode","batch_size":1}'
 python tests/matrix_report.py matrix.json --reason index_range_disagreement --details
+python tests/matrix_report.py matrix.json --cohort public --field rope_scaling --details
 ```
 
 The SmolLM query verifies tensor shapes and byte counts while reporting
@@ -1137,6 +1138,14 @@ The SmolLM query verifies tensor shapes and byte counts while reporting
 Each observation links to its matrix cell and retains the source pointers.
 Use `--cohort public` to count pinned releases separately from fixtures.
 Fractions apply only to selected cells. Empty scopes return null.
+
+For rotary scaling, `scope: effective` describes what the installed
+model uses on the two recorded profiles. Inspect `input` to distinguish
+an explicit null from an omitted key. The original comparison remains
+in `declaration`. A verified default does not establish a publisher
+claim. Inactive settings require a checked stack and both graphs.
+See the [per-model results](calibration/verification.md#t747-results)
+for the evidence and remaining checks.
 
 ### Offline attention and routing checks
 

@@ -22459,3 +22459,59 @@ buffer to the last block failed the check. Removing either profile
 withheld credit. The clean controls passed after restoration. The small
 Mamba control also rejects a hidden sine, a new position consumer and
 the loss of independent parameter inventory evidence.
+
+The complete replay also exposed two regressions outside the intended
+changes. Constructing the causal model before comparing declarations
+allowed Transformers to add keys to seven input dictionaries. Build the
+model from a deep copy. Qwen2.5-VL preserves its old `type=mrope`
+selector alongside `rope_type=default`. Compare the declared sections
+and permit exactly this official conversion on the matching text
+configuration. Other conflicting selectors still fail.
+
+With the environments and graph, report and paired header inputs from
+[T738](#t738-results), write to a new file in each environment. Compare
+it with the untouched matrix from that same installation.
+
+```sh
+python tests/verification_matrix.py "$BIN" "$ROOT/e" "$ROOT/recovered" \
+  "$ROOT/reports" "$EXPANSION_CACHE" --graphs "$ROOT/graphs" \
+  --paired "$ROOT/paired" --controls --patched-numerics > current.json
+python - "$ROOT/matrix.json" current.json <<'PY'
+import json, sys
+from collections import Counter
+from evidence_drift import matrix_delta
+
+old, current = (json.load(open(f)) for f in sys.argv[1:])
+changes = matrix_delta(old, current)["changes"]
+live = [c for c in current["cases"] if c["cohort"] == "public"
+        and c["native"]["status"] == "passed"]
+assert len(live) == 69 and len(changes) == 62
+assert all(r["repo"] in {c["repo"] for c in live} and r["field"] == "rope_scaling"
+           and r["status"][0] == "unknown" for r in changes)
+assert Counter(r["status"][1] for r in changes) == {"verified": 52, "not_applicable": 10}
+assert Counter(r["status"] for c in live for r in c["cells"]) == {
+  "verified": 5197, "not_applicable": 322, "partial": 414,
+  "unknown": 56, "mismatch": 3, "conflict": 3,
+}
+PY
+```
+
+The locked 5.26.0 and source 5.28.0.dev0 builds each passed 781 tests
+across test_verify, test_verification_matrix, test_checkpoint_cohort,
+test_sharded_headers, test_archive_graphs and the partial rotation tail
+test. Two focused tests and the full Pyright check passed after refining
+the test's access to the Qwen text config. Ruff passed. Each complete
+matrix matches its per-task replay by identity and evidence. The 136
+cross-build differences include no status changes.
+
+The T747 matrix SHA-256 digests are
+`ffd34fe9c30e5364dc7b365bc99dff6939776877a498a11deb834440d1904637`
+(locked) and
+`924c6797c8bec3b2640d8b3399d7c65c20e5aae1f1131070f2c98804ae17d5f6`
+(source). Of the 52 new verifications, one compares an explicit YaRN
+declaration and 51 cover effective behavior. All 10 new inactive cells
+have stack and paired graph evidence. The 69 native passes now have
+5,197 verified out of 5,673 applicable cells. Across the 75 public cases
+the result is 5,300 of 6,296, including the six native blockers with
+520 open checks. Neither the original captures nor the public schemas
+changed.

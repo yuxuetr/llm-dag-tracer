@@ -2864,14 +2864,21 @@ def _rope_rows(doc: dict, scope: dict, prefix: str, arch: dict, path: str) -> li
     elif scaling["status"] in {"match", "mismatch"}:
       # Python dictionary equality treats True as 1, including inside arrays.
       try:
-        if not isinstance(actual, dict) or (
-          actual.get("type") is not None
-          and actual.get("rope_type") is not None
-          and actual["type"] != actual["rope_type"]
-        ):
-          raise ValueError("invalid rotary settings or aliases")
+        if not isinstance(actual, dict):
+          raise TypeError("invalid rotary settings")
+        legacy, kind = actual.get("type"), actual.get("rope_type")
+        # Qwen2_5_VLTextConfig preserves the legacy selector while assigning
+        # the default frequency grid to its multimodal sections.
+        converted = (
+          scope.get("model_type") in ("qwen2_5_vl", "qwen2_5_vl_text")
+          and exp.get("type") == legacy == "mrope"
+          and "rope_type" not in exp
+          and kind == "default"
+        )
+        if legacy is not None and kind is not None and legacy != kind and not converted:
+          raise ValueError("invalid rotary aliases")
         check_config_scalars({"rope_scaling": obs})
-      except ValueError:
+      except (TypeError, ValueError):
         scaling.update(status="mismatch", reason="invalid_rope_setting", observed=actual)
       else:
         if scaling["status"] == "mismatch" and agrees_where_present(exp, obs):

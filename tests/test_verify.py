@@ -2376,6 +2376,35 @@ def test_nested_rope_comparison_separates_booleans_from_numbers(pair):
     assert fields(pair)["rope_scaling"]["status"] == "mismatch"
 
 
+def test_qwen_vl_legacy_mrope_keeps_its_original_selector():
+  from copy import deepcopy
+
+  from test_upstream import public_config
+  from transformers import Qwen2_5_VLConfig
+
+  cfg = public_config("qwen2-5-vl-72b")
+  text = Qwen2_5_VLConfig.from_dict(deepcopy(cfg)).to_dict()["text_config"]
+  params = text["rope_parameters"]
+  assert params["type"] == "mrope" and params["rope_type"] == "default"
+  item = {"id": "text", "model_type": "qwen2_5_vl_text", "architecture": {"rope_scaling": params}}
+  doc = {
+    "components": [item],
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "config"}]}},
+  }
+
+  def scaling(**edits):
+    return fields(({**cfg, **edits}, doc))["rope_scaling"]
+
+  good = scaling()
+  assert good["status"] == "match" and good["expected"] == cfg["rope_scaling"]
+  assert scaling(model_type="llama")["status"] == "mismatch"
+  params["rope_type"] = "linear"
+  assert scaling()["status"] == "mismatch"
+  params["rope_type"] = "default"
+  params["mrope_section"] = [24, 16, 24]
+  assert scaling()["status"] == "mismatch"
+
+
 def test_olmo3_flat_yarn_belongs_to_full_attention_only():
   from copy import deepcopy
 

@@ -3,8 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P533–P536](#p533p536-design-and-acceptance) — **3/4 tasks complete** (T784–T787).
-Review 40 LFM2 and StarCoder2 declarations from the 110 remaining at T783.
+[P533–P536](#p533p536-design-and-acceptance) — **4/4 tasks complete** (T784–T787).
+[T787 results](calibration/verification.md#t787-results) — 40 declarations classified
+across six releases, including four inference links. The remaining 70
+span 30 releases. The 476 open matrix cells are unchanged.
 
 [P528–P532](#p528p532-design-and-acceptance) — **5/5 tasks complete** (T779–T783).
 [T783 results](calibration/verification.md#t783-results) — 72 more declarations classified
@@ -4791,9 +4793,9 @@ pretraining_tp and FP8 activation settings when a consumer can be exercised.
 
 ## P536 — Reconcile the decoder review with the original matrix
 
-**Progress** — **0/1 engine tasks complete** (T787). **P1**
+**Progress** — **1/1 engine tasks complete** (T787). **P1**
 
-- [ ] **T787** *(TODO)* T785–T786. Enforce family, source, scope and control evidence on the original 291 pointers. Test stale and missing observations and the unrelated Granite width. Replay both builds, compare with T773 and T783, document totals, commands and remaining priorities.
+- [x] **T787** *(DONE)* T785–T786. Enforce family, source, scope and control evidence on the original 291 pointers. Test stale and missing observations and the unrelated Granite width. Replay both builds, compare with T773 and T783, document totals, commands and remaining priorities. — Both builds rejected 1,779 edits each. The original and refreshed matrices yielded identical review items. 70 pointers remain open. [T787](calibration/verification.md#t787-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

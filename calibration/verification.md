@@ -21932,3 +21932,20 @@ a false complete claim left 75 opaque sites on 37 paths unknown.
 Scalar subtotals reproduced T726 at 14,451,777,162 and 14,451,597,066
 respectively. Assignment bounds remain separate from actual expert
 visits. All 116 matrix, archive graph and operator tests passed per build.
+
+### T734 results
+
+Add `--controls` to [T729](#t729-results). Both builds reran the four
+offline examples and the built-in Phi inventory and meta continuation.
+The checks leave all six original outcomes intact. OCR and SVG matched
+273 and 1,057 visual positions respectively. OpenELM matched its
+nonuniform projections and cache bytes. The xLSTM control matched
+fixed state and zero growth without crediting the three requested
+kernel selectors. V4.1 retains the parent and six unavailable kernels.
+An initial row comparison treated the vision base 10000 and 10000.0
+as different. The verifier's numeric rule now applies to base and
+epsilon only. Both builds rechecked the five example results and the
+unresolved maximum aspect ratio remains unknown. The built-in Phi
+control exposed one class, three phase and five output dtype differences.
+All 17 matrix tests per build passed, including cross-release substitution
+and false native promotion. The examples ran from local pinned fixtures.

@@ -337,3 +337,50 @@ def test_partial_operation_measurements(capture):  # noqa: F811
   assert clean == recount()
   del trace["compute"]["traced_flops"]
   assert recount()["traced_flops"]["status"] == "unknown"
+
+
+def test_release_control_binding():
+  from matrix_controls import bind_control
+
+  for repo in ("deepseek-ai/DeepSeek-OCR", "baidu/Unlimited-SVG"):
+    pin = next(p for p in load_pins() if p["repo"] == repo)
+    summary = {
+      "repo": repo,
+      "revision": pin["revision"],
+      "raw_sha256": pin["sha256"],
+      "task_class": pin["architecture"],
+      "scope": "local_replay",
+      "parent_verified": False,
+    }
+    bind_control(pin, summary)
+    for edit in (
+      {"repo": "another/release"},
+      {"raw_sha256": None},
+      {"revision": "0" * 40},
+      {"parent_verified": True},
+      {"task_class": "OtherTask"},
+      {"scope": "captured"},
+    ):
+      with pytest.raises(ValueError):
+        bind_control(pin, {**summary, **edit})
+    bind_control(pin, summary)
+
+
+def test_unsupported_kernel_cannot_be_promoted():
+  from matrix_controls import unavailable
+
+  row = unavailable("model", "native_kernel", "triton", "not_executed")
+  assert row["status"] == "unsupported" and row["comparisons"] == []
+
+
+def test_control_preserves_numeric_verifier_semantics():
+  from matrix_controls import observation
+
+  def status(expected, actual, unit):
+    return observation("control", "value", {}, expected, actual, unit, "config", "/value")["status"]
+
+  assert status(10000, 10000.0, "base") == "verified"
+  assert status(10000, 10001.0, "base") == "mismatch"
+  assert status(1, True, "base") == "mismatch"
+  assert status(1, 1.0, "layers") == "mismatch"
+  assert status(None, None, "config") == "unknown"

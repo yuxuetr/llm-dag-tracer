@@ -16,6 +16,7 @@ from evidence_mutations import (
 )
 from generative_cohort import check_cache_step, load_pins
 from huggingface_hub.constants import HF_HUB_CACHE
+from matrix_controls import observation, release_controls
 from operator_gaps import audit as operator_audit
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
 from test_upstream import FIXTURES, SOURCES, SPEECH_CONFIGS, T5_VARIANTS
@@ -492,40 +493,6 @@ def trace_cells(doc: dict, checks: dict):
         yield cell(doc, "text", "trace", [dict(row, field=field)], profile=scope)
 
 
-def observation(
-  group: str, field: str, scope: dict, expected, actual, unit: str, source: str, locator: str
-):
-  status = (
-    "unknown"
-    if actual is None
-    else "verified"
-    if type(expected) is type(actual) and expected == actual
-    else "mismatch"
-  )
-  return {
-    "component": "text",
-    "group": group,
-    "field": field,
-    "profile": scope,
-    "unit": unit,
-    "status": status,
-    "comparisons": [
-      {
-        "expected": expected,
-        "observed": actual,
-        "source": source,
-        "pointer": locator,
-        "status": "match" if status == "verified" else status,
-        "reason": "missing_observation"
-        if actual is None
-        else "exact"
-        if status == "verified"
-        else "different_value",
-      }
-    ],
-  }
-
-
 def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
   import torch
 
@@ -754,6 +721,7 @@ def build(
   expansion_cache: Path,
   paired: Path | None = None,
   graphs: Path | None = None,
+  controls: bool = False,
 ) -> dict:
   import transformers
 
@@ -814,6 +782,8 @@ def build(
           raise ValueError("wrong build for operator reference")
         compute_report(case, doc, binary, graphs)
       cases.append(case)
+  if controls:
+    release_controls(cases, binary)
   return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
 
 
@@ -823,4 +793,5 @@ if __name__ == "__main__":
     parser.add_argument(key, type=Path)
   parser.add_argument("--paired", type=Path)
   parser.add_argument("--graphs", type=Path)
+  parser.add_argument("--controls", action="store_true")
   print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True, allow_nan=False))

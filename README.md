@@ -295,8 +295,9 @@ For independent config checks, follow the [strict and exploratory examples](docs
 The [task matrix](calibration/verification.md#task-and-source-checks-after-v1)
 lists the checked roles, untraced components and missing evidence.
 The [integrated verification](calibration/verification.md#p93-integrated-verification)
-tracks 100 generative candidates. The [latest causal replay](calibration/verification.md#t594-results)
-verified 69 of 75 public candidates in both modes. For those 69, full
+tracks 100 generative candidates. In the [latest causal replay](calibration/verification.md#t757-results),
+69 of 75 public candidates passed native prefill and decode. All 69
+retain partial compute counts. For those 69, full
 official modules and targeted mask controls independently checked all
 2,770 layer labels. [Projection checks](docs/model-evidence-v1.md#operator-path-checks)
 covered all 63 models that use scaled dot-product attention (SDPA).
@@ -1136,6 +1137,8 @@ python tests/matrix_report.py matrix.json --field outputs --profile '{"mode":"de
 python tests/matrix_report.py matrix.json --reason index_range_disagreement --details
 python tests/matrix_report.py matrix.json --cohort public --field rope_scaling --details
 python tests/matrix_report.py matrix.json --cohort public --field traced_flops --details
+python tests/matrix_report.py matrix.json --cohort public --field full_flops --details
+python tests/matrix_report.py matrix.json --cohort public --field scalar_flops --details
 ```
 
 The SmolLM query verifies tensor shapes and byte counts while reporting
@@ -1154,8 +1157,20 @@ for the evidence and remaining checks.
 
 For the 69 public captures, `traced_flops` includes a `product_flops`
 breakdown from [independent PyTorch replay](calibration/verification.md#t753-results).
-It counts each traced product once, with two FLOPs per MAC. For routing
-and indexed attention, `opaque_flops.sites[].calls` records the visible
+It counts each traced product once, with two FLOPs per MAC.
+`full_flops.expanded_product_flops` groups the corresponding full-depth
+work by module role. The [official meta model](calibration/verification.md#t754-results)
+checks the expansion on the export path. Do not add traced and expanded
+counts or multiply the expanded values by layer depth again.
+
+For `scalar_flops`, sum `explicit_flops` to reproduce `subtotal`.
+`other` records functions and comparisons. Keep the `sdpa` reference,
+RWKV setup work in `weight_divisions_by_divisor` and value-dependent
+`conditional` bounds separate. Meta inputs cannot show how often a
+[Softplus branch](calibration/verification.md#t756-results) ran.
+All three FLOP fields remain partial.
+
+For routing and indexed attention, `opaque_flops.sites[].calls` records the visible
 work per representative call. Multiply by `repeat_count` once to compare
 with `expanded_work`. The byte counts describe logical operands and
 results. Kernel arithmetic and physical memory traffic remain unknown.

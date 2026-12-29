@@ -22876,3 +22876,148 @@ separately, deleting each conditional record or editing its bound
 failed all 384 checks per build. Clean restorations passed.
 `matrix_delta` found exactly 24 added explicit breakdowns against T755.
 All 476 original gaps remain open.
+
+### T757 results
+
+Replaying `e26d78f` closes the P488–P506 investigation of all
+538 [starting checks](#t739-results). Both builds give the same
+verdicts. **52 verified, 10 proven inactive, 476 open, zero new gaps.**
+All 5,145 previously verified cells and 312 previously inactive cells
+retained their complete evidence. The gains are the scoped rotary
+checks from [T743–T747](#t747-results). One verifies an explicit YaRN
+setting and 51 verify the effective behavior. Rows 24, 25, 40, 60–64,
+66 and 69 have no active rotary setting on the checked stack and paths.
+
+| Population per build | Verified | Inactive | Partial | Unknown | Unsupported | Mismatch | Conflict | Open |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 69 native passes | 5,197 | 322 | 414 | 56 | 0 | 3 | 3 | 476 |
+| Six native blockers | 103 | 0 | 0 | 499 | 12 | 9 | 0 | 520 |
+| All 75 public releases | 5,300 | 322 | 414 | 555 | 12 | 12 | 3 | 996 |
+| 27 reference cases | 538 | 160 | 93 | 39 | 0 | 0 | 0 | 132 |
+| Five operator references | 40 | 0 | 30 | 0 | 0 | 0 | 0 | 30 |
+
+Native passes verified 5,197/5,673 applicable cells (91.61%). Across
+all public releases, 5,591/6,296 have a comparison and 5,300/6,296
+verified (84.18%). **0/75** have every applicable field verified.
+The gated Llama pin stays excluded. Each table counts one build.
+Profiles, components and fields contribute separate cells.
+
+#### Remaining checks by release and field
+
+Use the fixed [worklist row numbers](../TODOs.md#per-model-worklist)
+and the recorded dtype, task and profile. Add all matching rows below.
+For example, row 60 has 6 + 5 + 2 open checks. Of the 69 releases,
+43 have six open, six have seven, 14 have eight, three have nine,
+one has 11 and two have 13.
+
+| Rows | Open fields | Count | Evidence still needed |
+| --- | --- | ---: | --- |
+| 01–69 | `traced_flops`, prefill and decode | 138 | Account for omitted and fused work beyond the [traced products](#t753-results) |
+| 01–69 | `full_flops`, both modes | 138 | Independent full-depth costs for work outside the [expanded products](#t754-results) |
+| 01–69 | `scalar_flops`, both modes | 138 | Actual fused work beyond [explicit counts](#t755-results). Also observe mask values on row 15 and Softplus branches on the [11 listed releases](#t756-results) |
+| 05, 09, 12–15, 21, 25, 29, 37–38, 41, 52–53, 56–59 | `opaque_flops`, both modes | 36 | Kernel-level counts for [selection](#t751-results) and row 15's [search and indexed writes](#t752-results) |
+| 61–64, 66 | `max_position_embeddings` | 5 | [Declared limit or proof of inactivity](#t748-results) |
+| 39, 59, 60 | `tensor_shapes`, `storage_dtype`, `storage_bytes`, `shard_ownership`, `index_total_size` | 15 | [Missing indexed shards](#t749-results) on row 59 and [verifiable tensor inventories](#t750-results) on rows 39 and 60 |
+| 60 | `logits_shape` at decode batches 2 and 3 | 2 | [Native row-isolated cache and output agreement](#t740-results) |
+| 16 | `storage_dtype` | 1 | [Publisher clarification of the BF16 declaration](#t741-results) against 272 FP32 tensors |
+| 09, 14, 15 | `index_total_size` | 3 | [Publisher reconciliation](#t742-results) of declared bytes and mixed-width ranges |
+
+The six other public cases retained their exact T738 records. Open
+counts are 83 for OpenELM-270M, 86 for xLSTM-7b, 84 each for DeepSeek-OCR
+and Unlimited-SVG, 91 for DeepSeek-V4.1-Flash and 92 for Phi-3.5-MoE.
+See [T738](#remaining-evidence) for the specific native evidence required.
+OCR and SVG still stop at mapping on lock and official config on source.
+
+#### Reproduction and controls
+
+Repeat [T738](#t738-results) in a fresh directory per build, using
+Python 3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0 offline. The source
+environment has 5.26.0 distribution metadata. Check
+`transformers.__file__`, `transformers.__version__`
+and the checkout revision. The import resolved to the clean source
+checkout and all 101 source captures recorded 5.28.0.dev0.
+Both batches, all 101 reports and 70 paired-header files matched their
+originals. Each pair of matrices built from the new captures matched
+byte for byte and `--baseline` returned zero.
+
+| Transformers | SHA-256 of this run's matrix |
+| --- | --- |
+| 5.26.0 from uv.lock | `a162accd7519b9434739b314173c127b59bfe43782d12180af3a932df9d29bc2` |
+| 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8` | `032efe51771fd9422d26cd00d6b90612a7072957aa470e384b480e238f8869ca` |
+
+Set `BASE` to the original matrix for the same build. Check its file
+digest and T739 key digest first. The two resulting `open.txt` files
+match exactly. Use [matrix_report](../README.md#per-release-field-verification)
+with `--details` for the associated values and pointers.
+
+```sh
+python - "$BASE" "$ROOT/matrix.json" > "$ROOT/open.txt" <<'PY'
+from collections import Counter
+from pathlib import Path
+import json, sys
+from matrix_report import canonical
+
+def native(data):
+  cells = {}
+  for c in data["cases"]:
+    if c["cohort"] != "public" or c["native"]["status"] != "passed":
+      continue
+    pin = [c[k] for k in ("repo", "revision", "sha256", "architecture")]
+    for row in c["cells"]:
+      key = canonical(pin + [row[k] for k in ("component", "group", "field", "profile")])
+      assert key not in cells, key
+      cells[key] = row
+  return cells
+
+old, new = (native(json.loads(Path(p).read_bytes())) for p in sys.argv[1:])
+assert old.keys() == new.keys() and len(old) == 5995
+closed = {"verified", "not_applicable"}
+pending = {k for k, row in old.items() if row["status"] not in closed}
+assert len(pending) == 538
+assert all(old[k] == new[k] for k in old.keys() - pending)
+changed = [k for k in pending if old[k]["status"] != new[k]["status"]]
+assert len(changed) == 62 and all(new[k]["field"] == "rope_scaling" for k in changed)
+assert Counter(new[k]["status"] for k in pending) == {
+  "verified": 52, "not_applicable": 10, "partial": 414,
+  "unknown": 56, "mismatch": 3, "conflict": 3,
+}
+for k in sorted(pending):
+  row = new[k]
+  if row["status"] not in closed:
+    print(k, row["status"], row.get("reason") or row["comparisons"][0]["reason"])
+PY
+```
+
+Against T738 each matrix has 517 changed records and no added or
+removed identities. Besides 62 rotary verdicts, 414 compute cells
+gained breakdowns, 37 gained per-call details including one reference,
+and three cases gained file inventories. The last change is the
+Qwen3-Embedding reference graph digest. Only `model.model_id` and
+`enrichment.source` changed with its temporary path. All 138 native
+graphs matched. This reference digest is also the only difference
+from the cumulative T756 replay.
+
+Comparing source to lock returned 1 with 138 changes and zero field
+verdict changes. [T738's 136 differences](#cross-build-audit-and-gates)
+persist. Two more are [DeepSeek V3.2's matmul to einsum changes](#t753-results)
+with identical subtotals. The separate numerical controls reproduced
+139/145 on lock and 141/145 on source, differing at two Qwen2.5-VL
+positions. Isolated patched runs reached 145/145 on both builds.
+
+On each build `matrix_delta` caught a deletion, a same-count profile
+substitution and a duplicate for every starting check. All 538
+restorations matched. It caught 69 changed revisions. For each of
+101 reports, stale report and graph hashes, a missing source and a
+missing cell all triggered drift. Restoring the cells in reverse order
+passed. Removing SmolLM decode alone removed 23 cells. The [T726](#t726-results)
+gates rejected 514 report, 276 graph, 232 sign and 56 axis mutations.
+Python and standalone Rust readers agreed on both batches.
+
+Run the five T738 groups with generation enabled for the generator
+group. Each build passed 706, 645, 1,155, 772 and 330 tests. The 3,608
+unique IDs matched independent collection. The earlier RWKV single-step
+test now has separate histories 7 and 13. All other T738 IDs remained.
+The same tests emitted 18 export assignment warnings and one legacy
+weight normalization warning. Both builds passed Pyright, 93 Rust
+CLI/PyO3 tests and Clippy. Standalone Rust passed 51 tests, Clippy
+and the wasm32 check. Ruff, Rustfmt and whitespace checks passed.

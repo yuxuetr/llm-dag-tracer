@@ -1277,7 +1277,10 @@ settings, and the zero-based position IDs exercised on CPU. The numerical
 probes use four keys around a boundary, including two positions outside
 the limit when probing the configured context. They cannot establish
 an extended context or long-sequence quality. `rebuild_at_lengths` reports
-token counts from a separate Phi generation input check.
+token counts from a separate Phi generation input check. A rebuild can
+occur with an unchanged frequency grid. The [position selectors](calibration/verification.md#t776-results)
+include each SmolLM3 flag's original index and both graph representatives.
+Explicit flags take precedence over the interval.
 
 For [generation settings and token IDs](calibration/verification.md#t769-results)
 use the same graphs and the offline Hub snapshots listed in

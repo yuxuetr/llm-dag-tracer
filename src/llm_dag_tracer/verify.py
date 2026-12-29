@@ -956,6 +956,21 @@ _SCHEDULE_FAMILIES = (
 )
 
 
+def _smollm3_flag(attn, cfg, i: int) -> int:
+  observed = getattr(attn, "use_rope", None)
+  flags = getattr(cfg, "no_rope_layers", None)
+  if (
+    type(observed) is not int
+    or observed not in (0, 1)
+    or not isinstance(flags, list)
+    or len(flags) != cfg.num_hidden_layers
+    or not 0 <= i < len(flags)
+    or not _same_value(flags[i], observed, "")
+  ):
+    raise ValueError(f"layer {i}: inconsistent rotary selector")
+  return observed
+
+
 def framework_layer_type(block, i: int) -> str | None:
   """Read one official block's attention or state type and check its mask selector."""
   if selector := _CAUSAL_BLOCKS.get(type(block).__name__):
@@ -991,7 +1006,7 @@ def framework_layer_type(block, i: int) -> str | None:
     "SmolLM3Attention",
   ):
     # Qwen2 MoE only creates the window attribute for sliding layers.
-    if kind in ("Qwen2_5_VLAttention", "Qwen2_5OmniAttention") and (
+    if kind in ("Qwen2_5_VLAttention", "Qwen2_5OmniAttention", "SmolLM3Attention") and (
       attn.layer_idx != i or not attn.is_causal or len(attn.config.layer_types) <= i
     ):
       raise ValueError(f"layer {i}: inconsistent text attention")
@@ -1015,8 +1030,8 @@ def framework_layer_type(block, i: int) -> str | None:
       and attn.layer_type != expected
     ):
       raise ValueError(f"layer {i}: inconsistent mask selector")
-    if kind == "SmolLM3Attention" and attn.use_rope != attn.config.no_rope_layers[attn.layer_idx]:
-      raise ValueError(f"layer {i}: inconsistent rotary selector")
+    if kind == "SmolLM3Attention":
+      _smollm3_flag(attn, attn.config, i)
   elif attn is not None and kind == "Olmo3Attention":
     expected = attn.attention_type
   elif attn is not None and kind in (
@@ -4516,9 +4531,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     for group in graph.layer_folding.mappings:
       if any(not 0 <= i < cfg.num_hidden_layers for i in group.original_layer_indices):
         raise ValueError(f"representative {group.traced_layer_idx}: invalid rotary layer")
-      flags = {model.model.layers[i].self_attn.use_rope for i in group.original_layer_indices}
-      declared = {cfg.no_rope_layers[i] for i in group.original_layer_indices}
-      if len(flags) != 1 or flags != declared:
+      flags = {_smollm3_flag(layers[i].self_attn, cfg, i) for i in group.original_layer_indices}
+      if len(flags) != 1:
         raise ValueError(f"representative {group.traced_layer_idx}: inconsistent rotary selection")
       rotary[group.traced_layer_idx] = bool(flags.pop())
   if family == "olmo3":

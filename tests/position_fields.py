@@ -8,6 +8,7 @@ from transformers import DynamicCache
 from verification_matrix import check_non_rotary
 
 from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer.schema import check_smollm3_schedule
 from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES, rotary_factors
 
 
@@ -129,8 +130,23 @@ def position_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       "status": "verified" if limit is not None else "unknown",
     }
   }
+  selectors = {}
+
+  def bind(name, expected, observed, scope="inference", **details):
+    if not verify._same_value(expected, observed, ""):
+      raise ValueError(f"wrong /{name}")
+    selectors[name] = dict(
+      source="/" + name,
+      expected=expected,
+      observed=observed,
+      status="verified",
+      scope=scope,
+      **details,
+    )
+
   result = {
     "checks": checks,
+    "selectors": selectors,
     "grids": [],
     "unrotated_layers": [],
     "other_layers": [],
@@ -142,10 +158,30 @@ def position_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   stack = model.transformer if family == "falcon" else getattr(model, "model", None)
   rotary = getattr(stack, "rotary_emb", None)
   active = HYBRID_ATTENTION_TYPES.get(family)
-  if family == "smollm3" and not verify._same_value(
-    raw.get("no_rope_layers"), cfg.no_rope_layers, ""
-  ):
-    raise ValueError("wrong no_rope_layers")
+  if family == "smollm3":
+    check_smollm3_schedule(raw, type(cfg), "")
+    flags = raw.get("no_rope_layers")
+    interval = raw.get("no_rope_layer_interval", type(cfg).no_rope_layer_interval)
+    if "no_rope_layer_interval" in raw:
+      scope = "overridden" if flags is not None else "inference"
+      bind("no_rope_layer_interval", interval, cfg.no_rope_layer_interval, scope)
+    owners = {
+      g.trace.mode: {
+        i: m.traced_layer_idx for m in g.layer_folding.mappings for i in m.original_layer_indices
+      }
+      for g in graphs
+    }
+    for i, layer in enumerate(model.model.layers):
+      if flags is None:
+        if layer.self_attn.use_rope != int((i + 1) % interval != 0):
+          raise ValueError(f"wrong no_rope_layer_interval at layer {i}")
+      else:
+        bind(
+          f"no_rope_layers/{i}",
+          flags[i],
+          layer.self_attn.use_rope,
+          owners={mode: mapping[i] for mode, mapping in owners.items()},
+        )
   groups = {}
   for i in range(cfg.num_hidden_layers):
     if family in ("mamba", "falcon_mamba", "rwkv") or (active and cfg.layer_types[i] != active):
@@ -196,8 +232,23 @@ def position_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
     probes = [
       probe(rotary, cfg, layer_type, layers[0], params, width, head, b) for b in sorted(boundaries)
     ]
-    if family == "phi3" and params["rope_type"] == "longrope":
-      result["rebuild_at_lengths"] = phi_rebuild(model, params[original])
+    if family == "phi3" and (original in raw or params["rope_type"] == "longrope"):
+      # The generation hook checks the original limit even on an unchanged grid.
+      result["rebuild_at_lengths"] = phi_rebuild(model, cfg.original_max_position_embeddings)
+      if original in raw:
+        bind(original, raw[original], result["rebuild_at_lengths"][0] - 1)
+    if "partial_rotary_factor" in raw:
+      bind(
+        "partial_rotary_factor",
+        raw["partial_rotary_factor"],
+        params["partial_rotary_factor"],
+        width=width,
+      )
+    if family == "bamba" and "attn_rotary_emb" in raw:
+      # Bamba sets its own factor of 0.5 regardless of this legacy width.
+      bind(
+        "attn_rotary_emb", raw["attn_rotary_emb"], cfg.attn_rotary_emb, "stored_only", width=width
+      )
     _, scale = rotary_factors(params, limit)
     result["grids"].append(
       {

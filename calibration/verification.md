@@ -24107,3 +24107,36 @@ including identical schedules, an overriding layer list, a retained
 but disabled SmolLM3 window and a contradictory Mistral cache. An
 eight-token sliding window retains seven of the 13 input keys.
 A missing cache leaves the native selector unknown.
+
+### T776 results
+
+On both [T773](#t773-results) builds run
+`python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --positions`.
+As in [T767](#t767-results), exit 1 preserves five unknown limits
+and 124 verified observations. Read the separate `selectors` table
+for 45 additional declarations, 43 linked to exercised paths.
+
+* On row 19, 27 ones select rotation and representative 0. Nine
+  zeroes select unrotated attention and representative 1. Each
+  original layer has the same owner on both graphs. The explicit
+  list overrides the fallback interval of four. A boolean at a
+  module that expects integer zero used to pass Python equality.
+  Both framework and attention geometry checks now identify the
+  offending layer, including when its selector is missing.
+* The partial factors on rows 30, 33, 39 and 58 yield rotated widths
+  of 32, 96, 64 and 64 channels. Row 20's stored `attn_rotary_emb`
+  agrees with 64. Bamba sets its own factor of 0.5, so the stored
+  width receives no inference credit.
+* With a one-token continuation, the Phi generation hook requests
+  a full rebuild at lengths 4,097, 16,385 and 4,097 on rows 31–33.
+  Only row 33 changes grid at position 4,096. The first two rebuilds
+  are hook controls one token beyond the declared context. They
+  establish neither longer context support nor a full forward pass.
+
+Run `python -m pytest -q tests/test_position_fields.py tests/test_generative_cohort.py -k 'position_fields or smollm3'`.
+Each build passed nine tests. Against the original modules and paired
+graphs, flip each flag, increment each other integer and add 0.0001
+to each partial factor separately. All 45 edits failed at their source
+on each build. Restoring the inputs reproduced the selector tables.
+Excluding those tables, the two additional rebuild observations were
+the only differences from the T767 cases.

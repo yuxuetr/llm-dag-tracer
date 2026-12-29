@@ -3,8 +3,11 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P523–P527](#p523p527-design-and-acceptance) — **4/5 tasks complete** (T774–T778).
-Validate the inputs to window, rotation and expert schedules on both builds.
+[P523–P527](#p523p527-design-and-acceptance) — **5/5 tasks complete** (T774–T778).
+[T778 results](calibration/verification.md#t778-results) — Of the original
+291 declarations, 70 gained inference links, 39 were inactive, stored
+or overridden and 182 remain unresolved across 46 releases. Both matrices
+matched T773. See the [review command](README.md#per-release-field-verification).
 
 [P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
 [T773 results](calibration/verification.md#t773-results) — All 5,995 native
@@ -4683,9 +4686,9 @@ verdicts only with new evidence on the affected profiles.
 
 ## P527 — Reconcile the original configuration review list
 
-**Progress** — **0/1 engine tasks complete** (T778). **P2**
+**Progress** — **1/1 engine tasks complete** (T778). **P2**
 
-- [ ] **T778** *(TODO)* T775–T777. Replay both builds and reconcile by original identity and typed pointer. Show newly linked, inactive, stored, overridden and still unresolved declarations separately. Reject missing, duplicate, cross-build and stale evidence. Keep the original 291 review pointers and 476 open matrix cells independently auditable. Record commands, totals and remaining priorities.
+- [x] **T778** *(DONE)* T775–T777. Replay both builds and reconcile by original identity and typed pointer. Show newly linked, inactive, stored, overridden and still unresolved declarations separately. Reject missing, duplicate, cross-build and stale evidence. Keep the original 291 review pointers and 476 open matrix cells independently auditable. Record commands, totals and remaining priorities. — Both builds matched T773 byte for byte and rejected 545 evidence edits each. 2,009/2,234 declarations now have a verified link. The original 476 open cells remain separate. [T778](calibration/verification.md#t778-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **20/24 tasks complete** (T703–T726).
-Continue with [xLSTM](#p472--check-xlstm-kernel-equivalence).
+[P452–P475](#p452p475-design-and-acceptance) — **21/24 tasks complete** (T703–T726).
+Continue with [Phi MoE](#p473--check-phi-moe-task-and-long-positions).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4038,9 +4038,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P472 — Check xLSTM kernel equivalence
 
-**Progress** — **0/1 engine tasks complete** (T723). **P1**
+**Progress** — **1/1 engine tasks complete** (T723). **P1**
 
-- [ ] **T723** *(TODO)* T722. Compare the publisher-selected kernel with a CPU recurrence on padded multi-step batches when available. Record actual backend and state precision. Keep fallback and unavailable kernel results separate.
+- [x] **T723** *(DONE)* T722. Compare the publisher-selected kernel with a CPU recurrence on padded multi-step batches when available. Record actual backend and state precision. Keep fallback and unavailable kernel results separate. — Both builds matched 16 padded CPU comparisons and rejected 48 handoff edits. Requested Triton execution was unavailable. [T723](calibration/verification.md#t723-results).
 
 ## P473 — Check Phi MoE task and long positions
 

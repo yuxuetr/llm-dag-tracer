@@ -506,6 +506,14 @@ def test_recurrent_length_is_not_a_context_limit(family):
     graph.model.max_position_embeddings = config[key]
     graphs[mode] = graph.model_dump_json().encode()
   assert list(matrix.runtime_cells(config, doc, graphs)) == baseline
+  # Copying the tokenizer sentinel into all three sources cannot establish a bound.
+  config[key] = config["model_max_length"]
+  for mode, blob in graphs.items():
+    graph = matrix.GraphIR.model_validate_json(blob)
+    graph.model.max_position_embeddings = config[key]
+    graphs[mode] = graph.model_dump_json().encode()
+  with pytest.raises(ValueError, match="context"):
+    list(matrix.runtime_cells(config, doc, graphs))
 
 
 def test_recurrent_inactivity_needs_both_paths_and_full_inventory():

@@ -1246,6 +1246,21 @@ per sample and excludes growing K/V tensors. The audit distinguishes
 prefill chunks, stored settings and overridden expansion factors.
 `initialization` lists declarations outside the inference comparisons.
 
+For [context and position checks](calibration/verification.md#t767-results)
+run the following command. It writes the JSON and exits 1 if any bound
+is unknown, including the five missing limits in the original sample.
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --positions > positions.json
+```
+
+Each grid lists its original layers, rotated and untouched widths,
+settings, and the zero-based position IDs exercised on CPU. The numerical
+probes use four keys around a boundary, including two positions outside
+the limit when probing the configured context. They cannot establish
+an extended context or long-sequence quality. `rebuild_at_lengths` reports
+token counts from a separate Phi generation input check.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

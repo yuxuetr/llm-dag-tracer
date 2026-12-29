@@ -3690,21 +3690,14 @@ def _check_olmo3_rotary(model, graph: GraphIR) -> None:
         raise ValueError(error)
 
 
-def _check_rotary_reference(
-  model, graph: GraphIR, width: int, layer_type: str | None = None
-) -> None:
-  """Check a weight-free CPU rotary module against the independent frequency grid."""
+def _rotary_grid(params: dict, width: int, limit: int, end: int, error: str):
+  """Compute the initial and effective grids independently of the framework buffers."""
   import torch
 
-  cfg = model.config
-  error = f"{graph.trace.mode} wrong rotary"
-  tables = getattr(cfg, "rope_parameters", None)
-  params = tables.get(layer_type) if layer_type and isinstance(tables, dict) else tables
-  if not isinstance(params, dict) or not params.get("rope_type"):
-    raise ValueError(f"{error} parameters")
-  kind = params.get("rope_type")
-  if kind not in ROTARY_GRIDS:
-    return
+  kind = params["rope_type"]
+  if kind not in ROTARY_GRIDS or width <= 0 or width % 2:
+    raise ValueError(f"{error} grid")
+  ratio, scale = rotary_factors(params, limit)
 
   def number(key: str) -> float:
     value = params.get(key)
@@ -3713,50 +3706,9 @@ def _check_rotary_reference(
     return float(value)
 
   theta = number("rope_theta")
-  limit = cfg.max_position_embeddings
-  if kind == "longrope" and cfg.model_type == "phi3":
-    # Generation reads the top-level limit. Constructing the CPU reference can
-    # overwrite the nested selector, so compare them before that construction.
-    generation_limit = getattr(cfg, "original_max_position_embeddings", None)
-    if type(generation_limit) is not int or generation_limit != params.get(
-      "original_max_position_embeddings"
-    ):
-      raise ValueError(f"{error} LongRoPE generation limit")
-  ratio, scale = rotary_factors(params, limit)
-  scaling = {k: v for k, v in params.items() if v is not None}
-  if not layer_type and kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
-    scaling = None
-  stack = model.transformer if cfg.model_type == "falcon" else model.model
-  rotary = getattr(stack, "rotary_emb", None)
-  prefix = f"{layer_type}_" if layer_type else ""
-  name = prefix + "inv_freq"
-  buffer = getattr(rotary, name, None)
-  observed = graph.model.rope_scaling
-  policy = getattr(rotary, "rope_type", None)
-  if layer_type:
-    observed = (observed or {}).get(layer_type)
-    policy = policy.get(layer_type) if isinstance(policy, dict) else None
-  if (
-    (layer_type in (None, "full_attention") and graph.model.rope_theta != theta)
-    or observed != scaling
-    or graph.model.max_position_embeddings != limit
-    or rotary is None
-    or getattr(getattr(rotary, "config", None), "rope_parameters", None) != tables
-    or policy != kind
-    or getattr(rotary, prefix + "attention_scaling", None) != scale
-    or buffer is None
-    or buffer.shape != (width // 2,)
-    or buffer.dtype != torch.float32
-    or width <= 0
-    or width % 2
-  ):
-    raise ValueError(f"{error} configuration or buffer")
-
-  with torch.device("cpu"), torch.no_grad():
+  with torch.device("cpu"):
     bins = torch.arange(width // 2, dtype=torch.float64)
     frequencies = theta ** (-bins * (2 / width))
-    length = graph.trace.seq_len
-    end = graph.trace.cache_len + 1 if graph.trace.mode == "decode" else length
     if kind == "llama3":
       low, high = number("low_freq_factor"), number("high_freq_factor")
       factor, context = number("factor"), params.get("original_max_position_embeddings")
@@ -3801,7 +3753,68 @@ def _check_rotary_reference(
         frequencies = frequencies / torch.tensor(params["long_factor"], dtype=torch.float64)
       else:
         frequencies = initial
+    return initial, frequencies, scale
 
+
+def _check_rotary_reference(
+  model, graph: GraphIR, width: int, layer_type: str | None = None
+) -> None:
+  """Check a weight-free CPU rotary module against the independent frequency grid."""
+  import torch
+
+  cfg = model.config
+  error = f"{graph.trace.mode} wrong rotary"
+  tables = getattr(cfg, "rope_parameters", None)
+  params = tables.get(layer_type) if layer_type and isinstance(tables, dict) else tables
+  if not isinstance(params, dict) or not params.get("rope_type"):
+    raise ValueError(f"{error} parameters")
+  kind = params.get("rope_type")
+  if kind not in ROTARY_GRIDS:
+    return
+
+  theta = params.get("rope_theta")
+  limit = cfg.max_position_embeddings
+  if kind == "longrope" and cfg.model_type == "phi3":
+    # Generation reads the top-level limit. Constructing the CPU reference can
+    # overwrite the nested selector, so compare them before that construction.
+    generation_limit = getattr(cfg, "original_max_position_embeddings", None)
+    if type(generation_limit) is not int or generation_limit != params.get(
+      "original_max_position_embeddings"
+    ):
+      raise ValueError(f"{error} LongRoPE generation limit")
+  length = graph.trace.seq_len
+  end = graph.trace.cache_len + 1 if graph.trace.mode == "decode" else length
+  initial, frequencies, scale = _rotary_grid(params, width, limit, end, error)
+  scaling = {k: v for k, v in params.items() if v is not None}
+  if not layer_type and kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
+    scaling = None
+  stack = model.transformer if cfg.model_type == "falcon" else model.model
+  rotary = getattr(stack, "rotary_emb", None)
+  prefix = f"{layer_type}_" if layer_type else ""
+  name = prefix + "inv_freq"
+  buffer = getattr(rotary, name, None)
+  observed = graph.model.rope_scaling
+  policy = getattr(rotary, "rope_type", None)
+  if layer_type:
+    observed = (observed or {}).get(layer_type)
+    policy = policy.get(layer_type) if isinstance(policy, dict) else None
+  if (
+    (layer_type in (None, "full_attention") and graph.model.rope_theta != theta)
+    or observed != scaling
+    or graph.model.max_position_embeddings != limit
+    or rotary is None
+    or getattr(getattr(rotary, "config", None), "rope_parameters", None) != tables
+    or policy != kind
+    or getattr(rotary, prefix + "attention_scaling", None) != scale
+    or buffer is None
+    or buffer.shape != (width // 2,)
+    or buffer.dtype != torch.float32
+    or width <= 0
+    or width % 2
+  ):
+    raise ValueError(f"{error} configuration or buffer")
+
+  with torch.device("cpu"), torch.no_grad():
     reference = type(rotary)(cfg)
 
     def check_grid(actual, expected):

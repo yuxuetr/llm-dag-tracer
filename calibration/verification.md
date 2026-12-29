@@ -23453,3 +23453,73 @@ python -m pytest -q tests/test_recurrent_fields.py \
   tests/test_recurrent_numerics.py --tb=short --show-capture=no
 pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/{attention_fields,recurrent_fields,test_recurrent_fields}.py src/llm_dag_tracer/{verify,semantics}.py
 ```
+
+### T767 results
+
+Run the [position command](../README.md#per-release-field-verification)
+on the same T757 inputs in both builds. Both wrote **124 verified
+comparisons and 5 unknown** and returned 1. There are 69 context
+checks and 60 rotary grid checks. The counts overlap the original
+matrix. No T757 cell changed.
+
+**64/69** context values match both graphs and the full model. These
+include RWKV's `context_length` on row 60 and the Falcon framework
+default of 2,048 on row 65. Rows 61–64 and 66 have no bound. Neither
+a successful request nor an unset tokenizer limit supplies one.
+The previous runtime check accepted the tokenizer sentinel copied into
+the declaration and both graphs. Require a positive signed 64-bit
+position count when declared. The model constructors leave the
+generation max length unset on all 69. This observation excludes
+separate generation files. Keep window size separate as in T761.
+
+The original 2,174 dot-product attention layers include 2,140 with
+rotation and 34 without (rows 19, 24, 25, 40 and 69). Another 596
+positions in the stacks have other functions. Both graphs check
+the consumers and original owners. Share a CPU probe only within
+one model and grid. The 59 releases using RoPE have 60 grids, since
+row 04 has 24 sliding layers with default rotation and eight full
+layers with YaRN.
+
+| Grid | Grids | Position IDs tested per grid |
+| --- | ---: | ---: |
+| Default | 52 | 4 |
+| YaRN | 6 | 8 |
+| Llama 3 | 1 | 8 |
+| LongRoPE | 1 | 8 |
+
+For each distinct original scaling length or configured limit L,
+test L−2, L−1, L and L+1. These **272** samples exercise the actual
+local rotary helper and the first corresponding cache layer with four
+synthetic keys. Check frequencies against the independent FP64 formula
+at relative tolerance 1e−6. Use the checked FP32 frequency to form the
+phase, then compare queries and retained keys to complex multiplication
+at absolute and relative tolerances 1e−6. This covers split-half,
+interleaved and complex layouts. Only rotated slices enter the helper
+on Phi and MLA. The graph verifies their remaining coordinates.
+Rows 20, 30, 33, 39 and 58 rotate 64/128, 32/64, 96/128, 64/128
+and 64/256 coordinates. The five MLA releases rotate 64/192.
+
+Only row 33 switches frequency grids, at position ID 4,096. With
+a separate meta cache of the requested length, the official generation
+hook retains the cache at length 4,096, requests a full rebuild at
+4,097 and continues at 4,098. The context is 131,072 and the window
+is 262,144. No long prompt was executed. The synthetic dynamic scaling
+control changes frequencies at both positions 16 and 17.
+
+On rows 04, 09–10, 12–15, 19–20, 30, 33, 39, 58 and 65, shifting
+one boundary position by one left the two short geometry checks
+green. The probe rejected all 14 edits in each build and recovered
+after restoration. Controls include swapped factors, forced cache
+reuse, missing graphs and an incorrect context. Each build passed
+120 tests and Pyright. Ruff passed.
+
+```sh
+python -m pytest -q tests/test_position_fields.py tests/test_verification_matrix.py tests/test_attention_fields.py \
+  tests/test_semantics.py::test_long_context_rotary_paths \
+  tests/test_semantics.py::test_rotary_angles_follow_positions_and_frequencies \
+  tests/test_semantics.py::test_partial_longrope_frequency_switch \
+  tests/test_semantics.py::test_partial_rotation_bounds_and_tail \
+  tests/test_upstream.py::test_phi3_longrope_generation_rebuild \
+  tests/test_upstream.py::test_chunked_prefill_and_retained_decode --tb=short --show-capture=no
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" src/llm_dag_tracer/verify.py tests/{attention_fields,position_fields,test_position_fields,verification_matrix,test_verification_matrix}.py
+```

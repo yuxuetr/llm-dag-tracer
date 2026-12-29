@@ -741,7 +741,7 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
       # A successful request and the tokenizer sentinel are not position limits.
       bound = config.get("max_position_embeddings")
       if (
-        (bound is not None and (type(bound) is not int or bound <= 0))
+        (bound is not None and (type(bound) is not int or not 0 < bound < 2**63))
         or getattr(model.config, "max_position_embeddings", None) != bound
         or graph.model.max_position_embeddings != bound
       ):

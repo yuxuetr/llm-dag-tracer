@@ -12,6 +12,7 @@ from config_inventory import pinned_cases, read_config
 from generative_cohort import PUBLIC_REQUESTS
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_report import trace_dtype, view
+from recurrent_fields import recurrent_fields
 from router_fields import router_fields
 from verification_matrix import graph_bytes
 
@@ -257,7 +258,14 @@ def attention_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   return result
 
 
-def audit(matrix: dict, expansion_cache: Path, graphs: Path, *, routers: bool = False) -> dict:
+def audit(
+  matrix: dict,
+  expansion_cache: Path,
+  graphs: Path,
+  *,
+  routers: bool = False,
+  recurrent: bool = False,
+) -> dict:
   if matrix["transformers_version"] != transformers.__version__:
     raise ValueError("wrong Transformers build")
   cases = pinned_cases(matrix["cases"])
@@ -266,7 +274,7 @@ def audit(matrix: dict, expansion_cache: Path, graphs: Path, *, routers: bool = 
   ]:
     raise ValueError("missing pinned layer or dtype evidence")
   rows = []
-  inspect = router_fields if routers else attention_fields
+  inspect = recurrent_fields if recurrent else router_fields if routers else attention_fields
   for i, case in enumerate(cases, 1):
     raw = read_config(case, expansion_cache if case["batch"] == "expansion" else Path(HF_HUB_CACHE))
     pair = read_pair(case, graphs)
@@ -312,13 +320,19 @@ if __name__ == "__main__":
   parser.add_argument("matrix", type=Path)
   parser.add_argument("expansion_cache", type=Path)
   parser.add_argument("graphs", type=Path)
-  parser.add_argument(
-    "--routers", action="store_true", help="audit original expert routers instead"
+  scope = parser.add_mutually_exclusive_group()
+  scope.add_argument("--routers", action="store_true", help="audit original expert routers instead")
+  scope.add_argument(
+    "--recurrent", action="store_true", help="audit fixed state and mixer settings"
   )
   args = parser.parse_args()
   original = args.matrix.read_bytes()
   result = audit(
-    read_json_unique(original), args.expansion_cache, args.graphs, routers=args.routers
+    read_json_unique(original),
+    args.expansion_cache,
+    args.graphs,
+    routers=args.routers,
+    recurrent=args.recurrent,
   )
   result["matrix_sha256"] = hashlib.sha256(original).hexdigest()
   if args.routers:
@@ -326,6 +340,8 @@ if __name__ == "__main__":
       c.get("scope") == "stored_only" for row in result["cases"] for c in row["checks"].values()
     )
   print(json.dumps(result, allow_nan=False, sort_keys=True))
+  if args.recurrent:
+    raise SystemExit(int(result["counts"] != {"verified": 143}))
   if args.routers:
     raise SystemExit(int(result["counts"] != {"verified": 7672} or result["stored_only"] != 52))
   raise SystemExit(int(result["counts"] != {"verified": 308}))

@@ -2739,7 +2739,7 @@ class _Paths:
       and node.attrs in ({}, {"alpha": "1"}, {"alpha": "1.0"})
     )
 
-  def grouped_prefill(self, prefix: str, path: set[str]) -> None:
+  def grouped_prefill(self, prefix: str, path: set[str], cfg) -> None:
     """Bind the within-chunk and carried reads, the decay difference and the D skip."""
     src = self.source
     live = [
@@ -2751,6 +2751,20 @@ class _Paths:
     combined = self.unary(src(src(total)), "contiguous.default")
     diag, carried = self.parents(combined)
     tail, cumulative = self.parents(diff)
+    nemotron = self.family == "nemotron_h"
+    heads = cfg.mamba_num_heads if nemotron else cfg.mamba_n_heads
+    chunk = cfg.chunk_size if nemotron else cfg.mamba_chunk_size
+    batch = self.trace.batch_size
+    count = (self.trace.seq_len + chunk - 1) // chunk
+    # The cumulative decay feeds both reads. A different partition can preserve numel.
+    view = self.unary(src(cumulative), "permute.default", [0, 3, 1, 2])
+    padded = self.unary(view, "reshape.default", [batch, -1, chunk, heads])
+    if (
+      padded.outputs[0].shape != [batch, count * chunk, heads]
+      or view.outputs[0].shape != [batch, count, chunk, heads]
+      or cumulative.outputs[0].shape != [batch, heads, count, chunk]
+    ):
+      raise ValueError(prefix + "chunk layout")
     skip = src(total, 1)
     times, bias = self.parents(src(dt))
     if (
@@ -3268,7 +3282,7 @@ class _Paths:
           elif self.family == "qwen3_next":
             self.delta_prefill(op, path)
           else:
-            self.grouped_prefill(op, path)
+            self.grouped_prefill(op, path, cfg)
         except (KeyError, IndexError, ValueError) as exc:
           raise ValueError(op + "recurrent arithmetic") from exc
       # The official masking helper bypasses every single-token call, including prefill.

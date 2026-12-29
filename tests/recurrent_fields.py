@@ -1,0 +1,196 @@
+"""Compare recurrent settings with every original mixer and the two live state paths."""
+
+from math import prod
+
+from generative_cohort import check_cache_step
+
+from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES
+
+
+def recurrent_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
+  if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
+    raise ValueError("expected prefill and decode")
+  cfg = model.config
+  family = cfg.model_type
+  if family != raw["model_type"]:
+    raise ValueError("wrong recurrent family")
+  prefill, decode = graphs
+  (stack,) = {verify.layer_structure(model, graph)["stack"] for graph in graphs}
+  cache = decode.summary.kv_cache
+  if cache is None or prefill.model.dtype != decode.model.dtype:
+    raise ValueError("missing cache or mixed graph precision")
+  states = verify._fixed_states(raw, decode.model.dtype)
+  if not states:
+    if cache.fixed_state_bytes or any(
+      t.name.startswith(("past_conv_", "past_recurrent_")) for t in decode.inputs
+    ):
+      raise ValueError("unrecognized fixed states")
+    return {"excluded": "no fixed state", "checks": {}}
+
+  verify.recurrent_geometry(model, prefill)
+  # Rechecks decode edges and matches ports to real meta tensors before and after the update.
+  live = check_cache_step(model, decode)
+  layers = model.get_submodule(stack)
+  checks = {}
+
+  def compare(key, expected, observed, source, *, scope="inference", missing=False):
+    match = verify._same_value(expected, observed, "")
+    checks[key] = {
+      "expected": expected,
+      "observed": observed,
+      "source": source,
+      "scope": scope,
+      "status": "unknown" if missing else "verified" if match else "mismatch",
+    }
+
+  selective = family in ("mamba", "falcon_mamba")
+  short = family in ("lfm2", "lfm2_moe")
+  nemotron = family == "nemotron_h"
+  delta = family == "qwen3_next"
+  zamba = family == "zamba"
+  if family in HYBRID_ATTENTION_TYPES:
+    interval = raw.get("full_attention_interval", 1)
+    if delta and (type(interval) is not int or interval <= 0):
+      raise ValueError("invalid full_attention_interval")
+    key, schedule = verify._declared_schedule(raw)
+    compare("layer_types", schedule, cfg.layer_types, "/" + key, missing=schedule is None)
+    owners = [
+      i for i, kind in enumerate(cfg.layer_types) if kind in ("conv", "linear_attention", "hybrid")
+    ]
+  else:
+    owners = list(range(len(layers)))
+  if not owners:
+    raise ValueError("missing recurrent owners")
+
+  def mixer(block):
+    if family == "rwkv":
+      return block.attention
+    if selective or nemotron:
+      return block.mixer
+    if short:
+      return block.conv
+    if delta:
+      return block.linear_attn
+    return getattr(block, "mamba_decoder", block).mamba
+
+  modules = [mixer(layers[i]) for i in owners]
+
+  def declared(key, observe, scope="inference"):
+    values = [observe(m) for m in modules]
+    observed = values[0]
+    if any(not verify._same_value(observed, v, "") for v in values):
+      observed = dict(zip(map(str, owners), values, strict=True))
+    expected = raw.get(key)
+    if expected == "auto" and key in ("time_step_rank", "mamba_dt_rank") and scope == "inference":
+      expected = (raw["hidden_size"] + 15) // 16
+    compare(key, expected, observed, "/" + key, scope=scope, missing=key not in raw)
+    if key in raw and not verify._same_value(expected, getattr(cfg, key, None), ""):
+      checks[key]["status"] = "mismatch"
+
+  def bias(m):
+    if (m.in_proj.bias is None) != (m.out_proj.bias is None):
+      raise ValueError("mixed recurrent projection bias")
+    return m.in_proj.bias is not None
+
+  if family == "rwkv":
+    declared("attention_hidden_size", lambda m: m.time_decay.numel())
+    declared("rescale_every", lambda m: cfg.rescale_every)
+  elif short:
+    declared("conv_L_cache", lambda m: m.conv.weight.shape[-1])
+    declared("conv_bias", lambda m: m.conv.bias is not None)
+  elif delta:
+    declared("linear_num_key_heads", lambda m: m.num_k_heads)
+    declared("linear_num_value_heads", lambda m: m.num_v_heads)
+    declared("linear_key_head_dim", lambda m: m.head_k_dim)
+    declared("linear_value_head_dim", lambda m: m.head_v_dim)
+    declared("linear_conv_kernel_dim", lambda m: m.conv1d.weight.shape[-1])
+    # The native chunked delta rule uses a fixed triangular system on prefill.
+    widths = [
+      int(n.attrs["arg_0"])
+      for n in prefill.nodes
+      if n.namespace.endswith("/linear_attn") and n.op == "aten.eye.default"
+    ]
+    if not widths or len(set(widths)) != 1:
+      raise ValueError("missing or inconsistent delta chunk widths")
+    compare("chunk_size", 64, widths[0], "torch_chunk_gated_delta_rule", scope="prefill")
+  else:
+    plain = selective or nemotron
+    declared("conv_kernel" if plain else "mamba_d_conv", lambda m: m.conv1d.weight.shape[-1])
+    declared("use_conv_bias" if plain else "mamba_conv_bias", lambda m: m.conv1d.bias is not None)
+    declared("use_bias" if plain else "mamba_proj_bias", bias)
+    declared(
+      "state_size" if selective else "ssm_state_size" if nemotron else "mamba_d_state",
+      lambda m: m.ssm_state_size,
+    )
+    if selective:
+      declared("time_step_rank", lambda m: m.dt_proj.weight.shape[-1])
+      declared("residual_in_fp32", lambda m: layers[m.layer_idx].residual_in_fp32)
+      if "intermediate_size" in raw:
+        declared("intermediate_size", lambda m: m.out_proj.weight.shape[1])
+        declared("expand", lambda m: cfg.expand, "overridden")
+      else:
+        declared("expand", lambda m: m.out_proj.weight.shape[1] // cfg.hidden_size)
+    else:
+      if not nemotron:
+        declared("mamba_expand", lambda m: m.out_proj.weight.shape[1] // cfg.hidden_size)
+      if zamba:
+        declared("mamba_dt_rank", lambda m: m.dt_proj_weight.shape[-1])
+        declared("n_mamba_heads", lambda m: m.A_log.shape[0])
+      else:
+        declared("mamba_num_heads" if nemotron else "mamba_n_heads", lambda m: m.dt_bias.numel())
+        declared("mamba_head_dim" if nemotron else "mamba_d_head", lambda m: m.head_dim)
+        declared("n_groups" if nemotron else "mamba_n_groups", lambda m: m.n_groups)
+        declared(
+          "chunk_size" if nemotron else "mamba_chunk_size", lambda m: m.chunk_size, "prefill"
+        )
+        # These mixers project one time step per head directly. There is no dt_proj rank.
+        for key in ("mamba_dt_rank", "time_step_rank", "residual_in_fp32"):
+          if key in raw:
+            compare(key, raw[key], getattr(cfg, key), "/" + key, scope="stored_only")
+
+  # Each fixed plane is checked per original owner, not just by the aggregate size.
+  representatives = {
+    i: group.traced_layer_idx
+    for group in decode.layer_folding.mappings
+    for i in group.original_layer_indices
+  }
+  ports = {t.name: t for t in decode.inputs}
+  expected = {}
+  observed = {}
+  for name, dtype, axes in states:
+    for i in owners:
+      port = ports["past_" + name.format(representatives[i])]
+      slot = name.format(i)
+      expected[slot] = [dtype, axes]
+      observed[slot] = [port.dtype, port.shape[1:]]
+  missing = any(None in axes for _, _, axes in states)
+  compare(
+    "state_layout", expected, observed, "declared state dimensions + trace dtype", missing=missing
+  )
+  size = (
+    None
+    if missing
+    else len(owners)
+    * sum(
+      prod(axes) * {"float32": 4, "float16": 2, "bfloat16": 2}[dtype] for _, dtype, axes in states
+    )
+  )
+  compare(
+    "fixed_state_bytes", size, live["fixed_state_bytes"], "state planes per sample", missing=missing
+  )
+  initialization = {
+    k: v
+    for k, v in raw.items()
+    if k
+    in (
+      "time_step_scale",
+      "time_step_floor",
+      "time_step_min",
+      "time_step_max",
+      "time_step_init_scheme",
+      "rescale_prenorm_residual",
+      "conv_use_xavier_init",
+    )
+  }
+  return {"owners": owners, "checks": checks, "initialization": initialization}

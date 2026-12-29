@@ -23386,3 +23386,70 @@ python -m pytest -q \
   tests/test_semantics.py::test_shared_expert_aggregation_and_routing_weights \
   tests/test_semantics.py::test_granite_selects_logits_before_softmax
 ```
+
+### T766 results
+
+Run the [recurrent command](../README.md#per-release-field-verification)
+on the T757 inputs. Both builds matched the same **143/143** comparisons
+for 16 releases. The other 53 have no fixed state in these graphs.
+The unit of comparison is one field per release. The two layout and byte
+checks per release cover all **1,144 fixed planes on 584 original layers**.
+Check the original module shapes and state update edges, then compare the
+unfolded decode ports with the official meta cache before and after one
+token. The logits-only prefill graph has no exported state.
+
+| Rows | Layers carrying state | Per-layer axes, excluding batch |
+| --- | ---: | --- |
+| 20, 24–25, 40 | 128 | Conv channels × kernel, heads × head width × state size |
+| 26–29 | 60 | Hidden width × 3 |
+| 58 | 36 | 8,192 × 4 and 32 × 128 × 128 |
+| 60 | 12 | Five planes of width 768 |
+| 61–64, 66 | 272 | Intermediate width × 4 and intermediate width × 16 |
+| 69 | 76 | 7,424 × 4 and 2 × 3,712 × 16 |
+
+Row 58 uses 16 key heads and 32 value heads. Every fourth layer uses
+full attention. Its fixed state requires 36 × (8,192 × 4 × 2 + 32 ×
+128 × 128 × 4) = 77,856,768 bytes per sample. For all 16 releases,
+14 times the [T763](#t763-results) bytes at history 13 minus 13 times
+the bytes after one token independently recovered the fixed total.
+These checks do not read the missing meta counters or resolve RWKV's
+non-unit batch broadcast.
+
+Of the 143 comparisons, 130 cover inference fields and five cover
+prefill chunks. Rows 20 and 24–25 use 256, row 40 uses 128, and row 58
+uses the 64-wide triangular solve. Changing a grouped mixer's chunk
+previously passed both geometry checks on all four grouped models.
+Check every original mixer and follow the prefill decay through the
+reshape, permutation and cumulative sum.
+
+Five `expand` fields are overridden by an explicit intermediate width.
+On row 66, changing 16 to 12 leaves 8,192 channels. Omitting the
+explicit width instead gives 65,536. Three more fields only match
+stored configuration on these paths. Rows 20 and 40 use a direct
+time step per head despite their retained rank fields. Row 40 also
+retains `residual_in_fp32`. Its width comes from 128 × 80. Exclude
+40 initialization-related declarations from the comparison count.
+
+On copies of the original declarations, both builds rejected one
+field change per release and ten schedule changes preserving the
+number of recurrent layers. Restoring each input restored the
+comparison set. Row 59 remained excluded. A second run reproduced
+the JSON byte for byte on each build. Each passed 109 tests, Pyright
+and Ruff checks. The tests also exchange
+unequal state axes without changing total bytes, change a scan
+partition and remove a declaration or a graph.
+
+```sh
+python -m pytest -q tests/test_recurrent_fields.py \
+  tests/test_generative_cohort.py::test_grouped_arithmetic \
+  tests/test_generative_cohort.py::test_delta_arithmetic \
+  tests/test_generative_cohort.py::test_hybrid_attention_owners \
+  tests/test_generative_cohort.py::test_hybrid_cache_owners_match_official_state \
+  tests/test_generative_cohort.py::test_native_cache_check_rejects_stale_selective_output \
+  tests/test_generative_cohort.py::test_mamba_transition_requires_the_full_owner_and_state_layout \
+  tests/test_generative_cohort.py::test_delta_state_paths \
+  tests/test_generative_cohort.py::test_zamba_state_paths \
+  tests/test_generative_cohort.py::test_rwkv_state_paths \
+  tests/test_recurrent_numerics.py --tb=short --show-capture=no
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/{attention_fields,recurrent_fields,test_recurrent_fields}.py src/llm_dag_tracer/{verify,semantics}.py
+```

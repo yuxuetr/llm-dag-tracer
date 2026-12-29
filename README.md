@@ -1233,6 +1233,19 @@ Look up a field such as `checks["3/topk_group"]` and the matching
 no corresponding group selection. Expert IDs and distinct experts
 visited stay null on meta inputs.
 
+For [recurrent and hybrid settings](calibration/verification.md#t766-results)
+use the same pinned graphs with `--recurrent`.
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --recurrent > recurrent.json
+```
+
+`owners` lists the original layers carrying fixed state. Compare the dtype
+and ordered axes of each plane in `checks.state_layout`. The byte count is
+per sample and excludes growing K/V tensors. The audit distinguishes
+prefill chunks, stored settings and overridden expansion factors.
+`initialization` lists declarations outside the inference comparisons.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

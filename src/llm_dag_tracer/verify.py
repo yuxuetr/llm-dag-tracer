@@ -3559,6 +3559,18 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
   selective = family in ("mamba", "falcon_mamba")
   if family in HYBRID_ATTENTION_TYPES:
     _hybrid_attention_owners(model, graph)
+    if family in ("bamba", "granitemoehybrid", "nemotron_h"):
+      nemotron = family == "nemotron_h"
+      chunk = cfg.chunk_size if nemotron else cfg.mamba_chunk_size
+      for i, block in enumerate(model.model.layers):
+        if cfg.layer_types[i] == "linear_attention":
+          mixer = block.mixer if nemotron else block.mamba
+          if (
+            type(chunk) is not int
+            or chunk < 1
+            or not _same_value(chunk, getattr(mixer, "chunk_size", None), "")
+          ):
+            raise ValueError(f"layer {i}: wrong scan chunk size")
     try:
       _Paths(graph).hybrid_handoffs(cfg, graph.layer_folding.mappings)
     except (KeyError, IndexError, ValueError) as exc:

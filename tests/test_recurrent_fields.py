@@ -1,0 +1,89 @@
+import pytest
+from recurrent_numerics import tiny_config
+
+from llm_dag_tracer import trace_model, verify
+from llm_dag_tracer.causal_inventory import full_model
+
+
+@pytest.fixture(
+  scope="module",
+  params=["bamba", "granitemoehybrid", "nemotron_h", "qwen3_next", "falcon_mamba", "rwkv", "zamba"],
+)
+def states(request):
+  cfg = tiny_config(request.param)
+  raw = cfg.to_dict()
+  if request.param == "falcon_mamba":
+    raw["expand"] = 16
+  graphs = [
+    trace_model(cfg, mode="prefill", seq_len=8, enrich=False),
+    trace_model(cfg, mode="decode", seq_len=1, cache_len=13, enrich=False),
+  ]
+  raw["architectures"] = [graphs[0].model.resolved_class]
+  return raw, full_model(raw).eval(), graphs
+
+
+def check_bound_scan_chunk(states, monkeypatch):
+  raw, model, (prefill, decode) = states
+  assert verify.recurrent_geometry(model, prefill) is None
+  assert verify.recurrent_geometry(model, decode) == "grouped_state"
+  layer = model.model.layers[0]
+  mixer = layer.mixer if raw["model_type"] == "nemotron_h" else layer.mamba
+  with monkeypatch.context() as patch:
+    patch.setattr(mixer, "chunk_size", 9)
+    with pytest.raises(ValueError, match="chunk"):
+      verify.recurrent_geometry(model, prefill)
+  node = next(
+    n for n in prefill.nodes if n.op == "aten.cumsum.default" and n.attrs["arg_1"] == "-1"
+  )
+  with monkeypatch.context() as patch:
+    patch.setattr(node.outputs[0], "shape", [1, 8, 2, 4])
+    with pytest.raises(ValueError, match="recurrent arithmetic"):
+      verify.recurrent_geometry(model, prefill)
+  assert verify.recurrent_geometry(model, prefill) is None
+
+
+def test_fixed_state_fields(states, monkeypatch):
+  from recurrent_fields import recurrent_fields
+
+  raw, model, graphs = states
+  clean = recurrent_fields(raw, model, graphs)
+  checks = clean["checks"]
+  assert all(v["status"] == "verified" for v in checks.values())
+  family = raw["model_type"]
+  if family in ("bamba", "granitemoehybrid", "nemotron_h"):
+    check_bound_scan_chunk(states, monkeypatch)
+  field, changed, size = {
+    "bamba": ("mamba_chunk_size", 4, 2 * (160 * 4 + 8 * 16 * 8) * 4),
+    "granitemoehybrid": ("mamba_conv_bias", 1, 2 * (160 * 4 + 8 * 16 * 8) * 4),
+    "nemotron_h": ("n_groups", 1, (160 * 4 + 8 * 16 * 8) * 4),
+    "qwen3_next": ("linear_num_key_heads", 1, 2 * (96 * 4 + 4 * 16 * 8) * 4),
+    "falcon_mamba": ("time_step_rank", 3, 2 * 64 * (4 + 8) * 4),
+    "rwkv": ("rescale_every", 1, 3 * 5 * 32 * 4),
+    "zamba": ("mamba_dt_rank", 3, 6 * 128 * (4 + 8) * 4),
+  }[family]
+  assert checks["fixed_state_bytes"]["expected"] == size
+  if family == "falcon_mamba":
+    assert checks["expand"]["scope"] == "overridden"
+    assert checks["expand"]["observed"] == 16
+    assert checks["intermediate_size"]["observed"] == 64
+    assert "time_step_scale" in clean["initialization"]
+    assert "time_step_scale" not in checks
+  edited = recurrent_fields(dict(raw, **{field: changed}), model, graphs)
+  assert edited["checks"][field]["status"] == "mismatch"
+  missing = {k: v for k, v in raw.items() if k != field}
+  assert recurrent_fields(missing, model, graphs)["checks"][field]["status"] == "unknown"
+  if family == "qwen3_next":
+    assert clean["owners"] == [0, 2]
+    assert checks["chunk_size"]["observed"] == 64
+    shifted = dict(raw, layer_types=raw["layer_types"][::-1])
+    assert recurrent_fields(shifted, model, graphs)["checks"]["layer_types"]["status"] == "mismatch"
+    with pytest.raises(ValueError, match="full_attention_interval"):
+      recurrent_fields(dict(raw, layer_types=None, full_attention_interval=False), model, graphs)
+    state = next(t for t in graphs[1].outputs if t.name == "present_recurrent_0")
+    with monkeypatch.context() as patch:
+      patch.setattr(state, "shape", [1, 4, 8, 16])
+      with pytest.raises(ValueError, match="present_recurrent"):
+        recurrent_fields(raw, model, graphs)
+  with pytest.raises(ValueError, match="prefill and decode"):
+    recurrent_fields(raw, model, graphs[:1])
+  assert recurrent_fields(raw, model, graphs) == clean

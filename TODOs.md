@@ -2,6 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
+[P488–P506](#p488p506-design-and-acceptance) — **0/19 tasks complete** (T739–T757).
+Track the [538 open checks on 69 pinned models](#per-model-worklist).
+
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
 and [offline field queries](README.md#per-release-field-verification).
@@ -4200,6 +4203,286 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 **Progress** — **1/1 engine tasks complete** (T738). **P1**
 
 - [x] **T738** *(DONE)* T737. Rebuild from clean offline inputs on the locked and pinned source environments. Repeat T726, reconcile all populations above and independently recount each status from emitted cells. Check deterministic reruns within each build, explain cross-build deltas, exercise tampering and restoration, and run Python, Rust and reader compatibility gates. List remaining gaps by release, field, cause and evidence needed to resolve them. — Both builds verified 5,248/6,306 applicable public cells with 69/75 native passes. All 3,573 test IDs matched per build. [T738](calibration/verification.md#t738-results).
+
+## P488–P506 design and acceptance
+
+### Which 538 checks?
+
+At `f9380af`, [T738](calibration/verification.md#t738-results) has 69 native
+passes. Each build has 5,995 cells for them, 312 inactive, 5,683 applicable,
+5,145 verified and **538 open**. The same 538 identities occur on both builds.
+Track both verdicts for each identity. These are field checks, including
+execution profiles. None is a count of individual trained weights.
+
+| Baseline outcome | Fields | Checks | Tasks |
+| --- | --- | ---: | --- |
+| Mismatch | RWKV logits by batch, SmolLM storage dtype | 2 + 1 | T740–T741 |
+| Conflict | DeepSeek index bytes | 3 | T742 |
+| Unknown | RoPE scaling, context limit | 62 + 5 | T743–T748 |
+| Unknown | Three archives × five fields | 15 | T749–T750 |
+| Unknown | Opaque work on 18 pairs of paths | 36 | T751–T752 |
+| Partial | Traced products, expanded products, explicit scalar work | 138 × 3 | T753–T756 |
+
+Keep the other 520 open public cells on the six native blockers visible
+in the 75-model audit. Keep the gated exclusion, references and synthetic
+numerics separate. Do not borrow passes from patched copies, other pins,
+sibling models or downstream cards. Work offline with the pinned official
+implementations, meta graphs and header metadata. Avoid weight payloads
+and remote code. Keep the public contracts and strict criteria stable.
+
+### Per-model worklist
+
+Use the full revision, raw config digest and original task from the
+[first](tests/fixtures/generative-pins.json) and
+[expansion](tests/fixtures/generative-expansion.json) manifests. Short
+revisions below are display labels. Freeze these row numbers and the
+initial counts. Each row owns the following independent checks on `text`.
+
+- **Every row** has six partial cells. Check `compute.traced_flops` (T753),
+  `compute.full_flops` (T754) and `compute.scalar_flops` separately for
+  prefill (batch 1, length 8, history 0) and decode (batch 1, length 1,
+  history 13) at the listed dtype. Scalar distinguishes explicit subtotals
+  without a recorded condition (T755) from Softplus or mask branches (T756).
+- **Opaque** adds `compute.opaque_flops` once per mode for topk (T751)
+  or mixed operators (T752). Several sites on one path share one cell.
+- **RoPE** adds one `architecture.rope_scaling` check. YaRN maps to T743,
+  explicit null to T744, omitted to T745, an effective partial rotary
+  factor to T746 and no effective parameters to T747. These describe inputs.
+  A dash means no open check in that column.
+- **Other** maps context to `architecture.max_position_embeddings` (T748)
+  and logits to `runtime.logits_shape` (T740) at batches 2 and 3 on meta,
+  `torch.float32`, decode length 1 and history 13. Checkpoint dtype (T741)
+  and index (T742) mean `storage_dtype` and `index_total_size`. Archive ×5
+  includes both plus `tensor_shapes`, `storage_bytes` and `shard_ownership`
+  (T749–T750). All checkpoint cells use the archive profile.
+
+| Row | Model @ revision | Dtype | RoPE | Other | Opaque | Scalar | Open |
+| ---: | --- | --- | --- | --- | --- | --- | ---: |
+| 01 | `allenai/OLMo-1B-hf@aee7752d` | FP32 | null | — | — | explicit | 7 |
+| 02 | `allenai/OLMo-2-1124-13B@3fefddc1` | FP32 | null | — | — | explicit | 7 |
+| 03 | `allenai/OLMo-2-1124-7B@7df9a825` | FP32 | null | — | — | explicit | 7 |
+| 04 | `allenai/Olmo-3-1025-7B@a81bae42` | BF16 | YaRN | — | — | explicit | 7 |
+| 05 | `allenai/OLMoE-1B-7B-0924@6d84c485` | BF16 | null | — | topk | explicit | 9 |
+| 06 | `bigcode/starcoder2-15b@46d44742` | FP32 | omitted | — | — | explicit | 7 |
+| 07 | `bigcode/starcoder2-3b@733247c5` | FP32 | omitted | — | — | explicit | 7 |
+| 08 | `bigcode/starcoder2-7b@bb9afde7` | BF16 | omitted | — | — | explicit | 7 |
+| 09 | `deepseek-ai/DeepSeek-R1@56d4cbbb` | BF16 | — | index | topk | explicit | 9 |
+| 10 | `deepseek-ai/DeepSeek-R1-Distill-Llama-8B@6a6f4aa4` | BF16 | — | — | — | explicit | 6 |
+| 11 | `deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B@ad9f0ae0` | BF16 | omitted | — | — | explicit | 7 |
+| 12 | `deepseek-ai/DeepSeek-V2@4461458f` | BF16 | — | — | topk | explicit | 8 |
+| 13 | `deepseek-ai/DeepSeek-V2-Lite@604d5664` | BF16 | — | — | topk | explicit | 8 |
+| 14 | `deepseek-ai/DeepSeek-V3@e815299b` | BF16 | — | index | topk | explicit | 9 |
+| 15 | `deepseek-ai/DeepSeek-V3.2@a7e62ac0` | BF16 | — | index | mixed | mask | 9 |
+| 16 | `HuggingFaceTB/SmolLM-135M@1d461723` | BF16 | null | dtype | — | explicit | 8 |
+| 17 | `HuggingFaceTB/SmolLM2-1.7B-Instruct@31b70e2e` | BF16 | null | — | — | explicit | 7 |
+| 18 | `HuggingFaceTB/SmolLM2-360M@f8027fd0` | BF16 | null | — | — | explicit | 7 |
+| 19 | `HuggingFaceTB/SmolLM3-3B@fcdab600` | BF16 | null | — | — | explicit | 7 |
+| 20 | `ibm-ai-platform/Bamba-9B@50ec8766` | FP32 | partial | — | — | softplus | 7 |
+| 21 | `ibm-granite/granite-3.0-1b-a400m-base@d91cbed8` | FP32 | null | — | topk | explicit | 9 |
+| 22 | `ibm-granite/granite-3.1-2b-instruct@bbc2aed5` | BF16 | null | — | — | explicit | 7 |
+| 23 | `ibm-granite/granite-3.1-8b-instruct@4009206d` | BF16 | null | — | — | explicit | 7 |
+| 24 | `ibm-granite/granite-4.0-h-micro@d5f01a3e` | BF16 | null | — | — | softplus | 7 |
+| 25 | `ibm-granite/granite-4.0-h-tiny@791e0d3d` | BF16 | null | — | topk | softplus | 9 |
+| 26 | `LiquidAI/LFM2-1.2B@40f3da0d` | BF16 | omitted | — | — | explicit | 7 |
+| 27 | `LiquidAI/LFM2-2.6B@36ed799f` | BF16 | omitted | — | — | explicit | 7 |
+| 28 | `LiquidAI/LFM2-350M@f37d3f5c` | BF16 | omitted | — | — | explicit | 7 |
+| 29 | `LiquidAI/LFM2-8B-A1B@7ed1404f` | BF16 | omitted | — | topk | explicit | 9 |
+| 30 | `microsoft/phi-1_5@77aa61ee` | FP16 | partial | — | — | explicit | 7 |
+| 31 | `microsoft/Phi-3-medium-4k-instruct@48d87cd5` | BF16 | partial | — | — | explicit | 7 |
+| 32 | `microsoft/phi-4@2db69c1c` | BF16 | partial | — | — | explicit | 7 |
+| 33 | `microsoft/Phi-4-mini-instruct@cfbefacb` | BF16 | — | — | — | explicit | 6 |
+| 34 | `mistralai/Mistral-7B-Instruct-v0.3@c170c708` | BF16 | omitted | — | — | explicit | 7 |
+| 35 | `mistralai/Mistral-Nemo-Base-2407@a4477a2f` | BF16 | omitted | — | — | explicit | 7 |
+| 36 | `mistralai/Mistral-Small-24B-Base-2501@b0a2e4ed` | BF16 | omitted | — | — | explicit | 7 |
+| 37 | `mistralai/Mixtral-8x22B-v0.1@e1cd34ff` | BF16 | omitted | — | topk | explicit | 9 |
+| 38 | `mistralai/Mixtral-8x7B-Instruct-v0.1@602298b3` | BF16 | omitted | — | topk | explicit | 9 |
+| 39 | `nvidia/Nemotron-Mini-4B-Instruct@791833e9` | BF16 | partial | archive ×5 | — | explicit | 12 |
+| 40 | `nvidia/NVIDIA-Nemotron-Nano-9B-v2@6533e8de` | BF16 | no params | — | — | softplus | 7 |
+| 41 | `Qwen/Qwen1.5-MoE-A2.7B@1a758c50` | BF16 | omitted | — | topk | explicit | 9 |
+| 42 | `Qwen/Qwen2-7B@453ed157` | BF16 | omitted | — | — | explicit | 7 |
+| 43 | `Qwen/Qwen2.5-1.5B-Instruct@989aa798` | BF16 | omitted | — | — | explicit | 7 |
+| 44 | `Qwen/Qwen2.5-14B-Instruct@cf98f3b3` | BF16 | omitted | — | — | explicit | 7 |
+| 45 | `Qwen/Qwen2.5-32B@1818d358` | BF16 | omitted | — | — | explicit | 7 |
+| 46 | `Qwen/Qwen2.5-3B@3aab1f19` | BF16 | omitted | — | — | explicit | 7 |
+| 47 | `Qwen/Qwen2.5-72B-Instruct@495f3936` | BF16 | omitted | — | — | explicit | 7 |
+| 48 | `Qwen/Qwen2.5-7B-Instruct@a09a3545` | BF16 | omitted | — | — | explicit | 7 |
+| 49 | `Qwen/Qwen3-0.6B@c1899de2` | BF16 | null | — | — | explicit | 7 |
+| 50 | `Qwen/Qwen3-1.7B@70d244cc` | BF16 | null | — | — | explicit | 7 |
+| 51 | `Qwen/Qwen3-14B@40c06982` | BF16 | null | — | — | explicit | 7 |
+| 52 | `Qwen/Qwen3-235B-A22B@8efa6172` | BF16 | null | — | topk | explicit | 9 |
+| 53 | `Qwen/Qwen3-30B-A3B@ad44e777` | BF16 | null | — | topk | explicit | 9 |
+| 54 | `Qwen/Qwen3-32B@9216db57` | BF16 | null | — | — | explicit | 7 |
+| 55 | `Qwen/Qwen3-4B@1cfa9a72` | BF16 | null | — | — | explicit | 7 |
+| 56 | `Qwen/Qwen3-Coder-30B-A3B-Instruct@b2cff646` | BF16 | null | — | topk | explicit | 9 |
+| 57 | `Qwen/Qwen3-Coder-480B-A35B-Instruct@9d90cf8f` | BF16 | null | — | topk | explicit | 9 |
+| 58 | `Qwen/Qwen3-Next-80B-A3B-Instruct@9c7f2fbe` | BF16 | partial | — | topk | softplus | 9 |
+| 59 | `rednote-hilab/dots.llm1.base@da55f63a` | BF16 | null | archive ×5 | topk | explicit | 14 |
+| 60 | `RWKV/rwkv-4-169m-pile@46bdc280` | FP32 | no params | archive ×5, logits ×2 | — | explicit | 14 |
+| 61 | `state-spaces/mamba-1.4b-hf@6e46eae6` | FP32 | no params | context | — | softplus | 8 |
+| 62 | `state-spaces/mamba-2.8b-hf@96c48e02` | FP32 | no params | context | — | softplus | 8 |
+| 63 | `state-spaces/mamba-370m-hf@b519127f` | FP32 | no params | context | — | softplus | 8 |
+| 64 | `state-spaces/mamba-790m-hf@9822dd4b` | FP32 | no params | context | — | softplus | 8 |
+| 65 | `tiiuae/falcon-40b@05ab2ee8` | BF16 | omitted | — | — | explicit | 7 |
+| 66 | `tiiuae/falcon-mamba-7b@080ad94b` | BF16 | no params | context | — | softplus | 8 |
+| 67 | `tiiuae/Falcon3-1B-Base@cb37ef35` | BF16 | null | — | — | explicit | 7 |
+| 68 | `TinyLlama/TinyLlama-1.1B-Chat-v1.0@fe8a4ea1` | BF16 | null | — | — | explicit | 7 |
+| 69 | `Zyphra/Zamba-7B-v1@b8c9e7ed` | BF16 | no params | — | — | softplus | 7 |
+
+Row 60 therefore has six partial checks, one RoPE question, five missing
+archive fields and two shape mismatches. A passing batch 1 cannot clear
+either mismatching batch. Row 10 still has six partial checks.
+
+### How to work one cell
+
+1. Start from the table, even when the new run omits a report. Within
+   each task process rows in order and keep separate results per mode.
+   Bind both [T738 builds](calibration/verification.md#t738-results) to
+   their own reports and graph or header digests. Use the existing
+   [queries](README.md#per-release-field-verification) to inspect the
+   original comparison. For example, use the full revision for row 60.
+
+   ```sh
+   PYTHONPATH=tests:src python tests/matrix_report.py "$ROOT/matrix.json" \
+     --cohort public --model RWKV/rwkv-4-169m-pile \
+     --revision 46bdc280eb97b6141d5d51a935e0c4870ecaefcc \
+     --component text --group runtime --field logits_shape \
+     --profile '{"mode":"decode","batch_size":2}' --details \
+     --require-field runtime.logits_shape
+   ```
+
+   Expect exit 1 for batch 2 on the baseline and 0 for batch 1. Always
+   check membership and counts first. A field filter alone can miss a
+   deleted profile when a sibling still passes.
+2. Record release, task, component, group, field, complete profile, build,
+   source digest and pointer, expected and observed typed values, units,
+   reason, old and new verdicts. Compare declarations, defaults, effective
+   config, execution and archive evidence within their own scope. Check
+   all subkeys, layer indices, tensor names or sites behind an aggregate.
+3. First demonstrate the failure. Then replay a clean control, one
+   plausible mutation, missing evidence, restoration and a neighboring
+   release. Keep a mismatch or conflict until the exact claim is resolved.
+   Require positive proof to mark inactivity. Keep unobservable work open.
+4. For each task record commands, affected row IDs and remaining blockers
+   in [verification.md](calibration/verification.md). Compare complete
+   matrices with [matrix_delta](tests/evidence_drift.py). Reject lost,
+   duplicate, substituted or unexplained changes even at equal totals.
+   Report verified gains, proven inactivity, unresolved checks and new
+   regressions separately per build. A completed investigation may leave
+   a cell open. Never lower the denominator silently.
+
+## P488 — Reconcile the 69 releases before changing verdicts
+
+**Progress** — **0/1 engine tasks complete** (T739). **P0**
+
+- [ ] **T739** *(TODO)* T738. Expand this worklist against both pinned matrices. Check each full key, profile, status and reason exactly once, verify capture digests and recount the recorded products from the graph nodes. A dropped decode, duplicate row or swapped verdict with unchanged totals must fail. Record the initial partition and a reproducible key check.
+
+## P489 — Recheck RWKV cached batches
+
+**Progress** — **0/1 engine tasks complete** (T740). **P0**
+
+- [ ] **T740** *(TODO)* T739. Row 60, two mismatches. Reproduce `[B,B,50277]` versus `[B,1,50277]` at B=2 and 3 with [runtime_cells](tests/verification_matrix.py). Locate the first expanded state or port and check every row against isolated continuation, including permutations. Keep B=1 green and patched CPU controls separate. Require the unmodified pinned task to pass before promotion.
+
+## P490 — Check SmolLM storage precision per tensor
+
+**Progress** — **0/1 engine tasks complete** (T741). **P0**
+
+- [ ] **T741** *(TODO)* T739. Row 16, one mismatch. In [pair_checkpoint](tests/checkpoint_cohort.py) trace all 272 names, shapes, offsets and FP32 byte widths back to the original single-file header. Distinguish the BF16 configuration from actual storage and runtime dtype. Change one late tensor and remove the declaration separately. Preserve shape and byte verdicts. Require publisher evidence to reinterpret the declaration.
+
+## P491 — Reconcile DeepSeek index sizes independently
+
+**Progress** — **0/1 engine tasks complete** (T742). **P0**
+
+- [ ] **T742** *(TODO)* T739. Rows 09, 14, 15, three conflicts. Bind each index and all 163 shard headers per release. Recount contiguous data ranges by tensor, including FP8 scales, routers and MTP. Compare physical bytes with `metadata.total_size` and the separate two-bytes-per-element calculation. Delete a shard or alter only the index. Preserve the conflict if the publisher's byte claim still differs.
+
+## P492 — Bind OLMo 3 YaRN to its declared layers
+
+**Progress** — **0/1 engine tasks complete** (T743). **P0**
+
+- [ ] **T743** *(TODO)* T739. Row 04, one unknown. Reproduce `missing_rope_setting` in [_rope_rows](src/llm_dag_tracer/verify.py). Follow the pinned Olmo3Config conversion of flat `rope_scaling` into `full_attention`. Compare all six keys, theta and the 8 full versus 24 sliding layers against both graphs. Swap groups, remove one key, alter the factor and test conflicting aliases. Keep sliding defaults and row 03 independent. Avoid a generic nested fallback.
+
+## P493 — Check explicit null rotary declarations
+
+**Progress** — **0/1 engine tasks complete** (T744). **P1**
+
+- [ ] **T744** *(TODO)* T743. The 25 null rows each need one check. Preserve null, inspect official defaults and each active layer's frequency construction, dimensions and position handling on both paths. Compare against a tiny independent phase reference. Test an injected scale with the same base. Record a scoped effective result without inventing a publisher declaration.
+
+## P494 — Check omitted scaling with ordinary rotary parameters
+
+**Progress** — **0/1 engine tasks complete** (T745). **P1**
+
+- [ ] **T745** *(TODO)* T744. The 22 omitted rows each need one check. Require the exact task defaults and observed rotary use, including Falcon and the three StarCoder2 variants. Test a missing base, a changed base and an alternate schedule. Do not infer inactivity from an absent key or a short prompt.
+
+## P495 — Verify partial rotation per layer
+
+**Progress** — **0/1 engine tasks complete** (T746). **P1**
+
+- [ ] **T746** *(TODO)* T744. Rows 20, 30, 31, 32, 39, 58, six checks. Separate the four null and two omitted declarations. Resolve the rotated width from the effective fraction, head dimensions and layer kind. Check the rotated channels and untouched suffix with an independent reference. Reject a changed fraction or swapped suffix even at identical shape.
+
+## P496 — Prove rotary inactivity where possible
+
+**Progress** — **0/1 engine tasks complete** (T747). **P1**
+
+- [ ] **T747** *(TODO)* T743. Rows 40, 60–64, 66, 69, eight checks. Inspect the full official modules, alternate attention branches and graph positions when `rope_parameters` is absent. Prove inactivity for every applicable layer or retain unknown. A hidden rotary path and a missing graph must prevent an unsupported exemption.
+
+## P497 — Separate context limits from tested lengths
+
+**Progress** — **0/1 engine tasks complete** (T748). **P1**
+
+- [ ] **T748** *(TODO)* T739. Rows 61–64 and 66, five checks. Inspect pinned Mamba and Falcon Mamba declarations, official defaults and any enforced position bound. Use a declared bound or prove field inactivity. Test a tokenizer sentinel, an invented finite maximum and a boundary case. A successful long sequence gives only a lower bound.
+
+## P498 — Audit the incomplete dots index
+
+**Progress** — **0/1 engine tasks complete** (T749). **P1**
+
+- [ ] **T749** *(TODO)* T739. Row 59, five checks. Use [the exact archive revision](tests/checkpoint_cohort.py) to distinguish the declared shard list from available headers. Check each shape, dtype, byte range, shard owner and index total independently. Rehearse a missing late shard, duplicate owner and restored complete control. Keep absent evidence open and name the missing files.
+
+## P499 — Audit releases without safetensors
+
+**Progress** — **0/1 engine tasks complete** (T750). **P1**
+
+- [ ] **T750** *(TODO)* T739. Rows 39 and 60, five checks each. Recheck pinned file inventories and independently verifiable metadata for each field. Reject a different revision, converted mirror or meta tensor as proof of stored bytes. Keep `no_safetensors` explicit. Require direct evidence of the storage format before claiming index inactivity.
+
+## P500 — Bound top-k kernel work
+
+**Progress** — **0/1 engine tasks complete** (T751). **P1**
+
+- [ ] **T751** *(TODO)* T739. The 17 topk rows contribute 34 profiles. Reconcile every selector site in [operator_gaps](tests/operator_gaps.py) against layer multiplicity, token count, candidates, selected pairs and observed routes where available. Exercise ties, repeated choices and a lost selector. Keep comparisons, transfers and floating-point work separate. Only an independently counted implementation can settle opaque FLOPs.
+
+## P501 — Separate DeepSeek V3.2 mixed kernels
+
+**Progress** — **0/1 engine tasks complete** (T752). **P1**
+
+- [ ] **T752** *(TODO)* T751. Row 15 contributes two profiles. Locate top-k and searchsorted on both paths and the indexed write on decode. Verify index boundaries, duplicate writes, namespace changes and downstream consumers against a CPU reference. Reconcile 64 top-k, four searchsorted and two indexed-write nodes across all 36 profiles. Do not convert node count or logical bytes into FLOPs.
+
+## P502 — Recompute traced products
+
+**Progress** — **0/1 engine tasks complete** (T753). **P1**
+
+- [ ] **T753** *(TODO)* T739. For all 138 profiles independently derive product counts from operand axes and operator semantics, then compare [graph_totals](src/llm_dag_tracer/arithmetic.py), the original report and the matrix. Use CPU counters for representative shapes and test a silent zero, bad contraction and missing operator. Preserve the v1 two-FLOPs-per-MAC convention and explicit coverage limits.
+
+## P503 — Check expansion against full depth
+
+**Progress** — **0/1 engine tasks complete** (T754). **P1**
+
+- [ ] **T754** *(TODO)* T753. For the same 138 profiles compare expanded work with original layer indices, parameter ownership and independently constructed full-depth schedules. Separate attention, recurrent, dense, routed, shared and once-only operations. Mutate one repeat and compensate on another layer. Reject double counting, including embeddings and the output head. Keep route bounds distinct from observations.
+
+## P504 — Reconcile scalar subtotals without recorded branches
+
+**Progress** — **0/1 engine tasks complete** (T755). **P1**
+
+- [ ] **T755** *(TODO)* T753. The 57 explicit rows contribute 114 profiles. Count normalization, activation, rotary, residual and attention arithmetic from independent formulas. Split fused SDPA, transcendental functions and comparisons. Trace any omitted operations and reject duplicate bias or fused work. Check for unrecorded branches before claiming completeness.
+
+## P505 — Measure conditional arithmetic separately
+
+**Progress** — **0/1 engine tasks complete** (T756). **P1**
+
+- [ ] **T756** *(TODO)* T755. For the 22 Softplus and two binary-mask profiles check both branches, threshold equality and missing inputs with small CPU references. Compare bounds and branch-independent work separately. Keep value-dependent counts unresolved on meta inputs. Never substitute a synthetic branch mix for a release observation.
+
+## P506 — Rebuild and account for every original cell
+
+**Progress** — **0/1 engine tasks complete** (T757). **P1**
+
+- [ ] **T757** *(TODO)* T740–T756. Repeat [T738](calibration/verification.md#t738-results) twice per build from clean captures. Reconcile each of the 538 starting keys into verified, proven inactive or still open with its reason and next evidence. List new gaps separately. Recheck the prior 5,145 verified cells and 312 inactive decisions, the six blockers and all control populations. Test omission, equal-count substitution, stale provenance and restoration. Repeat the Python, Rust, reader and drift gates. Report the remaining work per model and field, including any build difference.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

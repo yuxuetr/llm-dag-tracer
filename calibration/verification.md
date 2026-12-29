@@ -23260,3 +23260,66 @@ isolated full prefixes, with zero, one and two leading pads and all
 six row orders. Additional controls detect dropped and stale state,
 wrong dtype, malformed ports and invalid position counters. Pyright
 and Ruff passed.
+
+### T764 results
+
+Run the [attention field command](../README.md#per-release-field-verification)
+on each [T757 archive](#t757-results) with its original graph directory
+and offline caches. Check the two graph digests, release, raw config
+digest, framework versions and request profiles before comparing the
+full-depth meta modules with prefill and decode. Count a field once
+per release across the two paths. Both builds verified **308/308**
+additional checks with the same values and owner indices.
+
+| Field scope | Checks | Observations |
+| --- | ---: | --- |
+| Query heads per K/V head | 63 | 48 GQA, 10 MHA and five MLA layouts. Phi resolves a null K/V count to its query count. Falcon uses `num_kv_heads` |
+| Attention projection bias | 63 | Four enabled. On Qwen2 and Qwen2-MoE this check covers the output. For MLA it covers the low-rank input projections |
+| Separate QKV bias | 10 | Nine enabled on Qwen2 and Qwen2-MoE. Row 57 declares false |
+| MLP projection bias | 64 | Four enabled. Includes packed experts and row 60's feed-forward branch. Router and correction biases are separate |
+| Q/K normalization | 58 + 2 | 15 per head, four on the full projections and 39 absent. Check the explicit switches on rows 30 and 57 separately |
+| Granite scales | 20 | Rows 21–25 check attention, embeddings, both residuals and the divisor on logits |
+| MLA ranks and widths | 25 | Rows 09 and 12–15 check five fields each |
+| Index selection | 3 | Row 15 has 64 heads of width 128 and a budget of 2,048 |
+
+Rows 60–64 and 66 have no dot-product attention. Rows 61–64 and 66
+also have no separate MLP. Expanding SDPA owners from each graph
+independently reproduced 2,174 attention positions per path. There
+are 2,404 MLP positions. The 103 direct comparisons cover **99 unique
+release and raw field pairs** because rows 06–08 and 65 use one
+switch for both projections. Another 63 comparisons derive grouping
+from two inputs and 142 check implementation behavior. Keep these
+counts separate from the T760 raw inventory and T757 open cells.
+
+For MLA, read the query rank from the first query projection. Row 13
+DeepSeek-V2-Lite has an explicit null rank, an absent low-rank module
+and a direct query projection. The other four use rank 1,536. All five
+have KV rank 512. Subtract it from the compressed projection width to
+obtain 64 rotary coordinates. The remaining query width per head and
+the value width from the output projection are both 128. Check the
+cache slots, split operands and attention consumers on both graphs.
+The row 15 indexer actually requests 8 and 14 candidates. The upper
+budget agrees with the module, but neither request reaches it.
+
+Both builds rejected 17 edits on copies of the pinned inputs and
+restored all 12 controls including row 16. On all five MLA rows the
+edits (+2 rotary, −2 non-rotary, −2 KV rank, +2 value) preserve the
+three projection totals for Q, KV-A and KV-B. Each exposed four
+mismatches. Removing the query rank yielded unknown even on row 13.
+Changing the index budget to 2,049 was detected despite identical
+short selections. The remaining edits changed one residual scale on
+each Granite release and the row 57 normalization flag.
+
+Run the following 94 tests in each build. Both passed with Pyright
+and Ruff. Controls include a late-layer grouping error, a decode-only
+scale error, dropped graph, foreign revision and mismatched digests.
+
+```sh
+python -m pytest -q tests/test_attention_fields.py \
+  tests/test_generative_cohort.py::test_projection_geometry_follows_sdpa_inputs \
+  tests/test_generative_cohort.py::test_separate_projection_ownership \
+  tests/test_generative_cohort.py::test_indexed_projection_and_selection \
+  tests/test_generative_cohort.py::test_indexed_scoring_operands \
+  tests/test_config_inventory.py tests/test_verification_matrix.py
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" tests/attention_fields.py tests/test_attention_fields.py
+```

@@ -1204,6 +1204,21 @@ on meta. RWKV uses fixed state planes without a cache position API.
 The audit checks structure and logical bytes. Numerical comparisons
 use separate, small CPU models.
 
+For [attention and projection settings](calibration/verification.md#t764-results)
+supply the graph directory used to build the matrix. It contains a
+subdirectory per report digest with the two graphs and their manifest.
+
+```sh
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" > attention-fields.json
+```
+
+Each release lists original layer indices and field comparisons for
+the two pinned paths together. The source is a raw JSON pointer, a
+pair of pointers for head grouping, or an implementation rule.
+Inspect `index_topk.selected` for the shorter effective selections.
+The command rejects a missing graph or foreign source and returns
+exit 1 for unresolved field comparisons.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

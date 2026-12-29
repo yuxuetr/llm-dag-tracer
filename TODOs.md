@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P533–P536](#p533p536-design-and-acceptance) — **0/4 tasks complete** (T784–T787).
+Review 40 LFM2 and StarCoder2 declarations from the 110 remaining at T783.
+
 [P528–P532](#p528p532-design-and-acceptance) — **5/5 tasks complete** (T779–T783).
 [T783 results](calibration/verification.md#t783-results) — 72 more declarations classified
 across 23 releases. Of 291 inputs, 110 remain unresolved across 36 releases.
@@ -4748,6 +4751,49 @@ Reconsider legacy parallelism only with a demonstrated dependency.
 **Progress** — **1/1 engine tasks complete** (T783). **P2**
 
 - [x] **T783** *(DONE)* T779–T782. Rebuild the 291-pointer review on both builds. Fail on unsupported promotion, dropped or stale evidence. Report inference, storage, initialization and remaining unknowns separately. Compare with T778 and replay the original matrix. Document commands, limitations and next priorities. — Both builds rejected 1,254 edits each and matched T773 byte for byte. The remaining 110 inputs span 36 releases. [T783](calibration/verification.md#t783-results).
+
+## P533–P536 design and acceptance
+
+Start from [T783](calibration/verification.md#t783-results) at `9dde06a`.
+In both builds row 27 keeps the 10,752-wide MLP when only intermediate_size
+changes to 2,048. Changing block_ff_dim instead produces 2,048. Toggling
+tie_embedding breaks actual weight sharing, but verify_sources reads only
+tie_word_embeddings. Row 08 retains activation_function=gelu alongside
+hidden_act=gelu_pytorch_tanh. The live task defaults to SDPA, whose
+internal accumulation precision cannot be inferred from eager code.
+
+Fix the alias at the existing scalar and declaration checks. Reuse pinned
+meta models, both graph paths and exact raw pointers for a decoder audit.
+Change one input per control. Require an observable change for inference
+credit, distinguish disabled, overridden and retained declarations and
+fail on missing or contradictory observations. Keep T773 inputs frozen.
+Compare fresh matrices including any new source pointer separately from
+verdict changes. No protocol changes, weights or remote code. Revisit
+pretraining_tp and FP8 activation settings when a consumer can be exercised.
+
+## P533 — Verify the LFM2 weight sharing alias
+
+**Progress** — **0/1 engine tasks complete** (T784). **P0**
+
+- [ ] **T784** *(TODO)* T783. Test true, false, wrong types, contradictory aliases and missing observations in the loader and verifier. Bind the original pointer only on official consuming families and keep adjacent decoders unchanged.
+
+## P534 — Verify LFM2 controls against live consumers
+
+**Progress** — **0/1 engine tasks complete** (T785). **P0**
+
+- [ ] **T785** *(TODO)* T784. Check 29 pointers across rows 26–28. Independently vary equal aliases, adjustment, inactive scale and alignment, sharing, and retained convolution, normalization, gating, head and rotation settings. Check all layer widths and paired graph evidence.
+
+## P535 — Separate StarCoder2 declarations from observed execution
+
+**Progress** — **0/1 engine tasks complete** (T786). **P1**
+
+- [ ] **T786** *(TODO)* T785. Check the 11 inputs on rows 06–08 against all MLPs, normalizations and attention scales. Probe softmax and scaling on both requests with typed controls. Keep backend-specific precision claims bounded by the actual observation.
+
+## P536 — Reconcile the decoder review with the original matrix
+
+**Progress** — **0/1 engine tasks complete** (T787). **P1**
+
+- [ ] **T787** *(TODO)* T785–T786. Enforce family, source, scope and control evidence on the original 291 pointers. Test stale and missing observations and the unrelated Granite width. Replay both builds, compare with T773 and T783, document totals, commands and remaining priorities.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -23090,3 +23090,51 @@ its complete profile. Duplicate releases, same-count swaps, missing
 sources, scalar type substitutions and empty selections failed controls.
 The 60 matrix tests, two cohort pin checks, Pyright and Ruff passed.
 The T757 file hashes and the 476 open native checks are unchanged.
+
+### T760 results
+
+Run the [inventory command](../README.md#per-release-field-verification)
+with the [T757 archives](#t757-results) and their matching expansion
+caches. Use `HF_HUB_OFFLINE=1 PYTHONPATH=tests:src`. The primary cache is
+`HF_HUB_CACHE`. The manifests and known exclusions determine the cohort
+before any observation is read. Every [row](../TODOs.md#per-model-worklist)
+matched the release, revision, raw SHA-256, model type, task and build.
+No weights or remote code were needed.
+
+Both builds have **2,039 top-level entries, 192 distinct names and
+2,526 raw leaves** across 69 releases and 33 families. Per-release
+denominators range from 17 to 132. Count each scalar, null, empty
+array or empty object once. Nonempty containers contribute their
+descendants only. There are 1,027 integers, 703 strings, 428 floats,
+305 booleans, 55 nulls, five empty arrays and three empty objects.
+
+| Relationship to T757 | Raw leaves | Interpretation |
+| --- | ---: | --- |
+| Direct | 1,181 | The comparison names this literal or projects this exact leaf |
+| Indirect only | 286 | A derivation, transformed schedule, graph dtype, effective rotary setting or inactivity check refers to it |
+| Uncovered | 767 | A recognized setting needs its own check or a determination that the selected implementation ignores it |
+| Excluded | 292 | 94 initialization, 79 metadata, 73 evaluation dropout, 25 remote registrations, 16 training losses and five other-runtime entries |
+| Unmapped | 0 | New unknown paths are reported and fail the inventory command |
+
+The 767 include all 69 `use_cache`, 34 `sliding_window`, 35
+`attention_bias` and 14 `norm_topk_prob` entries. These counts describe
+links to recorded comparisons. They do not measure model correctness.
+A single schedule comparison can cover many indices. Keep the 476
+open T757 cells separate.
+
+The 681 omitted constructor-default leaves include inherited settings.
+They come from the installed configuration dataclasses after accounting
+for supplied aliases. Explicit nulls stay in the raw table. Positive
+infinity in SSM bounds is a typed float with the JSON string `"inf"`.
+A constructor default can change during initialization. Check effective
+values and forward behavior separately. Both builds agreed on all
+raw paths, defaults, links and counts.
+
+Run `python -m pytest -q tests/test_config_inventory.py tests/test_verification_matrix.py`.
+Both environments passed 65 tests and Pyright. Ruff passed. An independent
+recursive count, pointer lookup and worklist comparison matched every row.
+With the 18 architecture verdicts frozen, the inventory detected 69
+added unknown keys, 69 dropped task-array entries and a deleted child
+in each of 20 nonempty top-level objects. Restoring all 69 in-memory
+copies reproduced the original inventories. The cache reader separately
+rejected changed bytes, including a removed nested field.

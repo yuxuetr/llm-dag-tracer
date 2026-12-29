@@ -1160,6 +1160,19 @@ decode only. Use `--profile '{"mode":"prefill"}'` to check prefill alone.
 Reference fixtures retain their own modes. Duplicate releases or cells
 in the selection fail even when their verdicts agree.
 
+To inspect the [raw configuration inventory](calibration/verification.md#t760-results)
+for the 69 native passes, use the same build, matrix and offline caches.
+
+```sh
+python tests/config_inventory.py matrix.json "$EXPANSION_CACHE" > config-inventory.json
+```
+
+Each release has typed JSON pointers under `raw`, a separate `defaults`
+table and the aliases used for that config class. Comparison pointers
+are relative to the matching case in the input matrix. Unmapped entries
+produce exit 1. A link to a derived width or an effective setting
+does not verify the underlying raw inputs individually.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

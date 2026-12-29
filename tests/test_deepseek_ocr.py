@@ -1,5 +1,6 @@
 """Two independent releases using the original DeepEncoder and MHA language path."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -626,6 +627,9 @@ def test_parent_graphs(pair, grid):
   assert prefill.outputs[0].shape == [1, n, 129280]
   assert len(prefill.outputs) == 25 and all(t.shape == [1, 10, n, 128] for t in prefill.outputs[1:])
   decode = model.trace(cache_len=n)
+  if pair[2]["model_id"] == SVG:
+    # The synthetic 1,061-token prompt and tiled SVG path are both valid controls.
+    check_control_graph_pair((pair[0], pair[2], model, prefill, decode))
   assert decode.trace.cache_len == n and decode.trace.mode == "decode"
   assert len(decode.inputs) == 25 and len(decode.outputs) == 25
   assert [t.shape for t in decode.inputs[1:]] == [t.shape for t in prefill.outputs[1:]]
@@ -1217,19 +1221,33 @@ def tiled_ocr(tmp_path_factory):
   return raw, lock, model, prompt, model.trace(cache_len=n)
 
 
-def test_ocr_evidence_retains_returned_prompt_state(tiled_ocr):
-  from llm_dag_tracer.verify import evaluate, verify_sources
+@pytest.fixture(scope="module")
+def svg_release(tmp_path_factory):
+  raw, _, lock = unpack_pair(tmp_path_factory.mktemp("svg"), SVG)
+  model = ParentReplay(
+    SVG, lock["revision"], raw, task_class="UnlimitedSVGForCausalLM", release_prompt=True
+  )
+  prompt = model.trace()
+  n = 1 + 32 * (32 + 1) + 1 + 2
+  assert prompt.trace.seq_len == n == 1060
+  return raw, lock, model, prompt, model.trace(cache_len=n)
 
-  raw, lock, model, prompt, decode = tiled_ocr
+
+def parent_report(capture):
+  _, lock, model, prompt, decode = capture
   meta = model.metadata
   traces = [
     {
-      "mode": g.trace.mode,
-      "seq_len": g.trace.seq_len,
-      "batch_size": 1,
-      "cache_len": g.trace.cache_len,
+      **g.trace.model_dump(),
       "folded": False,
       "dtype": "bfloat16",
+      "compute": dict(
+        g.summary.model_dump(
+          include={"traced_flops", "full_flops", "traced_activation_bytes", "full_activation_bytes"}
+        ),
+        coverage="partial",
+        flops_per_mac=2,
+      ),
       **{
         side: [t.model_dump(include={"name", "shape", "dtype"}) for t in getattr(g, side)]
         for side in ("inputs", "outputs")
@@ -1237,27 +1255,42 @@ def test_ocr_evidence_retains_returned_prompt_state(tiled_ocr):
     }
     for g in (decode, prompt)
   ]
-  step, start = traces
-  step["cache"] = decode.summary.kv_cache.model_dump()
+  traces[0]["cache"] = decode.summary.kv_cache.model_dump()
   item = {
     "id": "model",
     "model_type": meta.model_type,
-    "architectures": meta.architectures,
+    "architectures": meta.architectures.copy(),
     "resolved_class": meta.resolved_class,
     "architecture": {"hidden_size": 1280, "num_hidden_layers": 12},
+    "parameters": {"unique": 3_336_106_240, "tie_word_embeddings": False},
+    "layers": [{"index": i, "stack": "layers", "type": None} for i in range(12)],
     "traces": traces,
   }
-  doc = {
+  return {
     "identity": {
-      "model_id": OCR,
+      "model_id": meta.model_id,
       "source_revision": lock["revision"],
       "config_origin": "declared",
       "config_sha256": meta.config_sha256,
       "raw_config_sha256": lock["raw_sha256"],
     },
     "components": [item],
+    "provenance": dict(
+      prompt.trace.model_dump(include={"torch_version", "transformers_version", "tracer_version"}),
+      graph_ir_version=1,
+    ),
     "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
   }
+
+
+def test_ocr_evidence_retains_returned_prompt_state(tiled_ocr):
+  from llm_dag_tracer.verify import evaluate, verify_sources
+
+  raw, lock, model, _, _ = tiled_ocr
+  meta = model.metadata
+  doc = parent_report(tiled_ocr)
+  item = doc["components"][0]
+  step, start = item["traces"]
 
   def check():
     return evaluate(
@@ -1382,3 +1415,202 @@ def test_ocr_boundary_checks_live_head_and_append(tiled_ocr, monkeypatch, mode):
       with pytest.raises(ValueError, match=reason):
         model.check_boundary(graph)
   model.check_boundary(graph)
+
+
+def test_svg_projected_slots_in_release_order(svg_release):
+  _, _, model, _, _ = svg_release
+  # Tag rows in the CLIP half and columns in the SAM half with exact small integers.
+  patches = torch.zeros(1, 1024, 2048)
+  patches[0, :, 0] = torch.arange(32).repeat_interleave(32)
+  patches[0, :, 1024] = torch.arange(32).repeat(32)
+  weight = torch.zeros(1280, 2048)
+  weight[0, 0], weight[0, 1024] = 32, 1
+  bias = torch.ones(1280)
+  projected = torch.func.functional_call(
+    model.vision.projector, {"weight": weight, "bias": bias}, (patches,)
+  )
+  newline = torch.full((1280,), -1.0)
+  packed = pack_views(projected, None, (1, 1), newline, newline * 2)
+  text = torch.full((1, 1060, 1280), -3.0)
+  actual = insert_image(text, packed, text_lengths=model.text_lengths)
+  expected = text.clone()
+  for i in range(1024):
+    slot = 1 + i + i // 32
+    expected[0, slot] = bias
+    expected[0, slot, 0] = i + 1
+  expected[0, 33:1057:33] = -1
+  expected[0, 1057] = -2
+  assert torch.equal(actual, expected)
+
+
+def test_svg_primary_task_requires_evidence(svg_release, monkeypatch):
+  from llm_dag_tracer.verify import evaluate, verify_sources
+
+  raw, lock, model, prompt, step = svg_release
+  doc = parent_report(svg_release)
+  item = doc["components"][0]
+  primary, fallback = item["architectures"]
+  cfg = json.loads(raw)
+  assert cfg["auto_map"]["AutoModelForCausalLM"] == "modeling_unlimitedsvg." + primary
+
+  def check():
+    return evaluate(
+      verify_sources(raw, doc, "model", lock), strict=True, modes=("prefill", "decode")
+    )
+
+  clean = check()
+  assert clean["passed"]
+  for name in ("model_type", "architectures", "resolved_class"):
+    value = item.pop(name)
+    assert "field:" + name in check()["failures"]
+    item[name] = value
+    assert check() == clean
+  for name in (
+    "model_type",
+    "architectures",
+    "architectures/0",
+    "architectures/1",
+    "resolved_class",
+  ):
+    path = "/components/0/" + name
+    doc["evidence"][path] = {"state": "unknown"}
+    assert "field:" + name.split("/")[0] in check()["failures"]
+    del doc["evidence"][path]
+    assert check() == clean
+  with monkeypatch.context() as change:
+    change.setitem(item, "architectures", [fallback, primary])
+    assert "field:architectures" in check()["failures"]
+  for cls in (primary, fallback):
+    with monkeypatch.context() as change:
+      change.setitem(item, "resolved_class", cls)
+      assert "field:resolved_class" in check()["failures"]
+  assert check() == clean
+  with monkeypatch.context() as change:
+    change.setattr(model, "task_class", fallback)
+    for graph in (step, prompt):
+      with pytest.raises(ValueError, match="primary task"):
+        model.check_boundary(graph)
+  model.check_boundary(step, previous=prompt)
+
+
+def test_svg_interpolation_and_row_precision(svg_release, monkeypatch):
+  from llm_dag_tracer.semantics import _Paths
+
+  _, _, model, prompt, step = svg_release
+  paths = _Paths(prompt)
+
+  def corrupt(node, field, value, reason):
+    # Keep both ends of each link consistent so the path checker must derive the layout.
+    with monkeypatch.context() as change:
+      change.setattr(node.outputs[0], field, value)
+      for edge in prompt.edges:
+        if edge.src_node == node.id:
+          change.setattr(edge, field, value)
+          change.setattr(paths.nodes[edge.dst_node].inputs[edge.dst_port], field, value)
+      with pytest.raises(ValueError, match=reason):
+        model.check_boundary(step, previous=prompt)
+
+  sam, clip = (n for n in prompt.nodes if n.op == "aten._upsample_bicubic2d_aa.vec")
+  for resize, channels, side, tower in ((sam, 768, 128, "SAM"), (clip, 1024, 32, "CLIP")):
+    assert resize.outputs[0].shape == [1, channels, side, side]
+    corrupt(resize, "shape", [1, channels, side // 2, side // 2], tower)
+    corrupt(resize, "dtype", "float16", tower)
+    corrupt(paths.source(resize), "dtype", "bfloat16", tower)
+    corrupt(paths.source(resize), "shape", [1, channels, side, side], tower)
+  scatter = next(n for n in prompt.nodes if n.op == "aten.masked_scatter.default")
+  packed = paths.source(scatter, 2)
+  for node in (
+    paths.source(packed),
+    paths.source(packed, 1),
+    paths.by_weight["vision.image_newline"],
+  ):
+    corrupt(node, "dtype", "float16", "row|separator|newline")
+  neck = next(n for n in prompt.nodes if n.namespace == "vision/sam_model/neck")
+  with monkeypatch.context() as change:
+    change.setattr(neck, "attrs", {"arg_1": "[0, 3, 2, 1]"})
+    with pytest.raises(ValueError, match="SAM"):
+      model.check_boundary(prompt)
+  model.check_boundary(step, previous=prompt)
+
+
+def test_svg_pinned_graphs_follow_release_prompt_and_head(svg_release, monkeypatch):
+  from llm_dag_tracer.semantics import _Paths
+  from llm_dag_tracer.verify import evaluate, verify_sources
+
+  raw, lock, _, prompt, step = svg_release
+  doc = parent_report(svg_release)
+
+  def check():
+    graphs = {g.trace.mode: g.model_dump_json().encode() for g in (step, prompt)}
+    digests = {k: hashlib.sha256(v).hexdigest() for k, v in graphs.items()}
+    comparison = verify_sources(raw, doc, "model", dict(lock, graph_sha256=digests), graphs=graphs)
+    assert comparison["graph_sha256"] == digests
+    return evaluate(comparison, strict=True, modes=("prefill", "decode"))
+
+  clean = check()
+  assert clean["passed"], clean["failures"]
+  expected = {r["field"]: r["expected"] for r in clean["rows"] if r["source"] == "GraphIR"}
+  assert expected["graph_unique"] == 3_336_106_240
+  assert expected["graph_tie_word_embeddings"] is False
+  assert expected["graph_prefill_coverage"] == expected["graph_decode_coverage"] == "partial"
+  item = doc["components"][0]
+  for name, bad in (("unique", 3_336_106_241), ("tie_word_embeddings", True)):
+    with monkeypatch.context() as change:
+      change.setitem(item["parameters"], name, bad)
+      assert check()["failures"] == ["field:graph_" + name]
+      del item["parameters"][name]
+      assert check()["failures"] == ["field:graph_" + name]
+  with monkeypatch.context() as change:
+    change.setitem(item["layers"][-1], "representative", 0)
+    with pytest.raises(ValueError, match="layer map"):
+      check()
+  for path in (
+    "layers/0/index",
+    "layers/11/stack",
+    "traces/0/granularity",
+    "traces/1/export_strategy",
+  ):
+    with monkeypatch.context() as change:
+      change.setitem(doc["evidence"], "/components/0/" + path, {"state": "unknown"})
+      with pytest.raises(ValueError, match="missing parent graph evidence"):
+        check()
+  for key, value in (("granularity", "module"), ("export_strategy", "draft_export")):
+    with monkeypatch.context() as change:
+      change.setitem(item["traces"][0], key, value)
+      change.setattr(step.trace, key, value)
+      with pytest.raises(ValueError, match="invalid parent identity or trace"):
+        check()
+  paths, decode = _Paths(prompt), _Paths(step)
+  k = decode.source(decode.slot("output", "present_key_11"))
+  # Repin each changed graph. A matching digest alone cannot prove the operation.
+  for target, field, value, reason in (
+    (step.model, "architectures", ["DeepseekOCRForCausalLM"], "primary task"),
+    (prompt.model, "resolved_class", "UnlimitedSVGForCausalLM", "primary task"),
+    (prompt.inputs[1], "shape", [1, 3, 1024, 1024], "image inputs"),
+    (paths.by_weight["vision.projector.weight"], "attrs", {"arg_2": "None"}, "projector"),
+    (paths.by_weight["vision.image_newline"], "attrs", {"arg_1": "[31, 1, -1]"}, "row"),
+    (paths.by_weight["lm_head.weight"], "op", "aten.add.Tensor", "lm_head"),
+    (decode.by_weight["lm_head.weight"], "op", "aten.add.Tensor", "lm_head"),
+    (k, "attrs", {"arg_1": "-1"}, "attention at layer 11"),
+  ):
+    with monkeypatch.context() as change:
+      change.setattr(target, field, value)
+      with pytest.raises(ValueError, match=reason):
+        check()
+  assert check() == clean
+
+
+def check_control_graph_pair(capture):
+  from llm_dag_tracer.verify import evaluate, verify_sources
+
+  raw, lock, _, prompt, step = capture
+  doc = parent_report(capture)
+  assert evaluate(verify_sources(raw, doc, "model", lock), strict=True)["passed"]
+  graphs = {g.trace.mode: g.model_dump_json().encode() for g in (prompt, step)}
+  pins = {k: hashlib.sha256(data).hexdigest() for k, data in graphs.items()}
+  with pytest.raises(ValueError, match="image inputs|release prompt"):
+    verify_sources(raw, doc, "model", dict(lock, graph_sha256=pins), graphs=graphs)
+
+
+def test_tiled_control_is_not_a_release_graph_pair(tiled_ocr):
+  check_control_graph_pair(tiled_ocr)

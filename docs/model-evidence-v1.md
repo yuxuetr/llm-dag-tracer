@@ -1263,6 +1263,27 @@ counters leave their subtotals unknown. Partial graphs keep their
 coverage classification even when every measured counter agrees.
 With no pins and no graph files, only the usual source checks run.
 
+### Paired OCR and SVG release graphs
+
+The same graph arguments and lock format support `--component model`
+for the [two reviewed local parents](../calibration/verification.md#t721-results).
+Both captures must be full-depth, non-draft ATen graphs. The original
+configuration selects the primary task through its AutoModel mapping
+and, for SVG, AutoModelForCausalLM. Strict verification requires
+evidence for the model type, the ordered architecture list including
+each entry, and the executed local class `ParentReplay`.
+
+With both graph pins, the verifier checks the uncropped release prompt
+and one-token handoff, the visual and decoder paths, the unfolded
+layer indices, unique parameters and untied embedding and head. It
+also replays the port and compute checks above, including ordinary
+ATen Conv2d products with explicit stride and padding or their defaults.
+The checked prompt lengths are 1,060 for SVG and 278 for OCR. A tiled
+or synthetic control can satisfy the separate report-only checks.
+Those checks require a source lock without `graph_sha256` and cannot
+establish which internal operations ran. Neither mode establishes
+the original task implementation or the values of generated tokens.
+
 ### Strict and exploratory replay
 
 Run in the Python environment with the native CLI built with the cli feature.

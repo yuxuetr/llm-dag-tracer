@@ -177,6 +177,31 @@ def check_fusion(
       and t.dtype == weight.dtype == "bfloat16"
     )
 
+  def resize_grid(output: OpNode, original: int, side: int, width: int) -> OpNode:
+    # Both towers resize in FP32. A valid edge alone cannot prove the grid changed.
+    order = paths.unary(output, "to.dtype", "bfloat16")
+    resized = paths.unary(order, "permute.default", [0, 2, 3, 1])
+    cast = paths.unary(resized, "_upsample_bicubic2d_aa.vec", [side, side], False)
+    grid = paths.unary(cast, "to.dtype", "float32")
+    if (
+      grid.op != "aten.permute.default"
+      or grid.attrs != {"arg_1": "[0, 3, 1, 2]"}
+      or len(grid.inputs) != 1
+      or grid.inputs[0].shape != [1, original, original, width]
+      or grid.inputs[0].dtype != "bfloat16"
+    ):
+      raise ValueError("invalid position interpolation input")
+    for node, shape, dtype in (
+      (grid, [1, width, original, original], "bfloat16"),
+      (cast, [1, width, original, original], "float32"),
+      (resized, [1, width, side, side], "float32"),
+      (order, [1, side, side, width], "float32"),
+      (output, [1, side, side, width], "bfloat16"),
+    ):
+      if [(t.shape, t.dtype) for t in node.outputs] != [(shape, dtype)]:
+        raise ValueError(f"invalid position interpolation at {node.id}")
+    return grid
+
   def check_sam(flat: OpNode, batch: int, side: int, root: str) -> None:
     prefix = root + "sam_model."
     # One set of parameters is called twice for tiled prompts. Walk only this view.
@@ -212,17 +237,7 @@ def check_fusion(
       raise ValueError("invalid SAM patch positions")
     position = added.inputs[1]
     if patches != 64:
-      order = paths.unary(paths.source(added, 1), "to.dtype", "bfloat16")
-      resized = paths.unary(order, "permute.default", [0, 2, 3, 1])
-      cast = paths.unary(resized, "_upsample_bicubic2d_aa.vec", [patches, patches], False)
-      grid = paths.unary(cast, "to.dtype", "float32")
-      if (
-        grid.op != "aten.permute.default"
-        or grid.attrs != {"arg_1": "[0, 3, 1, 2]"}
-        or len(grid.inputs) != 1
-      ):
-        raise ValueError("invalid SAM position interpolation")
-      position = grid.inputs[0]
+      position = resize_grid(paths.source(added, 1), 64, patches, 768).inputs[0]
     if not parameter(position, prefix + "pos_embed", [1, 64, 64, 768]):
       raise ValueError("invalid SAM position table")
     current = paths.source(flat)
@@ -239,6 +254,30 @@ def check_fusion(
       ):
         raise ValueError(f"invalid SAM compression at {name}")
       current = paths.source(current)
+
+    # A spatial transpose in the neck would permute all 1,024 SVG patches.
+    for index, channels, kernel in ((2, 256, 3), (1, 768, 1)):
+      norm = paths.unary(current, "permute.default", [0, 3, 1, 2])
+      conv = paths.unary(paths.source(norm), "permute.default", [0, 2, 3, 1])
+      name = prefix + f"neck.layer_norm{index}"
+      if (
+        norm.op != "aten.layer_norm.default"
+        or norm.attrs != {"arg_1": "[256]", "arg_4": "1e-06", "arg_5": "False"}
+        or len(norm.inputs) != 3
+        or not parameter(norm.inputs[1], name + ".weight", [256])
+        or not parameter(norm.inputs[2], name + ".bias", [256])
+        or conv.op != "aten.conv2d.default"
+        or conv.attrs != ({"arg_3": "[1, 1]", "arg_4": "[1, 1]"} if index == 2 else {})
+        or len(conv.inputs) != 2
+        or conv.inputs[0].shape != [batch, channels, patches, patches]
+        or conv.outputs[0].shape != [batch, 256, patches, patches]
+        or not parameter(
+          conv.inputs[1], prefix + f"neck.conv{index}.weight", [256, channels, kernel, kernel]
+        )
+      ):
+        raise ValueError(f"invalid SAM neck at {index}")
+      current = paths.source(conv)
+    paths.unary(current, "permute.default", [0, 3, 1, 2])
 
     attention = [n for n in live if n.op == "aten.scaled_dot_product_attention.default"]
     if len(attention) != 12:
@@ -359,11 +398,7 @@ def check_fusion(
     grid = paths.unary(src(pos, 1), "flatten.using_ints", 1, 2)
     side = math.isqrt(length - 1)
     if side != 16:
-      grid = paths.unary(grid, "to.dtype", "bfloat16")
-      grid = paths.unary(grid, "permute.default", [0, 2, 3, 1])
-      grid = paths.unary(grid, "_upsample_bicubic2d_aa.vec", [side, side], False)
-      grid = paths.unary(grid, "to.dtype", "float32")
-      grid = paths.unary(grid, "permute.default", [0, 3, 1, 2])
+      grid = src(resize_grid(grid, 16, side, 1024))
     patches = paths.unary(grid, "reshape.default", [1, 16, 16, 1024])
     ids = table.inputs[1]
     buffer = weights.get(ids.weight_id) if ids.weight_id is not None else None
@@ -373,6 +408,7 @@ def check_fusion(
       or len(pos.inputs) != 2
       or paths.unary(patches, "slice.Tensor", 1, 1, 2**63 - 1) is not table
       or table.op != "aten.embedding.default"
+      or table.attrs
       or len(table.inputs) != 2
       or not parameter(
         table.inputs[0], prefix + "embeddings.position_embedding.weight", [257, 1024]
@@ -480,6 +516,9 @@ def check_fusion(
       height, width = rows * side, cols * side
       if (
         source(tiles, 0, "linear.default") is not expected
+        or any(
+          node.outputs[0].dtype != "bfloat16" for node in (tiles, axes, raster, marker, lines, flat)
+        )
         or (layout is not None and layout != (cols, rows))
         or expected.outputs[0].shape[0] != rows * cols
         or tiles.attrs != {"arg_1": str([rows, cols, side, side, -1])}
@@ -501,6 +540,7 @@ def check_fusion(
       len(sep.inputs) != 1
       or not parameter(sep.inputs[0], "vision.view_seperator", [1280])
       or sep.attrs != {"arg_1": "0"}
+      or sep.outputs[0].dtype != "bfloat16"
       or sep.outputs[0].shape != [1, 1280]
     ):
       raise ValueError("incorrect separator placement")

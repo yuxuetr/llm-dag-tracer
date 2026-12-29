@@ -703,8 +703,10 @@ HF_HUB_OFFLINE=1 python examples/verify_deepseek_ocr.py out/ocr-svg --tracer "$t
 ```
 
 Each directory contains the prefill and cached decode graphs,
-`model.evidence.json` and a `summary.json` with checkpoint counts by
-component. The [parameter_activity](calibration/verification.md#t580-results)
+`model.evidence.json`, the original `config.json`, a `source.lock.json`
+with the source and graph digests, and a `summary.json` with checkpoint
+counts by component. Retain a separate trusted copy of the lock for
+later replay. The [parameter_activity](calibration/verification.md#t580-results)
 section counts each parameter referenced on the logits path once per
 call, including whole embedding and expert tables. Tiled views reuse
 the visual parameters. Cached text decoding skips them. The separate
@@ -762,6 +764,25 @@ provide the source lock and captured revision. The prompt takes no
 history and returns 12 ordered K/V pairs. A paired decode must consume
 that prompt length and append one token. The report checks port geometry.
 Use the graphs to check the operations and the actual injection path.
+
+To [verify the SVG release example](calibration/verification.md#t721-results)
+again, supply both graphs and the retained lock.
+
+```sh
+dir=out/ocr-svg/unlimited-svg
+HF_HUB_OFFLINE=1 python -m llm_dag_tracer.verify \
+  "$dir/model.evidence.json" "$dir/config.json" --component model \
+  --tracer "$tracer" --strict --require-identity captured \
+  --lock "$dir/source.lock.json" --prefill-graph "$dir/prefill.graph.json" \
+  --decode-graph "$dir/decode.graph.json"
+```
+
+This checks the declared SVG task, the uncropped 2,048-pixel path
+through SAM and CLIP, the 1,060-token prompt and its first cached
+step. Use `dir=out/ocr-svg/deepseek-ocr` for the separate OCR release.
+The summary lists `graph_checks` separately. Matching partial FLOP
+coverage still leaves unmeasured work. Both examples run the local
+`ParentReplay` and keep `parent_verified=false`.
 
 To replay [xLSTM-7b](calibration/verification.md#t319-results), use the
 native Transformers implementation with the development dependencies

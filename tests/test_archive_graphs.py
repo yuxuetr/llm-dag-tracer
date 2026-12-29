@@ -333,3 +333,24 @@ def test_recount_convolution_broadcast_and_contraction_on_cpu():
     with pytest.raises(ValueError, match="flops"):
       arithmetic.graph_totals(graph)
     node.flops -= 2
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_recount_image_convolution_on_cpu(bias):
+  import torch
+  from torch.utils.flop_counter import FlopCounterMode
+
+  from llm_dag_tracer import arithmetic, trace_nn_module
+
+  use = torch.nn.Conv2d(3, 4, (3, 2), stride=(2, 1), padding=(1, 0), bias=bias)
+  image = torch.ones(2, 3, 7, 6)
+  with FlopCounterMode(display=False) as counter:
+    out = use(image)
+  assert list(out.shape) == [2, 4, 4, 5]
+  graph = trace_nn_module(use.to("meta"), (image.to("meta"),), model_id="image", granularity="aten")
+  total = arithmetic.graph_totals(graph)
+  assert total["full_flops"] == counter.get_total_flops() == 2 * out.numel() * 3 * 3 * 2
+  conv = next(n for n in graph.nodes if n.op == "aten.conv2d.default")
+  conv.attrs["arg_3"] = "[1, 2]"
+  with pytest.raises(ValueError, match="Conv2d"):
+    arithmetic.graph_totals(graph)

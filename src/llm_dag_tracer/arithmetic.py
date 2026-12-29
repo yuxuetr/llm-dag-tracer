@@ -672,6 +672,41 @@ def graph_coverage(graph: GraphIR) -> str:
 
 def _recorded_product(node: OpNode) -> int | None:
   """Recount supported MACs even when non-matrix work leaves coverage partial."""
+  if node.op == "aten.conv2d.default":
+    # The SAM patch stem and neck use ordinary 2D kernels. Bias is separate from MACs.
+    if (
+      node.attrs.keys() - {"arg_3", "arg_4"}
+      or len(node.inputs) not in (2, 3)
+      or len(node.outputs) != 1
+    ):
+      return None
+    image, kernel, *bias = node.inputs
+    stride = read_json_unique(node.attrs.get("arg_3", "[1, 1]"))
+    padding = read_json_unique(node.attrs.get("arg_4", "[0, 0]"))
+    if (
+      len(image.shape) != 4
+      or len(kernel.shape) != 4
+      or min(*image.shape, *kernel.shape) < 1
+      or image.shape[1] != kernel.shape[1]
+      or (bias and bias[0].shape != kernel.shape[:1])
+      or any(
+        not isinstance(pair, list) or len(pair) != 2 or any(type(v) is not int for v in pair)
+        for pair in (stride, padding)
+      )
+      or min(stride) < 1
+      or min(padding) < 0
+    ):
+      raise ValueError(f"invalid Conv2d geometry at {node.id}")
+    spatial = [
+      (size + 2 * pad - width) // step + 1
+      for size, width, pad, step in zip(
+        image.shape[2:], kernel.shape[2:], padding, stride, strict=True
+      )
+    ]
+    shape = [image.shape[0], kernel.shape[0], *spatial]
+    if min(spatial) < 1 or shape != node.outputs[0].shape:
+      raise ValueError(f"inconsistent Conv2d output at {node.id}")
+    return 2 * math.prod(shape) * math.prod(kernel.shape[1:])
   if node.op == "aten.scaled_dot_product_attention.default":
     result = sdpa(node)
     if result["status"] == "mismatch":

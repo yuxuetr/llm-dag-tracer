@@ -21143,3 +21143,119 @@ or original task was executed. The head check verifies the graph
 and interface only. Pretrained logits and OCR quality remain unknown.
 Both reports retain `parent_verified=false`. The 69/75 strict cohort
 gains no native pass.
+
+### T721 design
+
+At `c59a877` the [T720](#t720-results) SVG report passes strict
+verification with both modes even after dropping the task list or
+marking its first entry unknown. Standalone continuation also accepts
+an OCR task selector. With consistent producer, edge and consumer
+descriptors, both builds accept 64 × 64 SAM or 16 × 16 CLIP interpolated
+positions on a 2,048 canvas, FP16 interpolation and FP16 row markers.
+
+Use the separate [SVG declaration](#t315-results), [release recipe](#t316-results),
+[serving control](#t363-results) and [prompt IDs](#t532-results).
+Require evidence for the ordered task list and distinguish the
+primary class from the local replay in both modes. Check the two
+FP32 resize paths, BF16 row packing, 1,057 slots, projection and
+untied generation head. Exercise the full prompt and the first
+cached token. Check a same-size OCR class substitution and missing
+evidence separately, then restore each observation.
+
+Report ports permit multiple valid controls. For callers supplying
+both graph digests, reuse the existing archive verifier and local
+parent to require the uncropped release prompt and consecutive
+decode for each reviewed pin. Keep other model components ineligible.
+In the SVG prefill only the five SAM Conv2d products prevent recounting
+the archived subtotal. Check those products against output dimensions
+and kernel geometry. Keep partial coverage, unknown native execution
+and both public formats unchanged. Rerun the example and the paired
+CLI in both T703 environments, including the OCR control.
+
+### T721 results
+
+Replayed `baidu/Unlimited-SVG` at `b639846504cd82058351bd2db65da17c4a848b6c`
+offline with PyTorch 2.15.0 on Transformers 5.26.0 and 5.28.0.dev0
+at `810061e9e7`. Used the original config and header fixture, the
+[T316 source review](#t316-results), the [T363 serving control](#t363-results)
+and the recorded [T532 prompt](#t532-results). The selected
+`modeling_unlimitedsvg.UnlimitedSVGForCausalLM` mapping agrees
+with the first architecture. The second entry is the OCR fallback.
+Neither name may replace the executed class `ParentReplay`.
+
+Run the [offline example](#t317-results) and retain each capture's
+`source.lock.json` separately. The [paired CLI](../docs/model-evidence-v1.md#paired-ocr-and-svg-release-graphs)
+uses the saved graph bytes and original config. Run these checks
+on each installation.
+
+```sh
+dir=out/ocr-svg/unlimited-svg
+HF_HUB_OFFLINE=1 python -m llm_dag_tracer.verify \
+  "$dir/model.evidence.json" "$dir/config.json" --component model \
+  --tracer "$tracer" --strict --require-identity captured \
+  --lock "$dir/source.lock.json" --prefill-graph "$dir/prefill.graph.json" \
+  --decode-graph "$dir/decode.graph.json"
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python -m pytest -q \
+  tests/test_deepseek_ocr.py tests/test_verify.py tests/test_archive_replay.py \
+  tests/test_archive_graphs.py tests/test_operator_work.py \
+  tests/test_generative_cohort.py::test_report_layers_must_match_both_source_graphs
+```
+
+The declaration remains 1,024 pixels. The uncropped example uses
+2,048 pixels. SAM interpolates a 64 × 64 position grid to 128 × 128
+and two stride-two convolutions produce 32 × 32 features. CLIP
+interpolates 16 × 16 patch positions to 32 × 32 separately from CLS.
+Both resize paths use FP32 between BF16 tensors. Changing either
+intermediate extent or dtype with consistent graph edges failed.
+A spatial transpose in the SAM neck and precision changes at all
+seven packing operations also failed.
+
+The projector consumes 1,024 CLIP and 1,024 SAM channels per patch.
+A synthetic FP32 CPU test tagged the two halves with row and column
+numbers and set two coefficients of a 1,280 × 2,048 weight matrix.
+The output at channel zero must be one plus the row-major index.
+A separate loop checked all 1,024 patches, the 32 newlines, the
+separator at 1,057 and the untouched BOS and two suffix states.
+The local BF16 head produces FP32 logits of width 129,280. At batch
+one the first continuation grows all 24 K/V tensors from 1,060 to
+1,061 positions, adding 61,440 bytes. All 401,372,160 vision-side
+parameters are absent from the continuation path.
+
+The five SAM convolution products contribute 64,424,509,440 FLOPs
+under the recorded two-FLOP MAC convention. Each product uses the
+output element count times the input channels and kernel area.
+CPU FlopCounterMode agreed on a rectangular convolution with and
+without bias. The checked SVG prefill and decode subtotals are
+8,408,267,522,048 and 1,213,378,560 FLOPs. Coverage remains partial
+in both modes. The two examples each matched 2,710 stored tensors
+and all 20 graph checks. Both graphs and the native evidence were
+byte-identical to T720 for each release on each installation.
+
+The first six new cases failed before implementation. Per build,
+strict SVG report replay rejected all 77 individual port removals
+and 265 missing observations including each class entry. OCR rejected
+77 and 264 respectively. All restorations passed. For the SVG pair
+all 24 missing index or stack observations and all four missing
+granularity or export strategy observations failed. Report-only
+controls accepted 46 legal SVG layouts and rejected all 46 changes
+to image or crop batch. The paired verifier rejected synthetic or
+tiled controls as substitutes for the release example.
+
+Single and batch CLI replay passed. With new digests for the edited
+files, an invalid projector, reversed task priority on decode and
+an OCR continuation each caused exit 2. Adding one unique parameter
+to the report caused exit 1 with only `field:graph_unique`. The
+original again returned exit 0.
+
+Both builds passed 827 tests, Pyright on `src`, `tests` and the
+example, and Ruff. The paired text archive run in
+[archive_mutations.py](../tests/archive_mutations.py) passed all 69
+originals and restorations per build and rejected 69 edits each to
+logits dtype, coverage, full FLOPs and full activation bytes.
+
+Unmodified AutoConfig still requires custom code on 5.26.0 and
+rejects the vision subconfiguration on the source build. Neither
+installation maps this family to a native AutoModelForCausalLM.
+No remote implementation, serving kernel, checkpoint weights or
+pretrained generation ran. Both summaries retain
+`parent_verified=false`. The strict public cohort remains 69/75.

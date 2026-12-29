@@ -1,6 +1,7 @@
 """Replay both pinned OCR and SVG releases offline with the header and processor fixtures."""
 
 import argparse
+import hashlib
 import json
 import subprocess
 import tarfile
@@ -41,7 +42,7 @@ def replay(pin: dict, root: Path, out: Path, tracer: str, tokenizer: Path | None
     or cache.total_bytes_per_token != 12 * 2 * 10 * 128 * 2
   ):
     raise ValueError(f"{repo} wrong decode cache size")
-  paths = []
+  paths = {}
   for graph in (prefill, decode):
     n = graph.trace.seq_len
     length = n + graph.trace.cache_len
@@ -51,14 +52,21 @@ def replay(pin: dict, root: Path, out: Path, tracer: str, tokenizer: Path | None
       ([1, 10, length, 128], "bfloat16")
     ] * 24:
       raise ValueError(f"{repo} unexpected {graph.trace.mode} outputs")
-    paths.append(write_graph_ir(graph, out / f"{graph.trace.mode}.graph.json", indent=None))
-  data = subprocess.check_output([tracer, "evidence", "export", *paths])
+    mode = graph.trace.mode
+    paths[mode] = write_graph_ir(graph, out / f"{mode}.graph.json", indent=None)
+  graphs = {mode: path.read_bytes() for mode, path in paths.items()}
+  lock = {
+    "model_id": repo,
+    "revision": pin["revision"],
+    "raw_sha256": pin["sha256"],
+    "graph_sha256": {mode: hashlib.sha256(blob).hexdigest() for mode, blob in graphs.items()},
+  }
+  data = subprocess.check_output([tracer, "evidence", "export", *paths.values()])
   subprocess.run(
     [tracer, "evidence", "validate", "-"], input=data, check=True, stdout=subprocess.DEVNULL
   )
   doc = json.loads(data)
-  lock = {"model_id": repo, "revision": pin["revision"], "raw_sha256": pin["sha256"]}
-  comparison = verify_sources(raw, doc, "model", lock)
+  comparison = verify_sources(raw, doc, "model", lock, graphs=graphs)
   checks = evaluate(
     comparison,
     strict=True,
@@ -81,7 +89,13 @@ def replay(pin: dict, root: Path, out: Path, tracer: str, tokenizer: Path | None
   )
   if not checks["passed"]:
     raise ValueError(f"{repo} declaration mismatch: {checks['failures']}")
-  report["declarations"] = {row["field"]: row["status"] for row in checks["rows"]}
+  report["declarations"] = {}
+  report["graph_checks"] = {}
+  for row in checks["rows"]:
+    section = "graph_checks" if row["source"] == "GraphIR" else "declarations"
+    report[section][row["field"]] = row["status"]
+  (out / "config.json").write_bytes(raw)
+  (out / "source.lock.json").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
   (out / "model.evidence.json").write_bytes(data)
   report.update(
     scope="local_replay",

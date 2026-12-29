@@ -807,13 +807,7 @@ class ParentReplay(DecoderReplay):
     self.check_boundary(graph)
 
   def _check_image(self, graph: GraphIR) -> None:
-    """Bind the local image insertion to the release task and the reserved token span."""
-    if (
-      graph.model.architectures[:1] != [self.task_class]
-      or graph.model.resolved_class != "ParentReplay"
-      or graph.model.model_id != self.metadata.model_id
-    ):
-      raise ValueError("primary task does not match the local replay")
+    """Bind the local image insertion to the reserved token span."""
     n, width = len(self.prompt_ids), self.config.hidden_size
     inputs = [
       ("input_ids", [1, n], "int64"),
@@ -920,6 +914,13 @@ class ParentReplay(DecoderReplay):
 
   def check_boundary(self, graph: GraphIR, *, previous: GraphIR | None = None) -> dict:
     """Validate a parent call and optional handoff, then report its parameter references."""
+    # The OCR fallback has the same head and cache geometry as Unlimited SVG.
+    if (
+      graph.model.architectures[:1] != [self.task_class]
+      or graph.model.resolved_class != "ParentReplay"
+      or graph.model.model_id != self.metadata.model_id
+    ):
+      raise ValueError("primary task does not match the local replay")
     offset, length = graph.trace.cache_len, graph.trace.seq_len
     if previous is not None:
       if not offset or previous.trace.cache_len + previous.trace.seq_len != offset:
@@ -931,6 +932,8 @@ class ParentReplay(DecoderReplay):
     if (
       graph.model != self.metadata
       or graph.model.component != "model"
+      or graph.trace.granularity != "aten"
+      or graph.trace.export_strategy == "draft_export"
       or graph.trace.mode != ("decode" if offset else "prefill")
       or graph.trace.batch_size != 1
       or graph.trace.fold_layers

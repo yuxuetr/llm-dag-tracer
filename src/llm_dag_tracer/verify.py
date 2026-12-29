@@ -8599,6 +8599,8 @@ def _bind_archive_graphs(doc: dict, lock: dict, graphs: dict[str, bytes] | None)
   if not isinstance(pins, dict) or pins.keys() != modes or not graphs or graphs.keys() != modes:
     raise ValueError("expected pinned prefill and decode graphs")
   profiles = {t["mode"]: t for t in doc["components"][0]["traces"]}
+  if len(doc["components"][0]["traces"]) != 2 or profiles.keys() != modes:
+    raise ValueError("expected one prefill and one decode mode")
   versions = doc.get("provenance", {})
   pair = []
   for mode, data in graphs.items():
@@ -8629,8 +8631,59 @@ def _bind_archive_graphs(doc: dict, lock: dict, graphs: dict[str, bytes] | None)
       if key not in trace.model_fields_set or profiles[mode].get(key) != getattr(trace, key):
         raise ValueError(f"wrong {mode} graph {key}")
     pair.append(graph)
-  bind_layer_rows(doc, pair)
   return pair
+
+
+def _bind_parent_graphs(
+  raw: bytes, cfg: dict, lock: dict, pair: list[GraphIR], doc: dict
+) -> list[dict]:
+  """Check the release example, independently of the other valid local prompt layouts."""
+  from llm_dag_tracer.deepseek_ocr import ParentReplay
+
+  (item,) = doc["components"]
+  by_mode = {g.trace.mode: g for g in pair}
+  prompt, step = by_mode["prefill"], by_mode["decode"]
+  mapping = cfg["auto_map"]
+  task = mapping.get("AutoModelForCausalLM", mapping["AutoModel"]).rsplit(".", 1)[1]
+  model = ParentReplay(
+    lock["model_id"], lock["revision"], raw, task_class=task, release_prompt=True
+  )
+  model.check_boundary(step, previous=prompt)
+  layers = item.get("layers") or []
+  if len(layers) != cfg["num_hidden_layers"] or any(
+    layer.get("stack") != "layers"
+    or type(layer.get("index")) is not int
+    or layer["index"] != i
+    or layer.get("type") is not None
+    or "representative" in layer
+    for i, layer in enumerate(layers)
+  ):
+    raise ValueError("wrong unfolded parent layer map")
+  for section, keys in (
+    ("layers", ("index", "stack")),
+    ("traces", ("granularity", "export_strategy")),
+  ):
+    for i, entry in enumerate(item[section]):
+      for key in keys:
+        path = f"/components/0/{section}/{i}/{key}"
+        if not _known_field(doc, path, entry.get(key)):
+          raise ValueError(f"missing parent graph evidence at {path}")
+  params = item.get("parameters") or {}
+  return [
+    _row(
+      doc,
+      f"graph_{key}",
+      f"/components/0/parameters/{key}",
+      params.get(key),
+      expected,
+      "GraphIR",
+      unit,
+    )
+    for key, expected, unit in (
+      ("unique", prompt.summary.full_param_count, "parameters"),
+      ("tie_word_embeddings", False, "boolean"),
+    )
+  ]
 
 
 def _known_field(doc: dict, path: str, value: Any) -> bool:
@@ -8668,7 +8721,7 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
       doc,
       f"graph_{mode}_dtype",
       path + "/dtype",
-      trace["dtype"],
+      trace.get("dtype"),
       graph.model.dtype,
       "GraphIR",
       "dtype",
@@ -8825,11 +8878,29 @@ def verify_sources(
   import transformers
 
   cfg, identity = bind_source(raw, doc, lock)
+  replay = False
+  if (
+    component == "model"
+    and cfg.get("model_type") == "deepseek_vl_v2"
+    and lock
+    and identity == "captured"
+  ):
+    from llm_dag_tracer.deepseek_ocr import _RELEASES
+
+    release = _RELEASES.get(lock["model_id"])
+    replay = release is not None and release[:2] == (lock["revision"], lock["raw_sha256"])
   pair = []
   if graphs is not None or (lock and "graph_sha256" in lock):
-    if component != "text" or len(doc["components"]) != 1 or identity != "captured" or not lock:
-      raise ValueError("graph replay requires one captured text component and a source lock")
+    if (
+      (component != "text" and not replay)
+      or len(doc["components"]) != 1
+      or identity != "captured"
+      or not lock
+    ):
+      raise ValueError("graph replay requires one supported captured component and a source lock")
     pair = _bind_archive_graphs(doc, lock, graphs)
+    if not replay:
+      bind_layer_rows(doc, pair)
   pin = None
   if lock is not None and "task" in lock:
     pin = lock["task"]
@@ -8871,21 +8942,24 @@ def verify_sources(
       else:
         row.update(status="unsupported", reason="transformers_version_mismatch")
       rows.append(dict(row, resolution="framework_default"))
+  if replay and lock:
+    for row in rows:
+      if row["field"] in ("model_type", "architectures"):
+        row["required"] = True
+      if (
+        row["field"] == "architectures"
+        and row["status"] == "match"
+        and any(
+          not _known_field(doc, f"{row['pointer']}/{i}", value)
+          for i, value in enumerate(row["observed"])
+        )
+      ):
+        row.update(status="unknown", reason="missing_task_evidence")
+    if pair:
+      rows.extend(_bind_parent_graphs(raw, cfg, lock, pair, doc))
+    rows.extend(_ocr_replay_rows(doc, cfg, index))
   for graph in pair:
     rows.extend(_graph_rows(doc, item, graph))
-  replay = False
-  if (
-    component == "model"
-    and cfg.get("model_type") == "deepseek_vl_v2"
-    and lock
-    and identity == "captured"
-  ):
-    from llm_dag_tracer.deepseek_ocr import _RELEASES
-
-    release = _RELEASES.get(lock["model_id"])
-    replay = release is not None and release[:2] == (lock["revision"], lock["raw_sha256"])
-    if replay:
-      rows.extend(_ocr_replay_rows(doc, cfg, index))
   for i, trace in enumerate(item["traces"]):
     location = f"/components/{index}/traces/{i}"
     path = location + "/cache_len"
@@ -9159,6 +9233,7 @@ def evaluate(
       strict
       and (
         row["field"] in _TRACE_REQUIREMENTS
+        or row.get("required")
         or row["field"].startswith("effective.")
         or row.get("source") in ("framework:AutoModelForCausalLM", "GraphIR")
       )

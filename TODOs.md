@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **16/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **17/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T755, explicit scalar work](#p504--reconcile-scalar-subtotals-without-recorded-branches).
+Next is [T756, conditional arithmetic](#p505--measure-conditional-arithmetic-separately).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4469,9 +4469,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P504 — Reconcile scalar subtotals without recorded branches
 
-**Progress** — **0/1 engine tasks complete** (T755). **P1**
+**Progress** — **1/1 engine tasks complete** (T755). **P1**
 
-- [ ] **T755** *(TODO)* T753. The 57 explicit rows contribute 114 profiles. Count normalization, activation, rotary, residual and attention arithmetic from independent formulas. Split fused SDPA, transcendental functions and comparisons. Trace any omitted operations and reject duplicate bias or fused work. Check for unrecorded branches before claiming completeness.
+- [x] **T755** *(DONE)* T753. The 57 explicit rows contribute 114 profiles. Count normalization, activation, rotary, residual and attention arithmetic from independent formulas. Split fused SDPA, transcendental functions and comparisons. Trace any omitted operations and reject duplicate bias or fused work. Check for unrecorded branches before claiming completeness. — Both builds matched 8,705 explicit and 126 fused sites on 114 paths. All 572 mutations per build failed. The 476 open checks include these partial subtotals. [T755](calibration/verification.md#t755-results).
 
 ## P505 — Measure conditional arithmetic separately
 

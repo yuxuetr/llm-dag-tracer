@@ -2,7 +2,7 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P476–P487](#p476p487-design-and-acceptance) — **3/12 tasks complete** (T727–T738).
+[P476–P487](#p476p487-design-and-acceptance) — **4/12 tasks complete** (T727–T738).
 Build an offline verification matrix for each pinned model, field and
 execution profile. Start with [T727](#p476--fix-the-model-and-component-denominators).
 
@@ -4149,9 +4149,9 @@ commands and measured deltas in [verification.md](calibration/verification.md).
 
 ## P479 — Verify task, layer and parameter fields
 
-**Progress** — **0/1 engine tasks complete** (T730). **P0**
+**Progress** — **1/1 engine tasks complete** (T730). **P0**
 
-- [ ] **T730** *(TODO)* T729. Compare declared and resolved classes, original layer schedules, representatives, unique parameters, role counts, tied objects, buffers and active counts with full-depth meta inventories. Preserve parent projections, heads and cross-component sharing. Reconcile 2,770 layer labels and 28 tied versus 41 independent output pairs. Reject equal-total swaps and duplicated parent contributions.
+- [x] **T730** *(DONE)* T729. Compare declared and resolved classes, original layer schedules, representatives, unique parameters, role counts, tied objects, buffers and active counts with full-depth meta inventories. Preserve parent projections, heads and cross-component sharing. Reconcile 2,770 layer labels and 28 tied versus 41 independent output pairs. Reject equal-total swaps and duplicated parent contributions. — Both builds checked 2,770 labels, 28 tied and 41 independent output pairs. [T730](calibration/verification.md#t730-results).
 
 ## P480 — Reconcile checkpoint fields independently
 

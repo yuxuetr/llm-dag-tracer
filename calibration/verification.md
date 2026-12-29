@@ -24076,3 +24076,34 @@ the 19 native false switches with integer zero, set one of row 19's
 36 flags to two or removed its final flag. Rows 58 and 59 use
 different selectors and did not participate in the switch mutation.
 No schema or matrix verdict changed.
+
+### T775 results
+
+Run `python tests/cache_profiles.py "$BASE" "$EXPANSION_CACHE"`
+as in [T762](#t762-results), with the matching [T773](#t773-results)
+matrix and offline config cache. Read `selectors` alongside the
+original `sliding_window.observed` array. On both builds 20 releases
+with selector declarations had a literal window setting and 910
+observed cache layers between them. Row 58 only supplied an extra
+switch. The existing 69 cache decisions, 34 window checks and six
+boundary outcomes matched T762.
+
+| Scope | Switches | Cutoffs | Meaning |
+| --- | ---: | ---: | --- |
+| Inference | 9 | 0 | A false switch suppressed a positive declaration on rows 11 and 41–48 |
+| Inactive | 10 | 14 | A null window or disabled switch removed the decision |
+| Stored only | 2 | 5 | The official class retained an extra argument |
+
+The two extra switches belong to Qwen3-Next and Dots1. The five
+extra cutoffs belong to SmolLM3 and four Qwen3-MoE pins. Only the
+nine inference decisions add links. Flipping each switch or adding
+one to each cutoff independently against the original effective
+values produced 40 localized mismatches per build and all restored.
+
+Use `python -m pytest -q tests/test_cache_profiles.py` plus
+`tests/test_generative_cohort.py -k 'mixed_mask_selectors or smollm3_full_masks or qwen_and_llama_mask_dispatch or single_position_window'`.
+Synthetic cases cover a two-layer Qwen2 with cutoffs 0, 1, 2 and 5,
+including identical schedules, an overriding layer list, a retained
+but disabled SmolLM3 window and a contradictory Mistral cache. An
+eight-token sliding window retains seven of the 13 input keys.
+A missing cache leaves the native selector unknown.

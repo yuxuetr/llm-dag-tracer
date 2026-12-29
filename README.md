@@ -1198,6 +1198,10 @@ Inspect `use_cache.requests` for the omitted, false and true arguments
 with the same mask. A null override means the argument was omitted.
 `sliding_window.observed` follows the layer order. Each entry is a
 window length, null for a full K/V layer or `non_kv` for another layer.
+The [window selectors](calibration/verification.md#t775-results) list
+the raw switch and cutoff separately under `selectors`. Only
+`scope: inference` links to an exercised decision. A disabled switch
+can suppress a positive window while leaving a cutoff inactive.
 Keep unsupported mask controls separate from the three main requests.
 For the six active windows see [the boundary measurements](calibration/verification.md#t762-results).
 `window_growth.profiles` lists retained K/V bytes per layer before and

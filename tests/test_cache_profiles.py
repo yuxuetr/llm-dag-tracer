@@ -68,6 +68,68 @@ def test_disabled_window_needs_observed_layers(active):
   assert cache_settings(raw, model, schedule) == result
 
 
+@pytest.mark.parametrize("cutoff", [0, 1, 2, 5])
+def test_cutoff_selects_original_layers_even_with_an_unchanged_window(cutoff):
+  raw = dict(tiny("qwen2"), use_sliding_window=True, max_window_layers=cutoff, sliding_window=8)
+  model = full_model(raw).eval()
+  schedule = ["full_attention" if i < cutoff else "sliding_attention" for i in range(2)]
+  clean = cache_settings(raw, model, schedule)
+  window = clean["sliding_window"]
+  assert window["status"] == "verified"
+  assert window["observed"] == [None if i < cutoff else 8 for i in range(2)]
+  assert clean["selectors"]["max_window_layers"]["scope"] == "inference"
+  assert clean["selectors"]["max_window_layers"]["status"] == "verified"
+  changed = cache_settings(dict(raw, max_window_layers=cutoff + 1), model, schedule)
+  assert changed["selectors"]["max_window_layers"]["status"] == "mismatch"
+  assert changed["sliding_window"]["status"] == "mismatch"
+  with pytest.raises(ValueError, match="max_window_layers"):
+    cache_settings(dict(raw, max_window_layers=True), model, schedule)
+  assert cache_settings(raw, model, schedule) == clean
+
+
+def test_explicit_mask_overrides_cutoff_and_disabled_window_can_be_retained():
+  kinds = ["sliding_attention", "full_attention"]
+  raw = dict(tiny("qwen2"), use_sliding_window=True, max_window_layers=1, layer_types=kinds)
+  model = full_model(raw).eval()
+  result = cache_settings(raw, model, kinds)
+  assert result["selectors"]["max_window_layers"]["scope"] == "overridden"
+  assert result["sliding_window"]["observed"] == [131072, None]
+  raw = dict(tiny("smollm3"), sliding_window=32, max_window_layers=1)
+  model = full_model(raw).eval()
+  result = cache_settings(raw, model, ["full_attention"] * 2)
+  assert result["sliding_window"]["status"] == "verified"
+  assert result["sliding_window"]["effective"] == 32
+  assert result["sliding_window"]["observed"] == [None, None]
+  assert result["selectors"]["max_window_layers"]["scope"] == "stored_only"
+
+
+def test_inactive_window_still_needs_typed_input_and_observed_cache():
+  raw = dict(tiny("qwen2"), max_window_layers=3)
+  model = full_model(raw).eval()
+  schedule = ["full_attention"] * 2
+  result = cache_settings(raw, model, schedule)
+  assert result["selectors"]["max_window_layers"]["scope"] == "inactive"
+  assert result["selectors"]["use_sliding_window"]["scope"] == "inference"
+  changed = cache_settings(dict(raw, max_window_layers=2), model, schedule)
+  assert changed["selectors"]["max_window_layers"]["status"] == "mismatch"
+  assert changed["sliding_window"]["status"] == "verified"
+  assert changed["selectors"]["use_sliding_window"] == result["selectors"]["use_sliding_window"]
+  assert cache_settings(raw, model, schedule) == result
+
+
+def test_stale_full_layers_cannot_hide_a_uniform_window():
+  import torch
+  from transformers import DynamicCache, MistralConfig
+
+  config = MistralConfig(num_hidden_layers=2, sliding_window=32)
+  cache = DynamicCache(config=MistralConfig(num_hidden_layers=2, sliding_window=None))
+  for i in range(2):
+    keys = torch.zeros(1, 2, 13, 8)
+    cache.update(keys, keys, i)
+  row = window_observation(config.to_dict(), config, ["full_attention"] * 2, cache)
+  assert row["status"] == "mismatch"
+
+
 def test_missing_cache_output_cannot_prove_a_disabled_request():
   raw = tiny("qwen2")
   model = full_model(raw).eval()
@@ -81,6 +143,7 @@ def test_missing_cache_output_cannot_prove_a_disabled_request():
     result = cache_settings(raw, model, ["full_attention"] * 2)
     assert result["use_cache"]["status"] == "unknown"
     assert result["sliding_window"]["status"] == "unknown"
+    assert result["selectors"]["use_sliding_window"]["status"] == "unknown"
   finally:
     handle.remove()
   assert cache_settings(raw, model, ["full_attention"] * 2)["use_cache"]["status"] == "verified"

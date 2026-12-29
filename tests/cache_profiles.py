@@ -15,7 +15,7 @@ from matrix_report import trace_dtype, view
 
 from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import read_json_unique
-from llm_dag_tracer.verify import _same_value
+from llm_dag_tracer.verify import _attention_schedule, _same_value
 
 
 def setting(raw: dict, config, name: str) -> dict:
@@ -36,8 +36,16 @@ def window_observation(raw: dict, config, schedule: list[str], cache) -> dict:
     "use_sliding_window" in raw and type(raw["use_sliding_window"]) is not bool
   ):
     raise ValueError("invalid sliding_window declaration or switch")
-  disabled = raw.get("use_sliding_window") is False
-  expected = (0 if config.model_type == "qwen2_moe" else None) if disabled else declared
+  if "max_window_layers" in raw and type(raw["max_window_layers"]) is not int:
+    raise ValueError("invalid max_window_layers")
+  family = raw["model_type"]
+  if family != config.model_type:
+    raise ValueError("wrong window family")
+  # A configured window may be retained even when no layer selects it.
+  if family in ("zamba", "nemotron_h"):
+    selected, expected = config.layer_types, declared
+  else:
+    selected, expected = _attention_schedule(raw, len(schedule))
   row.update(
     request={"use_cache": True},
     use_sliding_window=raw.get("use_sliding_window"),
@@ -49,6 +57,8 @@ def window_observation(raw: dict, config, schedule: list[str], cache) -> dict:
   layers = getattr(cache, "layers", None)
   if not layers or len(layers) != len(schedule) or len(layers) != raw["num_hidden_layers"]:
     return dict(row, reason="missing_cache_layers")
+  if selected != schedule or getattr(config, "layer_types", schedule) != schedule:
+    return dict(row, status="mismatch", reason="wrong_window_schedule")
   observed = []
   for i, (layer, kind) in enumerate(zip(layers, schedule, strict=True)):
     if kind in ("linear_attention", "mlp"):
@@ -62,12 +72,13 @@ def window_observation(raw: dict, config, schedule: list[str], cache) -> dict:
     ):
       return dict(row, reason="missing_kv_evidence", layer=i)
     size = getattr(layer, "sliding_window", None)
+    retained = min(13, size - 1) if type(size) is int else 13
     if (
       sliding != (kind == "sliding_attention")
       or (sliding and (type(size) is not int or size <= 0 or size != expected))
       or (not sliding and size is not None)
-      or layer.keys.shape[-2] != 13
-      or layer.values.shape[-2] != 13
+      or layer.keys.shape[-2] != retained
+      or layer.values.shape[-2] != retained
     ):
       return dict(row, status="mismatch", reason="wrong_cache_window", layer=i)
     observed.append(size)
@@ -77,7 +88,15 @@ def window_observation(raw: dict, config, schedule: list[str], cache) -> dict:
     not hasattr(config, "sliding_window")
     or ("use_sliding_window" in raw and raw["use_sliding_window"] is not row["effective_switch"])
     or not _same_value(expected, row["effective"], "tokens")
-    or active != bool(expected)
+    or (active and not expected)
+    or (
+      family in ("qwen2", "qwen2_moe", "qwen3", "dots1")
+      and expected
+      and raw.get("layer_types") is None
+      and not _same_value(
+        raw.get("max_window_layers", type(config).max_window_layers), config.max_window_layers, ""
+      )
+    )
     or not any(v != "non_kv" for v in observed)
   ):
     return dict(row, status="mismatch", reason="wrong_effective_window")
@@ -86,6 +105,36 @@ def window_observation(raw: dict, config, schedule: list[str], cache) -> dict:
     status="verified",
     behavior="active" if active else "disabled" if declared is not None else "no_window",
   )
+
+
+def window_selectors(raw: dict, config, window: dict) -> dict:
+  checks = {}
+  for name in ("use_sliding_window", "max_window_layers"):
+    if name not in raw:
+      continue
+    item = setting(raw, config, name)
+    scope = "inference"
+    if not item["has_default"]:
+      scope = "stored_only"
+    elif name == "max_window_layers" and raw.get("layer_types") is not None:
+      scope = "overridden"
+    elif raw.get("sliding_window") is None or (
+      name == "max_window_layers" and not window.get("expected")
+    ):
+      scope = "inactive"
+    status = window.get("status", "unknown") if scope != "stored_only" else "verified"
+    if not hasattr(config, name):
+      status = "unknown"
+    elif not _same_value(raw[name], item["effective"], ""):
+      status = "mismatch"
+    checks[name] = {
+      "source": "/" + name,
+      "expected": raw[name],
+      "observed": item["effective"],
+      "scope": scope,
+      "status": status,
+    }
+  return checks
 
 
 def cache_settings(raw: dict, model, schedule: list[str]) -> dict:
@@ -146,6 +195,7 @@ def cache_settings(raw: dict, model, schedule: list[str]) -> dict:
         for flag in (None, False, True)
       ]
   states = {check["status"] for check in requests}
+  result["selectors"] = window_selectors(raw, model.config, result.get("sliding_window", {}))
   if setting_row["effective"] is not declared:
     states.add("mismatch")
   setting_row.update(
@@ -281,6 +331,9 @@ def audit(matrix: dict, expansion_cache: Path) -> dict:
     rows.append(dict(identity, row=i, component="text", profile=profile, **checks))
   return {
     "cases": rows,
+    "selector_counts": dict(
+      Counter(c["status"] for row in rows for c in row["selectors"].values())
+    ),
     "boundaries": dict(
       Counter(c["window_growth"]["boundary"] for c in rows if "window_growth" in c)
     ),
@@ -302,5 +355,9 @@ if __name__ == "__main__":
   print(json.dumps(result, allow_nan=False, sort_keys=True))
   expected = {"use_cache": {"verified": 69}, "sliding_window": {"verified": 34}}
   raise SystemExit(
-    int(result["counts"] != expected or result["boundaries"] != {"verified": 5, "untested": 1})
+    int(
+      result["counts"] != expected
+      or result["selector_counts"] != {"verified": 40}
+      or result["boundaries"] != {"verified": 5, "untested": 1}
+    )
   )

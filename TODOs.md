@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P523–P527](#p523p527-design-and-acceptance) — **3/5 tasks complete** (T774–T778).
+[P523–P527](#p523p527-design-and-acceptance) — **4/5 tasks complete** (T774–T778).
 Validate the inputs to window, rotation and expert schedules on both builds.
 
 [P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
@@ -4677,9 +4677,9 @@ verdicts only with new evidence on the affected profiles.
 
 ## P526 — Check expert placement inputs by family
 
-**Progress** — **0/1 engine tasks complete** (T777). **P1**
+**Progress** — **1/1 engine tasks complete** (T777). **P1**
 
-- [ ] **T777** *(TODO)* T774. Verify six dense prefixes, six sparse steps, five dense exception lists and one LFM2-MoE prefix against effective inputs, actual expert positions and both graphs. Test a changed input yielding the same schedule. Distinguish explicit DeepSeek V3.2 lists, unrelated controls and six legacy frequency declarations from consumed inputs.
+- [x] **T777** *(DONE)* T774. Verify six dense prefixes, six sparse steps, five dense exception lists and one LFM2-MoE prefix against effective inputs, actual expert positions and both graphs. Test a changed input yielding the same schedule. Distinguish explicit DeepSeek V3.2 lists, unrelated controls and six legacy frequency declarations from consumed inputs. — Both builds matched 666 paired routed layers and 18 active inputs. Six frequency values were stored only. All 24 edits were detected. [T777](calibration/verification.md#t777-results).
 
 ## P527 — Reconcile the original configuration review list
 

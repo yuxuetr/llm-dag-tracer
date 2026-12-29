@@ -24541,3 +24541,26 @@ gating or rotation. These comparisons reuse both graph paths, live
 normalization and recurrent layouts, the synthetic gate probe and
 rotary grid checks. Their scope is stored_only for these observations.
 Controls do not measure learned outputs or other runtimes.
+
+### T786 results
+
+The [decoder command](#t785-results) now checks six models and
+40 selectors. Both environments passed the four tests, six model checks
+and all selectors. StarCoder2 rows 06, 07 and 08 have 40, 30 and 32
+layers. For all 102 layers we checked the MLP projections, activation,
+LayerNorm and attention scale, then repeated the checks with each retained
+setting changed separately. The 11 inputs are stored_only. Changing
+activation_function from gelu to relu on row 08 leaves the measured
+tanh approximation to GELU selected by hidden_act. Changing
+layer_norm_epsilon leaves norm_epsilon at 1e-5.
+
+Row 08 also runs the full official meta task at batch 1 in BF16 for
+prefill 8 and decode 1 after 13 cached tokens. For each backend and
+request we check the ordered calls across all 32 layers, excluding
+history construction. Both SDPA and eager use 1/sqrt(128). Eager
+multiplies BF16 scores before softmax returns FP32. SDPA exposes
+the scale through the call, with internal precision unknown. This
+remained true with each of the three attention switches individually
+disabled. No claims about hardware accumulation or learned outputs
+follow. Tests changed the last layer activation, epsilon and scaling
+and bypassed the observed softmax call. Each change was rejected.

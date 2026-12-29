@@ -1,6 +1,10 @@
 """Distinguish a decoder setting from a retained, equal-valued extra."""
 
+from copy import deepcopy
+
+import torch
 from position_fields import position_fields
+from torch.overrides import TorchFunctionMode
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.causal_inventory import full_model
@@ -15,6 +19,15 @@ LFM2_EXTRAS = {
   "block_use_swiglu": "feed_forward",
   "use_pos_enc": "rotary_emb",
   "theta": "rope_theta",
+}
+STAR_EXTRAS = {
+  "mlp_type": "mlp",
+  "norm_type": "normalization",
+  "activation_function": "hidden_act",
+  "layer_norm_epsilon": "norm_epsilon",
+  "attention_softmax_in_fp32": "softmax",
+  "scale_attention_softmax_in_fp32": "scores_and_softmax",
+  "scale_attn_weights": "self_attn.scaling",
 }
 
 
@@ -46,7 +59,10 @@ def retained(raw, model, graphs, names, observe):
     value = raw[key]
     if not verify._same_value(value, getattr(model.config, key, None), ""):
       raise ValueError(f"wrong /{key} value")
-    control = not value if type(value) is bool else value * 2
+    if isinstance(value, str):
+      control = {"mlp_type": "gated", "norm_type": "rms_norm", "activation_function": "relu"}[key]
+    else:
+      control = not value if type(value) is bool else value * 2
     changed = dict(raw, **{key: control})
     alternate = full_model(changed).eval()
     if not verify._same_value(control, getattr(alternate.config, key, None), ""):
@@ -172,6 +188,85 @@ def lfm2_fields(raw, model, graphs):
   }
 
 
+def star_attention(model, graphs, scale):
+  """Observe the Python boundary. Fused SDPA does not expose its accumulation dtype."""
+  calls = []
+
+  class Observe(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      opts = kwargs or {}
+      out = func(*args, **opts)
+      if func is torch.nn.functional.scaled_dot_product_attention:
+        calls.append(("sdpa", args[0].dtype, opts.get("scale"), args[1].shape[-2]))
+      elif func is torch.nn.functional.softmax:
+        calls.append(("softmax", args[0].dtype, out.dtype, tuple(out.shape)))
+      elif func is torch.Tensor.mul and type(args[1]) is float and args[0].ndim == 4:
+        calls.append(("scale", args[0].dtype, args[1], tuple(out.shape)))
+      return out
+
+  dtype = getattr(torch, graphs[0].model.dtype)
+  if graphs[0].model.dtype != graphs[1].model.dtype:
+    raise ValueError("mixed StarCoder2 precision")
+  task = deepcopy(model).eval().to(dtype=dtype)
+  with torch.device("meta"), torch.no_grad():
+    for backend in ("sdpa", "eager"):
+      task.set_attn_implementation(backend)
+      for graph in graphs:
+        request = graph.trace
+        batch, length = request.batch_size, request.seq_len
+        history = request.cache_len or 0
+        ids = torch.ones((batch, length), dtype=torch.long)
+        kwargs = {}
+        if history:
+          context = torch.ones((batch, history), dtype=torch.long)
+          kwargs["cache"] = task(input_ids=context, use_cache=True).cache
+          kwargs["position_ids"] = torch.full_like(ids, history)
+        calls.clear()
+        with Observe():
+          task(input_ids=ids, use_cache=True, **kwargs)
+        shape = (batch, task.config.num_attention_heads, length, history + length)
+        expected = (
+          [("sdpa", dtype, scale, history + length)]
+          if backend == "sdpa"
+          else [("scale", dtype, scale, shape), ("softmax", dtype, torch.float32, shape)]
+        )
+        if calls != expected * task.config.num_hidden_layers:
+          raise ValueError(f"wrong {backend} scale or softmax for {request.mode}: {calls[:2]}")
+
+
+def star_consumers(raw, model, graphs):
+  cfg = model.config
+  verify.dense_decoder_paths(model, graphs)
+  verify._dense_ffn_elements(model.model, cfg, cfg.num_hidden_layers, True)
+  scale = (cfg.hidden_size // cfg.num_attention_heads) ** -0.5
+  for i, layer in enumerate(model.model.layers):
+    if layer.self_attn.scaling != scale:
+      raise ValueError(f"wrong StarCoder2 scaling at layer {i}")
+    if type(layer.mlp).__name__ != "Starcoder2MLP":
+      raise ValueError(f"wrong StarCoder2 MLP at layer {i}")
+  for graph in graphs:
+    verify.layer_structure(model, graph)
+    verify.attention_geometry(model, graph)
+  observed = {
+    "mlp_type": type(model.model.layers[0].mlp).__name__,
+    "norm_type": type(model.model.norm).__name__,
+    "activation_function": cfg.hidden_act,
+    "layer_norm_epsilon": cfg.norm_epsilon,
+  }
+  if any(k in raw for k in STAR_EXTRAS.keys() - observed.keys()):
+    star_attention(model, graphs, scale)
+    observed.update(
+      scale_attn_weights=scale,
+      attention_softmax_in_fp32={"eager": "float32", "sdpa": "unknown"},
+      scale_attention_softmax_in_fp32={
+        "eager_scores": graphs[0].model.dtype,
+        "eager_softmax": "float32",
+        "sdpa": "unknown",
+      },
+    )
+  return observed
+
+
 def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
@@ -180,4 +275,9 @@ def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if raw["model_type"] == "lfm2":
     check_config_scalars(raw)
     return lfm2_fields(raw, model, graphs)
+  if raw["model_type"] == "starcoder2":
+    return {
+      "selectors": retained(raw, model, graphs, STAR_EXTRAS, star_consumers),
+      "checks": {"layers": {"observed": len(model.model.layers), "status": "verified"}},
+    }
   return {"checks": {}, "selectors": {}}

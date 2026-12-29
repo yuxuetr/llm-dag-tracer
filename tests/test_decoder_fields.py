@@ -97,3 +97,81 @@ def test_lfm2_rejects_wrong_or_missing_observations(liquid, monkeypatch):
     with pytest.raises(ValueError, match="width"):
       decoder_fields(raw, model, graphs)
   assert decoder_fields(raw, model, graphs)["selectors"]["tie_embedding"]["effective"] is True
+
+
+@pytest.fixture(scope="module")
+def star():
+  return paired(
+    {
+      "model_type": "starcoder2",
+      "architectures": ["Starcoder2ForCausalLM"],
+      "vocab_size": 64,
+      "hidden_size": 32,
+      "intermediate_size": 64,
+      "num_hidden_layers": 2,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "max_position_embeddings": 128,
+      "sliding_window": 64,
+      "hidden_act": "gelu_pytorch_tanh",
+      "activation_function": "gelu",
+      "mlp_type": "default",
+      "norm_type": "layer_norm",
+      "norm_epsilon": 1e-5,
+      "layer_norm_epsilon": 1e-5,
+      "attention_softmax_in_fp32": True,
+      "scale_attention_softmax_in_fp32": True,
+      "scale_attn_weights": True,
+      "dtype": "bfloat16",
+    }
+  )
+
+
+def test_star_controls_are_scoped_to_observable_operations(star):
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = star
+  before = model.config.to_dict()
+  items = decoder_fields(*star)["selectors"]
+  assert len(items) == 7
+  assert all(r["scope"] == "stored_only" and r["control"] != raw[k] for k, r in items.items())
+  assert items["activation_function"]["effective"] == "gelu_pytorch_tanh"
+  assert items["layer_norm_epsilon"]["effective"] == 1e-5
+  assert items["scale_attn_weights"]["effective"] == 8**-0.5
+  assert items["attention_softmax_in_fp32"]["effective"] == {
+    "eager": "float32",
+    "sdpa": "unknown",
+  }
+  assert items["scale_attention_softmax_in_fp32"]["effective"] == {
+    "eager_scores": graphs[0].model.dtype,
+    "eager_softmax": "float32",
+    "sdpa": "unknown",
+  }
+  assert model.config.to_dict() == before
+
+
+def test_star_controls_reject_wrong_layers_and_missing_softmax(star, monkeypatch):
+  from copy import deepcopy
+
+  import torch
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = star
+  with pytest.raises(ValueError, match="attention_softmax_in_fp32"):
+    decoder_fields(dict(raw, attention_softmax_in_fp32=1), model, graphs)
+  for owner, key, bad, error in (
+    ("mlp", "act", torch.nn.GELU(), "activation"),
+    ("input_layernorm", "eps", 0.02, "LayerNorm"),
+    ("self_attn", "scaling", 1.0, "scal"),
+  ):
+    broken = deepcopy(model)
+    setattr(getattr(broken.model.layers[-1], owner), key, bad)
+    with pytest.raises(ValueError, match=error):
+      decoder_fields(raw, broken, graphs)
+
+  # Preserve shapes and values while bypassing the observed functional call.
+  with monkeypatch.context() as patch:
+    patch.setattr(torch.nn.functional, "softmax", lambda x, dim, dtype: x.softmax(dim, dtype=dtype))
+    with pytest.raises(ValueError, match="eager"):
+      decoder_fields(*star)
+  assert decoder_fields(*star)["selectors"]["norm_type"]["effective"] == "LayerNorm"

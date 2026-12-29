@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **1/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **2/19 tasks complete** (T739–T757).
 Track the [538 open checks on 69 pinned models](#per-model-worklist).
-Next is [T740, RWKV cached batches](#p489--recheck-rwkv-cached-batches).
+Next is [T741, SmolLM storage precision](#p490--check-smollm-storage-precision-per-tensor).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4379,9 +4379,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P489 — Recheck RWKV cached batches
 
-**Progress** — **0/1 engine tasks complete** (T740). **P0**
+**Progress** — **1/1 engine tasks complete** (T740). **P0**
 
-- [ ] **T740** *(TODO)* T739. Row 60, two mismatches. Reproduce `[B,B,50277]` versus `[B,1,50277]` at B=2 and 3 with [runtime_cells](tests/verification_matrix.py). Locate the first expanded state or port and check every row against isolated continuation, including permutations. Keep B=1 green and patched CPU controls separate. Require the unmodified pinned task to pass before promotion.
+- [x] **T740** *(DONE)* T739. Row 60, two mismatches. Reproduce `[B,B,50277]` versus `[B,1,50277]` at B=2 and 3 with [runtime_cells](tests/verification_matrix.py). Locate the first expanded state or port and check every row against isolated continuation, including permutations. Keep B=1 green and patched CPU controls separate. Require the unmodified pinned task to pass before promotion. — Both builds rejected missing state and retained the two native shape mismatches. Every CPU permutation matched on isolated patch copies. [T740](calibration/verification.md#t740-results).
 
 ## P490 — Check SmolLM storage precision per tensor
 

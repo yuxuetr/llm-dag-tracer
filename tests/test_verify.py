@@ -4049,6 +4049,47 @@ def test_cache_window_uses_source_schedule_per_owner(pair, history):
   assert fields(pair)["cache_output"]["status"] == "mismatch"
 
 
+@pytest.mark.parametrize(
+  "family,edit,field",
+  [
+    ("qwen3_moe", {"use_sliding_window": 0}, "use_sliding_window"),
+    ("qwen3_moe", {"use_sliding_window": "false"}, "use_sliding_window"),
+    ("smollm3", {"no_rope_layers": [1]}, "no_rope_layers"),
+    ("smollm3", {"no_rope_layers": [1] * 35 + [2]}, "no_rope_layers"),
+    ("smollm3", {"no_rope_layers": [1] * 35 + [True]}, "no_rope_layers"),
+    ("smollm3", {"no_rope_layer_interval": -1}, "no_rope_layer_interval"),
+    (
+      "smollm3",
+      {"layer_types": ["sliding_attention"] * 36, "sliding_window": 8},
+      "use_sliding_window",
+    ),
+  ],
+)
+def test_schedule_inputs_precede_cache_comparisons(pair, family, edit, field):
+  from llm_dag_tracer.meta_loader import load_config, plan_layer_folding
+
+  cfg, doc = pair
+  cfg.update(model_type=family, layer_types=["full_attention"] * 36)
+  clean = fields(pair)
+  assert clean["cache_output"]["status"] == "match"
+  broken = dict(cfg, **edit)
+  with pytest.raises(ValueError, match=field):
+    fields((broken, doc))
+  with pytest.raises(ValueError, match=f"/text_config/{field}"):
+    fields(({"text_config": broken}, doc))
+  with pytest.raises(ValueError, match=field):
+    plan_layer_folding(load_config(broken)[0])
+  assert fields(pair) == clean
+
+
+def test_explicit_rotation_flags_take_precedence_over_fallback(pair):
+  cfg, _ = pair
+  cfg.update(model_type="smollm3", no_rope_layers=[1, 0] * 18, no_rope_layer_interval=0)
+  assert fields(pair)["cache_output"]["status"] == "match"
+  cfg.update(no_rope_layers=None, no_rope_layer_interval=4)
+  assert fields(pair)["cache_output"]["status"] == "match"
+
+
 def test_cache_window_respects_disabled_and_default_windows(pair):
   cfg, doc = pair
   cfg["sliding_window"] = 5

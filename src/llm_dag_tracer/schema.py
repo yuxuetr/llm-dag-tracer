@@ -212,6 +212,29 @@ ROTARY_NUMBERS = (
 )
 
 
+def check_smollm3_schedule(data: dict, cls: type, prefix: str) -> None:
+  """An explicit mask list can bypass the constructor's per-layer flag lookup."""
+  flags = data.get("no_rope_layers")
+  depth = data.get("num_hidden_layers", cls.num_hidden_layers)
+  if flags is None:
+    interval = data.get("no_rope_layer_interval", cls.no_rope_layer_interval)
+    if type(interval) is not int or interval <= 0:
+      raise ValueError(f"Invalid {prefix}no_rope_layer_interval={interval!r}.")
+  elif (
+    not isinstance(flags, list)
+    or len(flags) != depth
+    or any(type(flag) is not int or flag not in (0, 1) for flag in flags)
+  ):
+    raise ValueError(f"Invalid {prefix}no_rope_layers for {depth} layers.")
+  kinds = data.get("layer_types")
+  if (
+    isinstance(kinds, list)
+    and "sliding_attention" in kinds
+    and data.get("use_sliding_window", cls.use_sliding_window) is not True
+  ):
+    raise ValueError(f"Sliding attention conflicts with {prefix}use_sliding_window")
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -240,6 +263,11 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if (
+    family in ("qwen2", "qwen2_moe", "qwen3", "qwen3_moe", "smollm3")
+    and type(data.get("use_sliding_window", False)) is not bool
+  ):
+    raise ValueError(f"Invalid {prefix}use_sliding_window")
   if family == "rwkv":
     # A null alias can overwrite the native limit during deserialization.
     for key in ("context_length", "max_position_embeddings"):

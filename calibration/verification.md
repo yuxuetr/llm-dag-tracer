@@ -24051,3 +24051,28 @@ Changing any of the 69 revisions or removing a source, changing the
 report digest or changing a graph digest on each of 101 captures
 triggered drift. The other gates rejected 514 report edits, 276 graph
 edits, 232 sign changes and 56 axis changes per build.
+
+### T774 results
+
+On the [T773](#t773-results) environments, compare the text component
+of `examples/qwen3-8b.evidence.json` with synthetic declarations of
+the same depth, changing one selector at a time. At `d61c167` six
+malformed inputs reached comparison without rejection. A seventh,
+a boolean in the integer flag list, failed during framework validation
+without locating the nested input. Both builds now reject all seven
+under the original pointer, including a disabled SmolLM3 switch with
+explicit sliding layers. Explicit valid flags override the fallback
+interval. A missing list requires a positive interval.
+
+Run `python -m pytest -q tests/test_config.py tests/test_verify.py`
+offline with `PYTHONPATH=tests:src`. Both builds passed 830 tests.
+For the real-input replay use the [T773](#t773-results) reports and
+`config_inventory.pinned_cases` in worklist order. Check the report
+SHA-256 before calling `verify.compare_config(raw, report, "text")`.
+Compare again after restoring each release. All 69 loaded and
+reproduced their original comparison on both builds. Both loading
+and comparison rejected 56 edits per build. These replaced each of
+the 19 native false switches with integer zero, set one of row 19's
+36 flags to two or removed its final flag. Rows 58 and 59 use
+different selectors and did not participate in the switch mutation.
+No schema or matrix verdict changed.

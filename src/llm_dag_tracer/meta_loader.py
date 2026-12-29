@@ -73,6 +73,7 @@ from llm_dag_tracer.schema import (
   Seq2SeqParams,
   TraceMode,
   check_config_scalars,
+  check_smollm3_schedule,
   declared_label_count,
   find_folded_layer_segment,
   granite_routing_disabled,
@@ -531,20 +532,8 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
   _check_attention_groups(data, family, prefix)
-  if family == "smollm3":
-    # __post_init__ indexes this schedule before any model can be inspected.
-    flags = data.get("no_rope_layers")
-    depth = data.get("num_hidden_layers", getattr(cls, "num_hidden_layers", None))
-    if flags is None:
-      interval = data.get("no_rope_layer_interval", getattr(cls, "no_rope_layer_interval", None))
-      if type(interval) is not int or interval <= 0:
-        raise ValueError(f"Invalid {prefix}no_rope_layer_interval={interval!r}.")
-    elif (
-      not isinstance(flags, list)
-      or len(flags) != depth
-      or any(type(flag) is not int or flag not in (0, 1) for flag in flags)
-    ):
-      raise ValueError(f"Invalid {prefix}no_rope_layers for {depth} layers.")
+  if family == "smollm3" and cls is not None:
+    check_smollm3_schedule(data, cls, prefix)
   if cls is not None and family == "mamba2":
     for key in ("num_heads", "head_dim", "n_groups", "state_size", "conv_kernel", "chunk_size"):
       value = data.get(key, getattr(cls, key, None))

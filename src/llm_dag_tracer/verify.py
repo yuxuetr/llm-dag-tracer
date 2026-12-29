@@ -27,6 +27,7 @@ from llm_dag_tracer.schema import (
   TensorSpec,
   _mapping_token_prefix,
   check_config_scalars,
+  check_smollm3_schedule,
   declared_label_count,
   granite_routing_disabled,
   is_legacy_umt5,
@@ -377,6 +378,8 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   architecture = item.get("architecture", {})
   scope, prefix = _config_scope(config, component)
   check_config_scalars(scope, prefix + "/")
+  if scope.get("model_type") == "smollm3":
+    check_smollm3_schedule(scope, CONFIG_MAPPING["smollm3"], prefix + "/")
   rows = []
   for key in ("model_type", "architectures"):
     source = scope.get(key)

@@ -2,8 +2,8 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P452–P475](#p452p475-design-and-acceptance) — **22/24 tasks complete** (T703–T726).
-Continue with [native execution conflicts](#p474--recheck-native-execution-conflicts).
+[P452–P475](#p452p475-design-and-acceptance) — **23/24 tasks complete** (T703–T726).
+Continue with [the final audit](#p475--audit-generative-verification-in-both-environments).
 
 [P436–P451](#p436--verify-resolved-model-classes) — **16/16 tasks complete** (T687–T702).
 See the [archive replay and acceptance checks](#archive-replay-and-acceptance-checks).
@@ -4050,9 +4050,9 @@ sources, headers and observed numerics. Credit only the scope tested.
 
 ## P474 — Recheck native execution conflicts
 
-**Progress** — **0/1 engine tasks complete** (T725). **P1**
+**Progress** — **1/1 engine tasks complete** (T725). **P1**
 
-- [ ] **T725** *(TODO)* T724. Repeat T701 for RWKV batches two and three and Qwen2.5-VL video positions on unmodified pins and available upstream fixes. Keep isolated patch controls separate.
+- [x] **T725** *(DONE)* T724. Repeat T701 for RWKV batches two and three and Qwen2.5-VL video positions on unmodified pins and available upstream fixes. Keep isolated patch controls separate. — Native profiles remained 139/145 on lock and 141/145 on both sources. Isolated copies passed 145/145 each. [T725](calibration/verification.md#t725-results).
 
 ## P475 — Audit generative verification in both environments
 

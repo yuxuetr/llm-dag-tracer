@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **3/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **4/19 tasks complete** (T739–T757).
 Track the [538 open checks on 69 pinned models](#per-model-worklist).
-Next is [T742, DeepSeek index sizes](#p491--reconcile-deepseek-index-sizes-independently).
+Next is [T743, OLMo 3 YaRN](#p492--bind-olmo-3-yarn-to-its-declared-layers).
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4391,9 +4391,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P491 — Reconcile DeepSeek index sizes independently
 
-**Progress** — **0/1 engine tasks complete** (T742). **P0**
+**Progress** — **1/1 engine tasks complete** (T742). **P0**
 
-- [ ] **T742** *(TODO)* T739. Rows 09, 14, 15, three conflicts. Bind each index and all 163 shard headers per release. Recount contiguous data ranges by tensor, including FP8 scales, routers and MTP. Compare physical bytes with `metadata.total_size` and the separate two-bytes-per-element calculation. Delete a shard or alter only the index. Preserve the conflict if the publisher's byte claim still differs.
+- [x] **T742** *(DONE)* T739. Rows 09, 14, 15, three conflicts. Bind each index and all 163 shard headers per release. Recount contiguous data ranges by tensor, including FP8 scales, routers and MTP. Compare physical bytes with `metadata.total_size` and the separate two-bytes-per-element calculation. Delete a shard or alter only the index. Preserve the conflict if the publisher's byte claim still differs. — Recounted 489 shard headers per build. All three index totals equal two bytes per element and conflict with the actual mixed-width ranges. V2-Lite stayed green. [T742](calibration/verification.md#t742-results).
 
 ## P492 — Bind OLMo 3 YaRN to its declared layers
 

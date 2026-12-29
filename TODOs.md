@@ -2,9 +2,9 @@
 
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
-[P488–P506](#p488p506-design-and-acceptance) — **18/19 tasks complete** (T739–T757).
+[P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
 Track the [538 original checks on 69 pinned models](#per-model-worklist). **476 remain open** per build.
-Next is [T757, final reconciliation](#p506--rebuild-and-account-for-every-original-cell).
+[T757 results](calibration/verification.md#t757-results) — 52 verified, 10 proven inactive and no new gaps.
 
 [P476–P487](#p476p487-design-and-acceptance) — **12/12 tasks complete** (T727–T738).
 See the [final matrix audit and open evidence gaps](calibration/verification.md#t738-results)
@@ -4481,9 +4481,9 @@ either mismatching batch. Row 10 still has six partial checks.
 
 ## P506 — Rebuild and account for every original cell
 
-**Progress** — **0/1 engine tasks complete** (T757). **P1**
+**Progress** — **1/1 engine tasks complete** (T757). **P1**
 
-- [ ] **T757** *(TODO)* T740–T756. Repeat [T738](calibration/verification.md#t738-results) twice per build from clean captures. Reconcile each of the 538 starting keys into verified, proven inactive or still open with its reason and next evidence. List new gaps separately. Recheck the prior 5,145 verified cells and 312 inactive decisions, the six blockers and all control populations. Test omission, equal-count substitution, stale provenance and restoration. Repeat the Python, Rust, reader and drift gates. Report the remaining work per model and field, including any build difference.
+- [x] **T757** *(DONE)* T740–T756. Repeat [T738](calibration/verification.md#t738-results) twice per build from clean captures. Reconcile each of the 538 starting keys into verified, proven inactive or still open with its reason and next evidence. List new gaps separately. Recheck the prior 5,145 verified cells and 312 inactive decisions, the six blockers and all control populations. Test omission, equal-count substitution, stale provenance and restoration. Repeat the Python, Rust, reader and drift gates. Report the remaining work per model and field, including any build difference. — Each build reproduced both runs with zero drift. All 538 keys were reconciled and 3,608 tests passed per build. The six native blockers still have 520 additional open fields. [T757](calibration/verification.md#t757-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

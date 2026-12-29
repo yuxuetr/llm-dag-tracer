@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P537–P540](#p537p540-design-and-acceptance) — **0/4 tasks complete** (T788–T791).
+
 [P533–P536](#p533p536-design-and-acceptance) — **4/4 tasks complete** (T784–T787).
 [T787 results](calibration/verification.md#t787-results) — 40 declarations classified
 across six releases, including four inference links. The remaining 70
@@ -4796,6 +4798,50 @@ pretraining_tp and FP8 activation settings when a consumer can be exercised.
 **Progress** — **1/1 engine tasks complete** (T787). **P1**
 
 - [x] **T787** *(DONE)* T785–T786. Enforce family, source, scope and control evidence on the original 291 pointers. Test stale and missing observations and the unrelated Granite width. Replay both builds, compare with T773 and T783, document totals, commands and remaining priorities. — Both builds rejected 1,779 edits each. The original and refreshed matrices yielded identical review items. 70 pointers remain open. [T787](calibration/verification.md#t787-results).
+
+## P537–P540 design and acceptance
+
+Start at `0b94dff` with [70 open declarations](calibration/verification.md#t787-results).
+The current scalar check accepts `"roep"` on Granite Hybrid. Only the literal
+`"rope"` constructs its rotary module. Both upstream builds keep the
+Micro shared projection at 8,192 when intermediate_size changes to 1,024.
+The same edit moves Tiny's routed width from 512 to 1,024. On Mamba 1.4B
+a padding multiple of 16 leaves 50,280 vocabulary rows and a nested
+d_state of 32 leaves 16 state columns.
+
+Validate the Granite switch at the shared input boundary. Reuse the
+decoder audit, full-depth meta constructors and both pinned paths for
+the 22 remaining inputs on these six releases. Require independent
+one-field changes and observable enabled controls for inactive inputs.
+Fail closed on unsupported values, missing evidence or foreign families.
+Keep retained extras separate from verified inference. Preserve the
+T773 denominator and compare both builds with T787 offline. No new
+protocol fields, remote code or model weights. Revisit the Granite
+allowlist when an official implementation consumes another mode.
+
+## P537 — Reject ambiguous Granite Hybrid position settings
+
+**Progress** — **0/1 engine tasks complete** (T788). **P0**
+
+- [ ] **T788** *(TODO)* T787. Reject misspellings and wrong types in loading and comparison including nested text. Preserve omitted, null, rope and the pinned nope mode and leave other families alone.
+
+## P538 — Test Mamba declarations against live consumers
+
+**Progress** — **0/1 engine tasks complete** (T789). **P0**
+
+- [ ] **T789** *(TODO)* T788. Check 15 pointers across rows 61–64. Change fused_add_norm, rms_norm, pad_vocab_size_multiple and empty ssm_cfg individually. Inspect every original norm, residual path, embedding, projection and state width. Keep absent fields absent.
+
+## P539 — Verify Granite Hybrid position and expert controls
+
+**Progress** — **0/1 engine tasks complete** (T790). **P0**
+
+- [ ] **T790** *(TODO)* T788–T789. Check seven pointers on rows 24–25 against the paired paths. Compare disabled and enabled RoPE grids, normalization and shared versus routed widths, including a positive routed control and synthetic corruption.
+
+## P540 — Reconcile the hybrid and recurrent observations
+
+**Progress** — **0/1 engine tasks complete** (T791). **P1**
+
+- [ ] **T791** *(TODO)* T789–T790. Bind typed controls and observed values to the original families and raw declarations. Reject missing, stale and promoted evidence. Replay the 291 pointers and both matrices on locked and source builds, then publish counts and remaining priorities.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

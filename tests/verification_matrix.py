@@ -614,7 +614,9 @@ def checkpoint(case: dict, doc: dict | None, binary: Path, paired: Path | None):
     }
     repo = case["repo"]
     if repo not in (*PAIRED, SMOL, *DEEPSEEK_FP8):
-      reason = unavailable_archive(case)
+      gap = unavailable_archive(case)
+      case["archive_gap"] = gap
+      reason = gap["reason"]
     elif paired is None:
       reason = "archive_not_requested"
     else:

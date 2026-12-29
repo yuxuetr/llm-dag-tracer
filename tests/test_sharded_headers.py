@@ -1297,6 +1297,43 @@ def test_dots1_separate_release(tmp_path):
     reconcile_layout(graph, dict(cfg, num_experts_per_tok=5), archive, coverage, inventory)
 
 
+def test_dots1_late_shard_and_duplicate_owner(tmp_path):
+  _, index, lock = unpack_pair(tmp_path, DOTS)
+  spec = lock["header"]
+  digests = {k: v["sha256"] for k, v in spec["shards"].items()}
+
+  def read(**kwargs):
+    return read_indexed_safetensors(
+      index, index_sha256=spec["sha256"], shard_digests=digests, **kwargs
+    )
+
+  complete = read()
+  assert complete.all_shards_parsed and complete.num_shards == 67
+  assert sum(t.nbytes for t in complete.tensors.values()) == complete.index_total_size
+  last = index.parent / max(digests)
+  original = last.read_bytes()
+  last.unlink()
+  with pytest.raises(ValueError, match=last.name):
+    read()
+  partial = read(allow_partial=True)
+  assert not partial.all_shards_parsed and partial.parsed_shard_names == digests.keys() - {
+    last.name
+  }
+  assert complete.tensors.keys() - partial.tensors.keys() == {
+    k for k, owner in complete.weight_map.items() if owner == last.name
+  }
+  # Give the last shard a second copy of another owner's tensors and a matching digest.
+  first = min(digests)
+  last.write_bytes((index.parent / first).read_bytes())
+  saved = digests[last.name]
+  digests[last.name] = digests[first]
+  with pytest.raises(ValueError, match=f"tensor names.*{last.name}"):
+    read(allow_partial=True)
+  last.write_bytes(original)
+  digests[last.name] = saved
+  assert read() == complete
+
+
 def test_dots1_routing_and_correction_storage(tmp_path):
   from dataclasses import replace
 

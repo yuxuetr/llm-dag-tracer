@@ -1,0 +1,25 @@
+{
+  "repo": "rednote-hilab/dots.llm1.base",
+  "revision": "da55f63a92cbe602f2d8afc04d24b6383b928d9e",
+  "sha256": "981616c106166bae536a32635d9cc42b37a34ca6c82363f186e2221d86cb768e",
+  "listing_sha256": "0e241ebaa34fd77cbca28203270dbc27c02fee3299c70573ff8864d39f8dc12f",
+  "files": {
+    ".gitattributes": 1571,
+    "LICENSE": 1070,
+    "NOTICE": 18843,
+    "README.md": 8300,
+    "config.json": 988,
+    "dots.llm1 LICENSE AGREEMENT": 15341,
+    "generation_config.json": 121,
+    "merges.txt": 1671839,
+    "model.safetensors": 6174895536,
+    "model.safetensors.index.json": 2185232,
+    "new_logo2.png": 12955,
+    "performance.png": 138529,
+    "tokenizer.json": 7030513,
+    "tokenizer_config.json": 4129,
+    "vocab.json": 2776833
+  },
+  "index_sha256": "709cbeb2c162a514819a14c28f73221d5e84195547d26ac7f48593f916d878ba",
+  "header_sha256": "ddfa4c136dee76145f6a41cf33048587bf0715018c2f81cf4e1a9d180a901b82"
+}

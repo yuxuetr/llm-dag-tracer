@@ -1,7 +1,9 @@
 """Audit the original public captures without changing the strict cohort."""
 
 import argparse
+import hashlib
 import json
+import lzma
 import math
 import subprocess
 from collections import Counter
@@ -14,6 +16,7 @@ from operator_gaps import replay
 from test_sharded_headers import (
   DEEPSEEK_FP8,
   DEEPSEEK_MLA,
+  HEADERS,
   PAIRED,
   SMOL,
   full_inventory,
@@ -23,6 +26,7 @@ from test_sharded_headers import (
 
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.repo_probe import (
+  _indexed_members,
   _load_local_safetensors,
   audit_safetensors_against_ir,
   probe_repository,
@@ -587,8 +591,8 @@ def pair_checkpoint(
     return report
 
 
-def unavailable_archive(pin: dict) -> str:
-  """T457 release listings. Reasons apply only to the exact original revision."""
+def unavailable_archive(pin: dict) -> dict:
+  """Keep T457 release listings separate from observed checkpoint inventories."""
   reasons = {
     ("RWKV/rwkv-4-169m-pile", "46bdc280eb97b6141d5d51a935e0c4870ecaefcc"): "no_safetensors",
     (
@@ -603,7 +607,38 @@ def unavailable_archive(pin: dict) -> str:
   key = pin["repo"], pin["revision"]
   if key not in reasons:
     raise ValueError(f"unreviewed missing archive for {key}")
-  return reasons[key]
+  if reasons[key] == "no_safetensors":
+    return {"reason": reasons[key]}
+  root = HEADERS / "unpaired"
+  raw = (root / (pin["repo"].replace("/", "--") + ".json")).read_bytes()
+  listing = read_json_unique(raw)
+  if hashlib.sha256(
+    raw
+  ).hexdigest() != "5510760562ee16cb8e02b13702a34ac9a7a5983d82a514f17b46d4d84677bc0f" or any(
+    pin.get(k) != listing[k] for k in ("repo", "revision", "sha256")
+  ):
+    raise ValueError(f"unreviewed file listing or config for {key}")
+  files = listing["files"]
+  index = lzma.decompress((root / "dots.index.json.xz").read_bytes())
+  if (
+    len(index) != files["model.safetensors.index.json"]
+    or hashlib.sha256(index).hexdigest() != listing["index_sha256"]
+  ):
+    raise ValueError(f"wrong archived index for {key}")
+  declared = read_json_unique(index)
+  owners = declared["weight_map"]
+  shards = _indexed_members(owners).keys()
+  missing = sorted(shards - files.keys())
+  if not missing:
+    raise ValueError(f"no missing shards for {key}")
+  return dict(
+    listing,
+    reason="missing_indexed_shards",
+    indexed_tensors=len(owners),
+    index_total_size=declared["metadata"]["total_size"],
+    listed_shards=sorted(shards & files.keys()),
+    missing_shards=missing,
+  )
 
 
 def audit(
@@ -636,7 +671,8 @@ def audit(
         }[result["inventory"]["status"]]
         rows[pin["repo"]][key] = result
       elif paired is not None:
-        rows[pin["repo"]]["archive_unavailable"] = unavailable_archive(pin)
+        gap = unavailable_archive(pin)
+        rows[pin["repo"]].update(archive_unavailable=gap["reason"], archive_gap=gap)
   return {
     "public": len(rows) + sum(v == "unresolved" for v in excluded.values()),
     "captured": len(rows),

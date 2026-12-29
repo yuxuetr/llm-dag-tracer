@@ -340,7 +340,7 @@ def test_unavailable_archives_require_reviewed_revisions():
     if pin["repo"] not in unavailable_pins(expanded)
     and pin["repo"] not in (*PAIRED, SMOL, *DEEPSEEK_FP8)
   ]
-  assert {p["repo"]: unavailable_archive(p) for p in pins} == {
+  assert {p["repo"]: unavailable_archive(p)["reason"] for p in pins} == {
     "RWKV/rwkv-4-169m-pile": "no_safetensors",
     "nvidia/Nemotron-Mini-4B-Instruct": "no_safetensors",
     "rednote-hilab/dots.llm1.base": "missing_indexed_shards",
@@ -349,6 +349,55 @@ def test_unavailable_archives_require_reviewed_revisions():
     for change in ({"revision": "0" * 40}, {"repo": SMOL}):
       with pytest.raises(ValueError, match="unreviewed"):
         unavailable_archive({**pin, **change})
+
+
+def test_dots_missing_shards_are_bound_to_the_original_listing(tmp_path):
+  import hashlib
+  import lzma
+  import math
+  from collections import Counter
+
+  from checkpoint_cohort import unavailable_archive
+  from test_sharded_headers import DOTS, HEADERS, full_inventory, unpack_pair
+
+  from llm_dag_tracer import verify
+  from llm_dag_tracer.schema import read_json_unique
+
+  pin = next(p for p in load_pins() if p["family"] == "dots1")
+  with pytest.raises(ValueError, match="unreviewed"):
+    unavailable_archive(dict(pin, sha256="0" * 64))
+  gap = unavailable_archive(pin)
+  assert gap["missing_shards"] == [f"model-{i:05}-of-00067.safetensors" for i in range(1, 68)]
+  assert gap["indexed_tensors"] == 24_231 and gap["listed_shards"] == []
+  assert gap["index_total_size"] == 285_548_763_392
+
+  # Same declaration, independent repository. Only use the common config for the expectation.
+  _, control, lock = unpack_pair(tmp_path, DOTS)
+  assert lock["raw_sha256"] == pin["sha256"] and lock["revision"] != pin["revision"]
+  assert control.read_bytes() == lzma.decompress(
+    (HEADERS / "unpaired/dots.index.json.xz").read_bytes()
+  )
+  _, expected = full_inventory(control, DOTS)
+  assert read_json_unique(control.read_bytes())["weight_map"].keys() == expected.keys()
+  assert 2 * sum(math.prod(t[0]) for t in expected.values()) == gap["index_total_size"]
+  raw = lzma.decompress((HEADERS / "unpaired/dots.header.json.xz").read_bytes())
+  assert hashlib.sha256(raw).hexdigest() == gap["header_sha256"]
+  report = verify.compare_header(raw, {k: (shape, dtype) for k, (shape, dtype) in expected.items()})
+  assert Counter(tuple(v) for v in report["issues"].values()) == {
+    ("unexpected",): 165,
+    ("missing",): 24_058,
+    ("shape", "dtype"): 173,
+  }
+  entries = read_json_unique(raw)
+  del entries["__metadata__"]
+  offset = 0
+  for t in sorted(entries.values(), key=lambda v: v["data_offsets"][0]):
+    end = offset + 4 * math.prod(t["shape"])
+    assert t["dtype"] == "F32" and t["data_offsets"] == [offset, end]
+    offset = end
+  assert len(entries) == 338 and offset == report["storage_bytes"]
+  assert offset + 8 + len(raw) == gap["files"]["model.safetensors"]
+  assert unavailable_archive(pin) == gap
 
 
 @pytest.mark.parametrize("expansion,count", [(False, 15), (True, 54)])

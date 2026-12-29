@@ -22542,3 +22542,42 @@ Both forward methods returned 7, 8 and 9 logits positions for inputs of
 those lengths in both environments. This measures synthetic behavior.
 It supplies neither a published limit nor a claim of unlimited context.
 476 original checks remain open.
+
+### T749 results
+
+Row 59 was keyed by ID and revision alone. Changing its raw config hash
+still selected the old reason. Bind the T457 listing to all three values.
+The [unpaired fixtures](../tests/fixtures/headers/unpaired) retain the
+original listing digest, every file name and size, and the original
+index and standalone JSON header compressed with XZ. Against the stored
+Hub response, recompute the Git blob IDs for config and index and compare
+each file size. The two digests match [T423](#t423-results).
+
+The 24,231 entries name `model-00001-of-00067.safetensors` through
+`model-00067-of-00067.safetensors` inclusive. None occur among the
+15 files. The matrix and paired checkpoint audit expose all 67 names
+under `archive_gap.missing_shards`. The declared 285,548,763,392 bytes
+agree with the full expected BF16 inventory including correction buffers.
+No indexed tensor span or physical owner can be observed at this pin.
+All five checks stay unknown.
+
+Run the following in both T747 environments.
+
+```sh
+python -m pytest -q tests/test_verification_matrix.py \
+  tests/test_checkpoint_cohort.py::test_unavailable_archives_require_reviewed_revisions \
+  tests/test_checkpoint_cohort.py::test_dots_missing_shards_are_bound_to_the_original_listing \
+  tests/test_sharded_headers.py::test_dots1_late_shard_and_duplicate_owner \
+  tests/test_sharded_headers.py::test_dots1_separate_release
+```
+
+The unrelated standalone file has 338 contiguous FP32 spans covering
+6,174,857,216 bytes plus 38,320 prefix and header bytes. Every one of
+the 173 overlapping names disagrees in shape and dtype. There are 165
+unexpected and 24,058 missing names. The separate dots-studio control
+rejected a missing final shard and a second copy of the first shard
+even with a matching replacement digest. Restoring it reproduced the
+complete inventory. Both builds passed 38 tests and Pyright. Replaying
+`checkpoint` on rows 39, 58, 59 and 60 against T747 changed only the
+three unpaired cases' diagnostic metadata in `matrix_delta`. All cell
+verdicts stayed fixed. 476 original checks remain open.

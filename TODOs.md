@@ -3,9 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **7/16 tasks complete** (T758–T773).
-The six P0 checks and attention fields are complete. Next check
-expert routing and scaling on the 18 routed releases. Keep new
+[P507–P522](#p507p522-design-and-acceptance) — **8/16 tasks complete** (T758–T773).
+The six P0 checks, attention fields and expert routing are complete.
+Next check recurrent and hybrid inference settings. Keep new
 fields and requests separate from the 476 open at T757.
 
 [P488–P506](#p488p506-design-and-acceptance) — **19/19 tasks complete** (T739–T757).
@@ -4572,9 +4572,9 @@ in [verification.md](calibration/verification.md).
 
 ## P514 — Verify expert routing and scaling per layer
 
-**Progress** — **0/1 engine tasks complete** (T765). **P1**
+**Progress** — **1/1 engine tasks complete** (T765). **P1**
 
-- [ ] **T765** *(TODO)* T764. On the 18 routed releases compare sparse layer placement, expert groups, group budget, scoring, selection method, normalization, routed scale, correction bias and shared expert aggregation to the official modules and both paths. Mutate a group or scale without changing expert counts. Use dense neighbors as controls. Keep actual expert IDs and value-dependent activity unknown on meta inputs.
+- [x] **T765** *(DONE)* T764. On the 18 routed releases compare sparse layer placement, expert groups, group budget, scoring, selection method, normalization, routed scale, correction bias and shared expert aggregation to the official modules and both paths. Mutate a group or scale without changing expert counts. Use dense neighbors as controls. Keep actual expert IDs and value-dependent activity unknown on meta inputs. — Both builds matched 18 schedules and 834 original routers across the two paths. Of 7,672 checks, 52 cover stored values only. All 30 edits were detected. Expert IDs remain unknown. [T765](calibration/verification.md#t765-results).
 
 ## P515 — Verify recurrent and hybrid configuration fields
 

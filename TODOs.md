@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P523–P527](#p523p527-design-and-acceptance) — **0/5 tasks complete** (T774–T778).
+[P523–P527](#p523p527-design-and-acceptance) — **1/5 tasks complete** (T774–T778).
 Validate the inputs to window, rotation and expert schedules on both builds.
 
 [P507–P522](#p507p522-design-and-acceptance) — **16/16 tasks complete** (T758–T773).
@@ -4659,9 +4659,9 @@ verdicts only with new evidence on the affected profiles.
 
 ## P523 — Align raw schedule validation with model loading
 
-**Progress** — **0/1 engine tasks complete** (T774). **P0**
+**Progress** — **1/1 engine tasks complete** (T774). **P0**
 
-- [ ] **T774** *(TODO)* T773. Reject non-boolean Qwen3-MoE switches and malformed SmolLM3 rotation schedules in independent comparisons before cache credit. Reuse loader rules. Test missing, explicit and derived lists, nested scope, conflicting disabled selectors and valid neighboring families.
+- [x] **T774** *(DONE)* T773. Reject non-boolean Qwen3-MoE switches and malformed SmolLM3 rotation schedules in independent comparisons before cache credit. Reuse loader rules. Test missing, explicit and derived lists, nested scope, conflicting disabled selectors and valid neighboring families. — Each build passed 830 tests and rejected 56 single edits through both loading and comparison. [T774](calibration/verification.md#t774-results).
 
 ## P524 — Verify sliding selectors against cache owners
 

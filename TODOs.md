@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P537–P540](#p537p540-design-and-acceptance) — **1/4 tasks complete** (T788–T791).
+[P537–P540](#p537p540-design-and-acceptance) — **2/4 tasks complete** (T788–T791).
 
 [P533–P536](#p533p536-design-and-acceptance) — **4/4 tasks complete** (T784–T787).
 [T787 results](calibration/verification.md#t787-results) — 40 declarations classified
@@ -4827,9 +4827,9 @@ allowlist when an official implementation consumes another mode.
 
 ## P538 — Test Mamba declarations against live consumers
 
-**Progress** — **0/1 engine tasks complete** (T789). **P0**
+**Progress** — **1/1 engine tasks complete** (T789). **P0**
 
-- [ ] **T789** *(TODO)* T788. Check 15 pointers across rows 61–64. Change fused_add_norm, rms_norm, pad_vocab_size_multiple and empty ssm_cfg individually. Inspect every original norm, residual path, embedding, projection and state width. Keep absent fields absent.
+- [x] **T789** *(DONE)* T788. Check 15 pointers across rows 61–64. Change fused_add_norm, rms_norm, pad_vocab_size_multiple and empty ssm_cfg individually. Inspect every original norm, residual path, embedding, projection and state width. Keep absent fields absent. — 15 retained declarations and 30 fresh control graphs per build. 55 pointers remain. [T789](calibration/verification.md#t789-results).
 
 ## P539 — Verify Granite Hybrid position and expert controls
 

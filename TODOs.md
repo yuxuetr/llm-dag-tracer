@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P507–P522](#p507p522-design-and-acceptance) — **2/16 tasks complete** (T758–T773).
+[P507–P522](#p507p522-design-and-acceptance) — **3/16 tasks complete** (T758–T773).
 Strict field queries now check values and planned profiles. Continue
 with configuration and runtime boundaries on the 69 pinned releases.
 Track new checks separately from the 476 open at T757.
@@ -4542,9 +4542,9 @@ in [verification.md](calibration/verification.md).
 
 ## P509 — Inventory raw configuration fields per release
 
-**Progress** — **0/1 engine tasks complete** (T760). **P0**
+**Progress** — **1/1 engine tasks complete** (T760). **P0**
 
-- [ ] **T760** *(TODO)* T759. Bind all 69 original configs to their pins. Enumerate nested paths, aliases, explicit nulls and values by type. Map each path to its existing direct or indirect checks, an uncovered inference claim, or a documented exclusion. Include applicable defaults omitted from the file separately. Report per-model denominators and unmapped keys. Adding an unfamiliar key or dropping a nested field must be visible even if the 18 architecture verdicts stay fixed.
+- [x] **T760** *(DONE)* T759. Bind all 69 original configs to their pins. Enumerate nested paths, aliases, explicit nulls and values by type. Map each path to its existing direct or indirect checks, an uncovered inference claim, or a documented exclusion. Include applicable defaults omitted from the file separately. Report per-model denominators and unmapped keys. Adding an unfamiliar key or dropping a nested field must be visible even if the 18 architecture verdicts stay fixed. — Both builds mapped 2,526 raw leaves with 767 uncovered, no unmapped keys and 681 omitted constructor defaults reported separately. [T760](calibration/verification.md#t760-results).
 
 ## P510 — Distinguish declarations, defaults and observed behavior
 

@@ -23209,3 +23209,54 @@ tensor sizes. No device allocation or trained values were measured.
 The same three test files now pass 72 tests per build, including a
 one-token eviction error at saturation, swapped schedule, restoration
 and out-of-range controls. Pyright, Ruff and whitespace checks passed.
+
+### T763 results
+
+Run `python tests/batched_decode.py matrix.json "$EXPANSION_CACHE" > batched-decode.json`
+on each [T757 archive](#t757-results) with the same build and offline
+caches as [T760](#t760-results). Exit 1 is expected for the current
+releases. Use a fresh full-depth meta state for each batch size 1, 2
+and 3 at each prefix length 7 and 13. With explicit cache and no mask,
+pass the returned state into two successive one-token calls. Inspect
+each output before the next in-place update.
+
+Unfold the verified decode ports by their original layer owners.
+Compare every live state name, shape and dtype, including the extra
+index cache on row 15. At each step with batch B and total history t
+the logical byte count must equal B × (fixed bytes + t × bytes per
+token). All lengths are below the [window boundaries](#t762-results).
+Check logits shape and dtype and each available layer position.
+
+| Result per build | Profiles | Evidence |
+| --- | ---: | --- |
+| Verified | 320 | All six profiles on 53 releases and the two single-row RWKV profiles |
+| Partial | 90 | Rows 20, 24–29, 40, 58, 61–64, 66 and 69 expose one or more position counters as meta tensors. Their values are unavailable |
+| Mismatch | 4 | Row 60 RWKV-4-169M returns [B,B,50277] instead of [B,1,50277] at both steps with B=2 and B=3 for both prefixes |
+| Unsupported | 0 | All 414 profiles returned three observations |
+
+Both builds agreed across the 1,242 observations. Recalculating
+slot counts from the output names and layer multiplicities, and
+bytes from the T757 fixed and per-token counts, reproduced every
+step. Both repeat runs preserved their respective SHA-256 digests.
+
+RWKV exposes five fixed state planes without a cache position counter.
+Matching state sizes cannot establish row independence. Keep both
+original T757 mismatches open. The four failures here are additional
+profiles of the same defect. No numerical claim follows from meta.
+
+Run the [T762 tests](#t762-results) with these additional targets.
+
+```sh
+python -m pytest -q tests/test_batched_decode.py \
+  tests/test_attention_numerics.py::test_greedy_context_boundary \
+  tests/test_attention_numerics.py::test_greedy_boundary_fault \
+  tests/test_upstream.py::test_rwkv_single_token_decode_checks_independent_rows \
+  tests/test_recurrent_numerics.py::test_rwkv_batch_mismatch_is_localized
+```
+
+The combined 97 tests passed per build. A small eager CPU Qwen2
+compared final logits and unpadded K/V at all three calls against
+isolated full prefixes, with zero, one and two leading pads and all
+six row orders. Additional controls detect dropped and stale state,
+wrong dtype, malformed ports and invalid position counters. Pyright
+and Ruff passed.

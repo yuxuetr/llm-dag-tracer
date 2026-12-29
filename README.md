@@ -1190,6 +1190,20 @@ For the six active windows see [the boundary measurements](calibration/verificat
 after decoding one token without a mask. Growth measures logical tensor
 bytes. The meta device provides no measurement of allocated memory.
 
+Run the [batched continuation audit](calibration/verification.md#t763-results)
+with the same pinned inputs. It returns exit 1 when any request is
+partial, unsupported or mismatched. Inspect the JSON even on exit 1.
+
+```sh
+python tests/batched_decode.py matrix.json "$EXPANSION_CACHE" > batched-decode.json
+```
+
+Each `profiles` entry records a prefill and two one-token steps.
+`steps[].meta_counters` lists layers whose position cannot be read
+on meta. RWKV uses fixed state planes without a cache position API.
+The audit checks structure and logical bytes. Numerical comparisons
+use separate, small CPU models.
+
 For rotary scaling, `scope: effective` describes what the installed
 model uses on the two recorded profiles. Inspect `input` to distinguish
 an explicit null from an omitted key. The original comparison remains

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P599–P603](#p599p603-design-and-acceptance) — **3/5 tasks complete** (T850–T854).
+[P599–P603](#p599p603-design-and-acceptance) — **4/5 tasks complete** (T850–T854).
 
 [P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
@@ -5592,9 +5592,9 @@ limits and cold-start controls. No new wire format or upstream edits.
 
 ## P602 — Identify native decode position ownership
 
-**Progress** — **0/1 engine tasks complete** (T853). **P1**
+**Progress** — **1/1 engine tasks complete** (T853). **P1**
 
-- [ ] **T853** *(TODO)* T852. Hold padded token IDs and masks fixed across R,R,A,R and A,R,R,R. Observe each original cache slot, default length and actual block positions. Compare implicit, absolute and row-local timing with fresh prefixes. Test wrong counters and positions. Recheck the one-token native limit.
+- [x] **T853** *(DONE)* T852. Hold padded token IDs and masks fixed across R,R,A,R and A,R,R,R. Observe each original cache slot, default length and actual block positions. Compare implicit, absolute and row-local timing with fresh prefixes. Test wrong counters and positions. Recheck the one-token native limit. — Both builds passed 720 observed-position comparisons. Only the recurrent-first control reset implicit decode positions. [T853](calibration/verification.md#t853-results).
 
 ## P603 — Reconcile sparse and numerical validation
 

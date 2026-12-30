@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -11,7 +10,7 @@ import torch
 import transformers
 from config_inventory import pinned_cases, read_config
 from huggingface_hub.constants import HF_HUB_CACHE
-from matrix_report import view
+from matrix_report import decode_slots, view
 from recurrent_numerics import native_states
 
 from llm_dag_tracer.causal_inventory import full_model
@@ -19,44 +18,18 @@ from llm_dag_tracer.schema import read_json_unique
 
 
 def expected_slots(owners: list[int], inputs: list, outputs: list) -> dict:
-  """Unfold ports by original owner. Only sequence axes may grow."""
-
-  def ports(specs, prefix):
-    found = {}
-    for spec in specs:
-      if not spec["name"].startswith(prefix):
-        continue
-      name = spec["name"].removeprefix(prefix)
-      if name in found or spec["shape"][0] != 1:
-        raise ValueError(f"duplicate or non-unit port {name}")
-      found[name] = spec
-    return found
-
-  before, after = ports(inputs, "past_"), ports(outputs, "present_")
-  if not before or before.keys() != after.keys():
-    raise ValueError("incomplete decode state pair")
+  """Translate graph roles into the names exposed by the native cache."""
   slots = {}
-  for name, spec in before.items():
-    m = re.fullmatch(
-      r"(key|value|kv_latent|k_rope|indexer|conv|recurrent)_([0-9]+)(_[0-9]+)?", name
-    )
-    if m is None or int(m[2]) not in owners:
-      raise ValueError(f"unbound cache port {name}")
-    kind = {"kv_latent": "key", "k_rope": "value"}.get(m[1], m[1])
-    shape = spec["shape"].copy()
-    growth = kind not in ("conv", "recurrent")
-    if growth:
-      if shape[-2] != 13:
-        raise ValueError(f"wrong history for {name}")
-      shape[-2] += 1
-    if shape != after[name]["shape"] or spec["dtype"] != after[name]["dtype"]:
-      raise ValueError(f"wrong handoff for {name}")
-    for i, representative in enumerate(owners):
-      if representative == int(m[2]):
-        live = f"{kind}_{i}{m[3] or ''}"
-        if live in slots:
-          raise ValueError(f"multiple owners of {live}")
-        slots[live] = (shape, spec["dtype"], growth)
+  for i, ports in enumerate(decode_slots(owners, inputs, outputs)):
+    for role, spec in ports.items():
+      if role.startswith("recurrent_"):
+        live = f"recurrent_{i}_{role.removeprefix('recurrent_')}"
+      else:
+        kind = {"kv_latent": "key", "k_rope": "value"}.get(role, role)
+        live = f"{kind}_{i}"
+      if live in slots:
+        raise ValueError(f"multiple owners of {live}")
+      slots[live] = spec
   return slots
 
 

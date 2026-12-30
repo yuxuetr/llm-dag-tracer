@@ -28084,3 +28084,26 @@ or adding an inapplicable duplicate for each of the three hidden
 fields rejected 414 cases each. Restoring the evidence reproduced
 every original result. Balanced substitutions still require
 comparison with the graph ports.
+
+### T883 results
+
+All four `-k cache_growth` cases failed on 88ed81a. The shared
+`decode_slots` routine now pairs each public past port with a
+present port of the same dtype and checks the one-step transition.
+For each original layer, sum heads times width for growing rank-four
+ports and the last dimension for rank-three ungrouped index keys.
+Multiply each contribution by its own element size for byte growth.
+Only the pinned 13 to 14 token step is covered. The 25 MLP layers
+in NVIDIA-Nemotron-Nano-9B-v2 correctly have no cache. RWKV and
+Zamba use unfolded owners. The batched decoder still translates
+compressed key and RoPE roles to the native key and value names.
+
+Both builds passed 21 focused cases including all batched decode
+tests. Repeat the [T882](#t882-results) filtered checks on each
+matrix and include `total_bytes_per_token`. All 207 clean queries
+passed. Move one element from a maximum rate to its neighbor
+without changing the total. All 189 queries on the 63 models with
+positive growth failed. Delete, duplicate or resize the first cache
+port on each side separately. All 1,242 queries failed on the
+selected field. Restoring the original evidence recovered all
+results. The six linear models have zero token growth.

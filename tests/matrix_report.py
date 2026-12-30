@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -10,7 +11,7 @@ from evidence_drift import matrix_delta
 from generative_cohort import PUBLIC_REQUESTS, RWKV_BATCHES
 
 from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
-from llm_dag_tracer.verify import _DECLARATIONS, _same_value
+from llm_dag_tracer.verify import _CACHE_BYTES, _DECLARATIONS, _same_value
 
 
 def canonical(value):
@@ -396,10 +397,89 @@ def trace_dtype(case: dict, request: dict) -> str | None:
   return None
 
 
+def decode_slots(owners: list[int], inputs: list, outputs: list) -> list[dict]:
+  """Expand the public one-token handoff, preserving the original port roles."""
+
+  def ports(specs, prefix):
+    found = {}
+    for spec in specs:
+      if not isinstance(spec, dict) or not nonblank(spec.get("name")):
+        raise ValueError("invalid decode tensor")
+      if not spec["name"].startswith(prefix):
+        continue
+      name = spec["name"].removeprefix(prefix)
+      shape, dtype = spec.get("shape"), spec.get("dtype")
+      if (
+        name in found
+        or not isinstance(shape, list)
+        or len(shape) < 2
+        or any(type(d) is not int or not 0 < d < 2**64 for d in shape)
+        or shape[0] != 1
+        or not isinstance(dtype, str)
+        or dtype not in _CACHE_BYTES
+      ):
+        raise ValueError(f"invalid or duplicate port {name}")
+      found[name] = shape, dtype
+    return found
+
+  before, after = ports(inputs, "past_"), ports(outputs, "present_")
+  if not before or before.keys() != after.keys():
+    raise ValueError("incomplete decode state pair")
+  slots = {i: {} for i in owners}
+  for name, (shape, dtype) in before.items():
+    m = re.fullmatch(
+      r"(key|value|kv_latent|k_rope|indexer|conv|recurrent)_(0|[1-9][0-9]*)(_[0-9]+)?", name
+    )
+    if m is None or int(m[2]) not in slots:
+      raise ValueError(f"unbound cache port {name}")
+    role, owner, suffix = m[1], int(m[2]), m[3] or ""
+    growth = role not in ("conv", "recurrent")
+    expected = shape.copy()
+    if growth:
+      rank = 3 if role == "indexer" else 4
+      if suffix or len(shape) != rank or shape[-2] != PUBLIC_REQUESTS[1]["cache_len"]:
+        raise ValueError(f"wrong history for {name}")
+      expected[-2] += 1
+    if after[name] != (expected, dtype):
+      raise ValueError(f"wrong handoff for {name}")
+    slots[owner][role + suffix] = (expected, dtype, growth)
+  return [slots[i] for i in owners]
+
+
+def cache_growth(layers: list, slots: list[dict]) -> tuple[list[int], int]:
+  """Cross-check the layer schedule, including layers that legitimately have no state."""
+  kv, mla = {"key", "value"}, {"kv_latent", "k_rope"}
+  recurrent = {"conv", "recurrent"}
+  numbered = {f"recurrent_{i}" for i in range(5)}
+  allowed = {
+    "full_attention": (kv, mla),
+    "sliding_attention": (kv,),
+    "indexed_attention": (mla | {"indexer"},),
+    "conv": ({"conv"},),
+    "linear_attention": (recurrent, numbered),
+    "linear_attention_layer0": (numbered,),
+    "hybrid": (kv | recurrent,),
+    "mlp": (set(),),
+  }
+  rates, size = [], 0
+  for kind, ports in zip(layers, slots, strict=True):
+    if not isinstance(kind, str) or ports.keys() not in allowed.get(kind, ()):
+      raise ValueError("unverified cache layout")
+    rate = 0
+    for shape, dtype, growth in ports.values():
+      if growth:
+        # Only the penultimate axis grows. Each index key contributes once.
+        width = math.prod(shape[1:-2]) * shape[-1]
+        rate += width
+        size += width * _CACHE_BYTES[dtype]
+    rates.append(rate)
+  return rates, size
+
+
 def backed_cache(case: dict, row: dict) -> bool:
   """Validate public decode counts against evidence outside the selected field."""
   elements = ("per_layer_elems_per_token", "total_elems_per_token")
-  if case["cohort"] != "public" or row["field"] not in elements:
+  if case["cohort"] != "public" or row["field"] not in (*elements, "total_bytes_per_token"):
     return True
   request = PUBLIC_REQUESTS[1]
   dtype = trace_dtype(case, request)
@@ -409,14 +489,20 @@ def backed_cache(case: dict, row: dict) -> bool:
   trace = "/components/0/traces/0/"
 
   def read(group, key, unit, path, source, *sources):
-    hits = [c for c in case["cells"] if c["group"] == group and c["field"] == key]
+    hits = [
+      c
+      for c in case["cells"]
+      if c["group"] == group
+      and c["field"] == key
+      and (group != "trace" or c["profile"].get("mode") == "decode")
+    ]
     if len(hits) != 1:
       return None
     cell = hits[0]
     checks = cell.get("comparisons")
     if (
       cell["component"] != "text"
-      or not _same_value(cell["profile"], decode if group == "cache" else {}, "")
+      or not _same_value(cell["profile"], decode if group in ("cache", "trace") else {}, "")
       or cell["status"] != "verified"
       or cell.get("reason")
       or cell.get("unit") != unit
@@ -424,7 +510,7 @@ def backed_cache(case: dict, row: dict) -> bool:
       or len(checks) != 1
       or not backed_match(cell, checks[0])
       or checks[0]["pointer"] != path
-      or checks[0]["source"] != source
+      or (source is not None and checks[0]["source"] != source)
       or any(s not in checks[0]["evidence"]["sources"] for s in sources)
     ):
       return None
@@ -450,30 +536,68 @@ def backed_cache(case: dict, row: dict) -> bool:
     "framework:AutoModelForCausalLM",
     {"kind": "graph", "locator": "layer_folding"},
   )
-  rates, total = (
-    read(
+
+  def measurement(field, unit):
+    return read(
       "cache",
       field,
-      "elements",
+      unit,
       trace + "cache/" + field,
       "framework_model:check_cache_step",
       {"kind": "derived", "locator": "summary.kv_cache"},
     )
-    for field in elements
+
+  layers = read(
+    "architecture",
+    "layer_types",
+    "schedule",
+    "/components/0/layers",
+    None,
+    {"kind": "graph", "locator": "layer_folding"},
   )
-  return (
+  folded = read(
+    "trace",
+    "folded",
+    "boolean",
+    trace + "folded",
+    "/components/0/layers",
+    {"kind": "graph", "locator": "layer_folding.folded"},
+  )
+  rates, total = (measurement(field, "elements") for field in elements)
+  if not (
     type(depth) is int
     and depth > 0
     and isinstance(owners, list)
     and len(owners) == depth
     and all(type(i) is int for i in owners)
     and list(dict.fromkeys(owners)) == list(range(len(set(owners))))
+    and type(folded) is bool
+    and (folded or owners == list(range(depth)))
+    and isinstance(layers, list)
+    and len(layers) == depth
+    and read("trace", "dtype", "dtype", trace + "dtype", "GraphIR") == dtype
     and isinstance(rates, list)
     and len(rates) == depth
     and all(type(n) is int and 0 <= n < 2**64 for n in rates)
     and type(total) is int
     and total == sum(rates) < 2**64
+  ):
+    return False
+  inputs, outputs = (
+    read("trace", key, "tensors", trace + key, "GraphIR", {"kind": "graph", "locator": key})
+    for key in ("inputs", "outputs")
   )
+  if not isinstance(inputs, list) or not isinstance(outputs, list):
+    return False
+  try:
+    expanded, size = cache_growth(layers, decode_slots(owners, inputs, outputs))
+  except ValueError:
+    return False
+  if row["field"] == "total_bytes_per_token":
+    value = measurement(row["field"], "bytes")
+    if type(value) is not int or value != size or size >= 2**64:
+      return False
+  return rates == expanded
 
 
 def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:

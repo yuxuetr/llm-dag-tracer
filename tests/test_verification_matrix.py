@@ -1526,6 +1526,7 @@ def cache_matrix():
   for key, value, unit in (
     ("per_layer_elems_per_token", [8, 0, 8], "elements"),
     ("total_elems_per_token", 16, "elements"),
+    ("total_bytes_per_token", 32, "bytes"),
   ):
     add(
       "cache",
@@ -1536,6 +1537,35 @@ def cache_matrix():
       "framework_model:check_cache_step",
       {"kind": "derived", "locator": "summary.kv_cache"},
     )
+  add(
+    "architecture",
+    "layer_types",
+    ["full_attention", "linear_attention", "full_attention"],
+    "schedule",
+    "/components/0/layers",
+    "/layer_types",
+    {"kind": "graph", "locator": "layer_folding"},
+  )
+  add(
+    "trace",
+    "folded",
+    True,
+    "boolean",
+    trace + "folded",
+    "/components/0/layers",
+    {"kind": "graph", "locator": "layer_folding.folded"},
+  )
+  for key, prefix, length in (("inputs", "past_", 13), ("outputs", "present_", 14)):
+    ports = [
+      {"name": prefix + role, "shape": shape, "dtype": dtype}
+      for role, shape, dtype in (
+        ("key_0", [1, 1, length, 4], "bfloat16"),
+        ("value_0", [1, 1, length, 4], "bfloat16"),
+        ("conv_1", [1, 4, 3], "bfloat16"),
+        ("recurrent_1", [1, 2, 4], "float32"),
+      )
+    ]
+    add("trace", key, ports, "tensors", trace + key, "GraphIR", {"kind": "graph", "locator": key})
   return data, {row["field"]: row for row in rows}
 
 
@@ -1599,6 +1629,106 @@ def test_filtered_cache_elements_require_unique_evidence(key):
   assert view(data, field="total_elems_per_token")["totals"] == clean["totals"]
   case.update(cohort="public", cells=[*others, row])
   assert view(data, field="total_elems_per_token") == clean
+
+
+def replace_cache_value(cells, key, value):
+  cells[key]["comparisons"][0].update(expected=value, observed=value)
+
+
+@pytest.mark.parametrize(
+  "field", ["total_elems_per_token", "per_layer_elems_per_token", "total_bytes_per_token"]
+)
+def test_cache_growth_from_graph_ports(field):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  opts: dict = {
+    "model": "org/a",
+    "group": "cache",
+    "field": field,
+    "require_field": ["cache." + field],
+  }
+  clean = view(data, **opts)
+  assert not clean["failures"]
+  for key, value in (
+    ("per_layer_elems_per_token", [7, 0, 9]),
+    ("representative", [0, 1, 1]),
+    ("layer_types", ["full_attention"] * 3),
+    ("folded", False),
+  ):
+    check = cells[key]["comparisons"][0]
+    original = check["observed"]
+    replace_cache_value(cells, key, value)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+    replace_cache_value(cells, key, original)
+  for key in ("inputs", "outputs", "layer_types", "folded", "dtype"):
+    row = cells[key]
+    check = row["comparisons"][0]
+    for bad in ([], [dict(check, pointer="/components/0/traces/1/" + key)], [check, check]):
+      row["comparisons"] = bad
+      with pytest.raises(ValueError, match="evidence"):
+        view(data, **opts)
+    row["comparisons"] = [check]
+  for key in ("inputs", "outputs"):
+    ports = cells[key]["comparisons"][0]["observed"]
+    for bad in (
+      ports[1:],
+      [*ports, ports[0]],
+      [None],
+      [dict(ports[0], dtype="float32"), *ports[1:]],
+      [dict(ports[0], shape=[True, 1, 13, 4]), *ports[1:]],
+      [dict(ports[0], shape=[1, 1, 12, 4]), *ports[1:]],
+      [dict(ports[0], shape=[1]), *ports[1:]],
+    ):
+      replace_cache_value(cells, key, bad)
+      with pytest.raises(ValueError, match="evidence"):
+        view(data, **opts)
+    replace_cache_value(cells, key, ports)
+  assert view(data, **opts) == clean
+
+
+def test_cache_growth_unfolded_indexer_and_inactive_layer():
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  replace_cache_value(cells, "representative", [0, 1, 2])
+  replace_cache_value(cells, "folded", False)
+  replace_cache_value(cells, "layer_types", ["indexed_attention", "mlp", "full_attention"])
+  for key, prefix, n in (("inputs", "past_", 13), ("outputs", "present_", 14)):
+    replace_cache_value(
+      cells,
+      key,
+      [
+        {"name": prefix + role, "shape": shape, "dtype": "bfloat16"}
+        for role, shape in (
+          ("kv_latent_0", [1, 1, n, 8]),
+          ("k_rope_0", [1, 1, n, 2]),
+          ("indexer_0", [1, n, 4]),
+          ("kv_latent_2", [1, 1, n, 8]),
+          ("k_rope_2", [1, 1, n, 2]),
+        )
+      ],
+    )
+  replace_cache_value(cells, "per_layer_elems_per_token", [14, 0, 10])
+  replace_cache_value(cells, "total_elems_per_token", 24)
+  replace_cache_value(cells, "total_bytes_per_token", 48)
+  opts: dict = {
+    "field": "total_bytes_per_token",
+    "model": "org/a",
+    "require_field": ["cache.total_bytes_per_token"],
+  }
+  assert not view(data, **opts)["failures"]
+  for bad in (40, 49, 48.0, True, -1, 2**64):
+    replace_cache_value(cells, "total_bytes_per_token", bad)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+  replace_cache_value(cells, "total_bytes_per_token", 48)
+  replace_cache_value(
+    cells, "layer_types", ["indexed_attention", "full_attention", "full_attention"]
+  )
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **opts)
 
 
 def measured_compute(key, value, unit, kind, locator):

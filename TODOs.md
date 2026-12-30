@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P647–P651](#p647p651-design-and-acceptance) — **2/5 tasks complete** (T898–T902).
+[P647–P651](#p647p651-design-and-acceptance) — **3/5 tasks complete** (T898–T902).
 
 [P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
 
@@ -6181,9 +6181,9 @@ the unresolved fields against the pinned offline inputs only.
 
 ## P649 — Check convolution weight views
 
-**Progress** — **0/1 engine tasks complete** (T900). **P0**
+**Progress** — **1/1 engine tasks complete** (T900). **P0**
 
-- [ ] **T900** *(TODO)* T899. Verify direct convolution parameters and depthwise views in both graph and forward. Reject a different layer, missing source and changed layout. Cover biased and bias-free paths.
+- [x] **T900** *(DONE)* T899. Verify direct convolution parameters and depthwise views in both graph and forward. Reject a different layer, missing source and changed layout. Cover biased and bias-free paths. — Both builds rejected six live substitutions plus graph edits and passed 19 focused cases. [T900](calibration/verification.md#t900-results).
 
 ## P650 — Verify live residual and rotary producers
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P636](#p636--check-direct-layer-map-queries) — **0/1 tasks complete** (T887).
+[P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
 
 [P635](#p635--verify-public-request-and-logits-ports) — **1/1 tasks complete** (T886).
 
@@ -6005,7 +6005,7 @@ to the independent graph replay.
 
 ## P636 — Check direct layer map queries
 
-**Progress** — **0/1 engine tasks complete** (T887). **P0**
+**Progress** — **1/1 engine tasks complete** (T887). **P0**
 
 At febb201 replacing the first owner with one failed all 69 public
 cache checks per build but passed all 69 direct layer queries.
@@ -6016,4 +6016,4 @@ witnesses. Do not require cache counts to read an independent layer
 map. Distinguishing equal-shaped parameter layouts still needs
 the original graphs and official model.
 
-- [ ] **T887** *(TODO)* T886. Apply layer checks to filtered public representative queries. Verify shared layer type, dense owner order, both folding flags, original depth and identity when unfolded. Recheck prior matrices, edits and restored results.
+- [x] **T887** *(DONE)* T886. Apply layer checks to filtered public representative queries. Verify shared layer type, dense owner order, both folding flags, original depth and identity when unfolded. Recheck prior matrices, edits and restored results. — Each build preserved all 69 maps and rejected 690 edits per matrix. All 4,312 distinct Python tests passed. [T887](calibration/verification.md#t887-results).

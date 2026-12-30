@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P646](#p646--bind-bias-operands-to-registered-parameters) — **0/1 tasks complete** (T897).
+
 [P642–P645](#p642p645-design-and-acceptance) — **4/4 tasks complete** (T893–T896).
 
 [P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
@@ -6127,3 +6129,19 @@ Use only the existing offline public pairs and synthetic controls.
 **Progress** — **1/1 engine tasks complete** (T896). **P1**
 
 - [x] **T896** *(DONE)* T893–T895. Recalculate each public path from observed calls in both builds. Compare per-operator, function and comparison counts, mutation controls and restored reports. Replay the historical matrix, check regression suites and record remaining evidence gaps. — Each build matched all explicit subtotals, rejected 8,892 edits and passed 4,335 Python and 93 Rust tests. [T896](calibration/verification.md#t896-results).
+
+## P646 — Bind bias operands to registered parameters
+
+**Progress** — **0/1 engine tasks complete** (T897). **P0**
+
+[T896](calibration/verification.md#t896-results) accepted swapping
+equal-size key and value biases in the model and convolution bias
+references in the graph. All 4,650 public biased calls in each
+build used a registered bias. Match the relative parameter path
+inside the actual module with the path in the representative graph.
+Reject a missing or unrelated parameter. Keep the graph and model
+checks independent. Preserve valid folded calls, tied parameters,
+the root head and Mamba's convolution weight views. Restrict this
+check to the direct bias evidence observed here.
+
+- [ ] **T897** *(TODO)* T896. Reject same-shape parameter swaps at the functional and graph boundaries. Check both request modes, restore inputs and replay the public calls in both builds without changing the reported work.

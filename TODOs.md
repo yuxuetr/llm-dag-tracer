@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P647–P651](#p647p651-design-and-acceptance) — **0/5 tasks complete** (T898–T902).
+
 [P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
 
 [P642–P645](#p642p645-design-and-acceptance) — **4/4 tasks complete** (T893–T896).
@@ -6145,3 +6147,52 @@ the root head and Mamba's convolution weight views. Restrict this
 check to the direct bias evidence observed here.
 
 - [x] **T897** *(DONE)* T896. Reject same-shape parameter swaps at the functional and graph boundaries. Check both request modes, restore inputs and replay the public calls in both builds without changing the reported work. — Each build rejected 548 new bias edits and all 8,892 prior controls. The 138 compute paths reproduced unchanged. [T897](calibration/verification.md#t897-results).
+
+
+## P647–P651 design and acceptance
+
+At `f90b16c`, both builds accepted swapped Qwen2 key/value and
+gate/up weights, an unrelated output table, a repeated residual
+input and exchanged rotary tables. Neither the tensor sizes nor the
+per-module FLOPs changed. The [T897 recommendations](calibration/verification.md#priorities-after-t897)
+call for independent evidence from the original layers.
+
+Use the existing meta forward and graph paths. Each build observed
+31,526 Linear calls, 1,668 router projections (640 with converted
+weights) and 1,144 Conv1d views across 69 public pairs. Check the
+registered object or its demonstrated transformation at the point
+of use. Exercise a late original layer behind a folded representative,
+an equal-cost substitution, missing evidence and restoration.
+Check live skip and angle producers only on supported paths. Preserve
+GraphIR, Model Evidence, public counts and partial coverage. Recheck
+the unresolved fields against the pinned offline inputs only.
+
+## P647 — Bind direct projection weights
+
+**Progress** — **0/1 engine tasks complete** (T898). **P0**
+
+- [ ] **T898** *(TODO)* T897. Require the original Linear parameter in biased and bias-free calls, including the tied head and cold RWKV rescaling. Reject same-size substitutions in prefill and decode.
+
+## P648 — Verify functional router weights
+
+**Progress** — **0/1 engine tasks complete** (T899). **P0**
+
+- [ ] **T899** *(TODO)* T898. Trace direct and converted router operands to their registered owner. Match effective shapes, dtypes and multiplicity even without bias. Reject a replaced cast source and broken graph conversion.
+
+## P649 — Check convolution weight views
+
+**Progress** — **0/1 engine tasks complete** (T900). **P0**
+
+- [ ] **T900** *(TODO)* T899. Verify direct convolution parameters and depthwise views in both graph and forward. Reject a different layer, missing source and changed layout. Cover biased and bias-free paths.
+
+## P650 — Verify live residual and rotary producers
+
+**Progress** — **0/1 engine tasks complete** (T901). **P1**
+
+- [ ] **T901** *(TODO)* T900. Reproduce the late Qwen2 duplicate skip and reversed angle tables independently of graph edits. Check the original operands at consumption and document the supported scope and exclusions.
+
+## P651 — Reconcile both public replays
+
+**Progress** — **0/1 engine tasks complete** (T902). **P1**
+
+- [ ] **T902** *(TODO)* T898–T901. Reconcile observed calls with the frozen pairs, rerun mutation and restoration controls, compare matrix and compute artifacts, check the regression suites and record which unresolved fields have new evidence.

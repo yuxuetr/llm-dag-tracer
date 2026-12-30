@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P599–P603](#p599p603-design-and-acceptance) — **4/5 tasks complete** (T850–T854).
 
-[P604](#p604--check-the-request-metadata-used-in-trace-comparisons) — **0/1 tasks complete** (T855).
+[P604](#p604--check-the-request-metadata-used-in-trace-comparisons) — **1/1 tasks complete** (T855).
 
 [P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
@@ -5600,7 +5600,7 @@ limits and cold-start controls. No new wire format or upstream edits.
 
 ## P604 — Check the request metadata used in trace comparisons
 
-**Progress** — **0/1 engine tasks complete** (T855). **P0**
+**Progress** — **1/1 engine tasks complete** (T855). **P0**
 
 Run before T854. In both builds at b9380d6, overriding the Qwen3
 example's batch size, sequence length, dtype or folding evidence
@@ -5608,7 +5608,7 @@ with an unknown entry still passed strict replay. Check the inputs
 to each formula separately. Preserve independent counts, explicit
 port conflicts and non-strict handling of incomplete evidence.
 
-- [ ] **T855** *(TODO)* T850–T853. Require the request metadata consumed by causal port, state and storage comparisons. Exercise missing child evidence, clean restoration and single contradictions in both modes.
+- [x] **T855** *(DONE)* T850–T853. Require the request metadata consumed by causal port, state and storage comparisons. Exercise missing child evidence, clean restoration and single contradictions in both modes. — Both builds passed nine request cases and preserved separate port conflicts. [T855](calibration/verification.md#t855-results).
 
 ## P603 — Reconcile sparse and numerical validation
 

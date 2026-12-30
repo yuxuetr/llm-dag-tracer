@@ -27838,3 +27838,75 @@ rejected. The clean matrices retained 134 folded and four unrolled
 public profiles. Reference and operator-reference cases lack the
 separate public folding observation and still use internal compute
 consistency checks.
+
+### T873 results
+
+**Environment and inputs.** Reuse the [T867](#t867-results) offline
+setup. Python 3.12.9, Torch 2.15.0 and Diffusers 0.43.0 ran with
+Transformers 5.26.0 and local 5.28.0.dev0 at clean revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All counts below are per
+build. No weights were downloaded or remote model code executed.
+[T845 discovery](#t845-results) still found no RecurrentGemma entry
+in the 20 original pins, 56 expansion pins, 85 readable Hub configs,
+56 mirrored configs or three fixture configs. These sets overlap.
+One Hub config was unreadable.
+
+**Numerical and CLI controls.** Run `python tests/gemma_numerics.py`
+twice and compare the JSON files byte for byte. Removing only
+`reduced_attention.odd_profiles` and `greedy.staggered_profiles`
+and serializing with sorted keys, two-space indentation and a final
+newline reproduced T867. The new [precision](#t871-results) and
+[staggered stop](#t872-results) profiles are synthetic. The original
+114 exports still matched exactly. All 54 FP32 scan comparisons met
+the FP32 threshold and all 108 lower-precision comparisons exceeded
+it. The original 42 greedy requests retained 12 stale steps. The
+width-48 one-token cold start still failed. Two tokens restored the
+768-byte fixed state measurement for the T867 alternating fixture.
+
+The T852 sparse, T859 grouped and T861 FP32 reports matched T867
+byte for byte. All 60 edits in the 20 grouped comparisons were
+detected. The T847 CLI controls passed 256 runtime comparisons
+across 12 export pairs. They detected 448 changed ports, 112
+missing states, 50 storage edits and 60 position edits.
+
+**Public coverage.** Rebuild using the [T817 commands](#t817-results)
+with the frozen T773 inputs. Both matrices and compute reports matched
+T867 byte for byte. After [T874](#t874-results), [T875](#t875-results)
+and [T876](#t876-results), repeat the public summary command. Both
+summaries matched T773. The three matrix generations each preserved
+552 clean filtered queries and rejected 2,872 inconsistent queries.
+The gated release remains excluded. Of 75 public models, 69 passed
+the native path and zero have every applicable field verified.
+The [six native blockers](#t854-results) remain. The verified count
+is 5,300 of 6,296 across all 75 or 5,197 of 5,673 across the 69.
+
+Among the latter, 414 compute fields remain partial and 36 still lack
+kernel costs. All 36 include topk, two also include searchsorted and
+one includes index_put_. Each lacks measured FLOPs. The other 26
+open cells are 15 missing checkpoint observations across RWKV,
+Nemotron Mini and dots.llm1, three DeepSeek index size conflicts,
+one SmolLM storage dtype mismatch, five Mamba-family context limits
+and two RWKV batch shape mismatches.
+
+**Regression.** The [T823 groups](#t823-results) and separate Gloo
+case passed 4,269 unique Python tests, exactly matching collection.
+Use the last run of the 105 matrix tests in place of their earlier
+batch entries. The warning guard accepted 18 reviewed warnings.
+Ruff lint and format passed for 106 files and Pyright passed for
+src and tests in both environments. All 93 offline Rust CLI and
+PyO3 tests passed with existing macOS SDK warnings. Check the 12
+local reports with `shasum -a 256 --check SHA256SUMS` in the ignored
+directory `out/verification-matrix/t873`.
+
+#### Priorities after T873
+
+1. Give new pinned evidence priority over further synthetic breadth.
+   Recheck missing shard headers and context declarations if a new
+   local snapshot supplies them. Preserve the independent index
+   conflicts and the [T818 limits](#priorities-after-t818) on RWKV,
+   backend measurements, execution topology and FP8.
+2. For matrix review, compare consistent substitutions against an
+   independently trusted baseline or the original graphs. Replacing
+   every supporting row together cannot be detected by local
+   consistency checks alone. Keep the numerical drift and the
+   single-token initialization failure visible on framework updates.

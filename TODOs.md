@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P637–P640](#p637p640-design-and-acceptance) — **1/4 tasks complete** (T888–T891).
+[P637–P640](#p637p640-design-and-acceptance) — **2/4 tasks complete** (T888–T891).
 
 [P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
 
@@ -6048,9 +6048,9 @@ measurements. Preserve both build-specific paths and the T885 outputs.
 
 ## P638 — Count explicit functions on original layers
 
-**Progress** — **0/1 engine tasks complete** (T889). **P0**
+**Progress** — **1/1 engine tasks complete** (T889). **P0**
 
-- [ ] **T889** *(TODO)* T888. Check SiLU, GELU, ReLU, sigmoid, tanh and explicit rotary and exponential calls against full execution. Reject changed modes and late-layer omissions. Require the original owner multiplicity on all expanded scalar subtotals, including work outside the stack.
+- [x] **T889** *(DONE)* T888. Check SiLU, GELU, ReLU, sigmoid, tanh and explicit rotary and exponential calls against full execution. Reject changed modes and late-layer omissions. Require the original owner multiplicity on all expanded scalar subtotals, including work outside the stack. — Each build matched 22,364 additional calls and rejected 1,815 edits across 138 paths. [T889](calibration/verification.md#t889-results).
 
 ## P639 — Check normalization and reduction calls
 

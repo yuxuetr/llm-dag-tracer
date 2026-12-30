@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P568–P572](#p568p572-design-and-acceptance) — **2/5 tasks complete** (T819–T823).
+[P568–P572](#p568p572-design-and-acceptance) — **3/5 tasks complete** (T819–T823).
 
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
@@ -5214,9 +5214,9 @@ until a changed implementation or independent observations are available.
 
 ## P570 — Recompute the recurrent block token by token
 
-**Progress** — **0/1 engine tasks complete** (T821). **P0**
+**Progress** — **1/1 engine tasks complete** (T821). **P0**
 
-- [ ] **T821** *(TODO)* T820. Independently evaluate depthwise convolution, grouped gates, resets, accumulator and output in FP64. Verify tails and updates over prefill and two steps, including unequal widths and damaged or absent states.
+- [x] **T821** *(DONE)* T820. Independently evaluate depthwise convolution, grouped gates, resets, accumulator and output in FP64. Verify tails and updates over prefill and two steps, including unequal widths and damaged or absent states. — 57 numerical comparisons passed and six faults were detected per build. [T821](calibration/verification.md#t821-results).
 
 ## P571 — Separate padding and precision effects from export errors
 

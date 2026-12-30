@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P635](#p635--verify-public-request-and-logits-ports) — **0/1 tasks complete** (T886).
+
 [P631–P634](#p631p634-design-and-acceptance) — **4/4 tasks complete** (T882–T885).
 
 [P626–P629](#p626p629-design-and-acceptance) — **4/4 tasks complete** (T877–T880).
@@ -5978,3 +5980,22 @@ Retain native replay for substitutions across all sources.
 **Progress** — **1/1 engine tasks complete** (T885). **P1**
 
 - [x] **T885** *(DONE)* T882–T884. Repeat clean, edited and restored queries on old and fresh matrices on both builds. Reconcile native graph replay, numerical and compute controls, Python and Rust regressions and remaining public evidence gaps. — Both builds localized 333 coordinated edits, reproduced 1,242 storage observations and passed 4,306 Python and 93 Rust tests. [T885](calibration/verification.md#t885-results).
+
+
+## P635 — Verify public request and logits ports
+
+**Progress** — **0/1 engine tasks complete** (T886). **P0**
+
+During T885 a paired edit to the last dimension of the first
+non-cache input or output passed all 276 filtered queries on both
+builds. The public requests and independent vocabulary already
+determine those shapes. Reuse the public trace evidence checks
+for a single selected field. Require the exact request order,
+integer inputs and vocabulary-sized floating logits. A prefill
+has no past ports. Decode keeps its paired state suffix and RWKV
+omits mask and position inputs. Falcon Mamba and Nemotron Nano
+produce FP32 logits on BF16 traces, so a dtype equality rule would
+reject four correct observations. Leave exact cast attribution
+to the independent graph replay.
+
+- [ ] **T886** *(TODO)* T885. Validate prefill and decode input and output queries against the public profiles, vocabulary and decode states. Cover missing support, substitutions, RWKV, promoted logits, old reports and restored evidence on both builds.

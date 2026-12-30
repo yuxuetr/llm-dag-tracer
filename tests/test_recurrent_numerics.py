@@ -502,6 +502,8 @@ def test_gemma_padded_replay(dtype, pad):
   assert result["dtype"] == str(dtype) and result["masked_id"] == pad
   errors = result["export_max_absolute_errors"]
   assert len(errors) == 19 and max(errors.values()) < 1e-5
+  rounded = result["scan_replay_max_absolute_errors"]
+  assert len(rounded) == 18 and max(rounded.values()) == 0
   drift = result["drift"]
   assert drift["prefill.implicit"]["max_abs"] > 0.01
   for stage in ("prefill", "decode.1", "decode.2"):
@@ -512,6 +514,13 @@ def test_gemma_padded_replay(dtype, pad):
       assert drift[f"{stage}.prefix"]["within_fp32_tolerance"]
       assert drift[f"{stage}.row.1"]["within_fp32_tolerance"] == (pad == 0)
     for layer in (0, 1, 3):
+      for role in ("projection", "filtered", "decay", "drive", "accumulation", "readout"):
+        item = drift[f"{stage}.local.{layer}.{role}"]
+        assert 0 <= item["rms"] <= item["max_abs"]
+        if dtype == torch.float32 or role == "accumulation":
+          assert item["within_fp32_tolerance"]
+        elif role in ("projection", "readout"):
+          assert item["max_abs"] > 0
       for role in ("conv", "state", "output"):
         item = drift[f"{stage}.scan.{layer}.{role}"]
         assert 0 <= item["rms"] <= item["max_abs"]
@@ -544,4 +553,29 @@ def test_gemma_padded_export_must_agree_with_native(monkeypatch, fault):
   with pytest.raises(
     n.NumericalConflict, match="prefill.logits" if fault == "mask" else "decode.1"
   ):
+    n.check_padded(torch.bfloat16, 77)
+
+
+@pytest.mark.parametrize("fault", ["reset", "drive", "reads", "state", "missing", "dtype"])
+def test_gemma_scan_boundary_faults(monkeypatch, fault):
+  import gemma_numerics as n
+
+  original = n.check_stages
+
+  def corrupt(key, block, captured, positions, state, *args):
+    if key == "decode.2.local.3.":
+      if fault == "missing":
+        captured["decay"].pop()
+      elif fault == "dtype":
+        captured["drive"][-1] = captured["drive"][-1].float()
+      elif fault == "state":
+        state = state.bfloat16().float()
+      elif fault == "reset":
+        captured["reset"][-1] = ~captured["reset"][-1]
+      else:
+        captured[fault][-1] = captured[fault][-1].flip(0)
+    return original(key, block, captured, positions, state, *args)
+
+  monkeypatch.setattr(n, "check_stages", corrupt)
+  with pytest.raises(ValueError, match=r"decode\.2\.local\.3\."):
     n.check_padded(torch.bfloat16, 77)

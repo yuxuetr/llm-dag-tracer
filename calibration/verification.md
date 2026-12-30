@@ -26175,3 +26175,40 @@ the config and graph separately, remove mappings and remove a tail
 edge. No recurrent path is awarded to attention-only stacks or
 logits-only prefill. The matrix reader requires only decode profiles
 for this path. Existing evidence documents have no new required fields.
+
+### T826 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k gemma`
+and repeat the T822 CLI in both environments. All 33 tests passed
+per build after 12 initial failures. Six controls alter or omit
+observations at layer three on step two. Pyright and Ruff passed.
+All previous T822 measurements reproduced exactly.
+
+On disposable native copies capture the X projection, convolution
+result, RG-LRU drive, decay, reset and read tensors. Each local
+FP64 comparison starts from the preceding observed operand. At the
+scan boundary replay the entire observed drive and decay from zero
+using the supplied per-row positions. Check all reads after rounding
+and each final FP32 accumulator before rounding. All 108 comparisons
+per build were exact, including the two exported decode states for
+each layer and profile. The separate whole-block reference still
+starts at each block input and uses no observed intermediate values.
+
+Peak local absolute differences over 18 measurements per dtype and
+stage per build follow. The two builds agreed.
+
+| Stage | FP32 | FP16 | BF16 |
+| --- | ---: | ---: | ---: |
+| X projection | 1.215e−6 | 9.762e−4 | 0.007752 |
+| Depthwise convolution | 2.871e−8 | 2.242e−4 | 0.001425 |
+| Decay before reset | 8.424e−8 | 4.848e−4 | 0.003426 |
+| Normalized drive | 1.828e−8 | 1.098e−4 | 0.001102 |
+| FP32 accumulation vs FP64 | 2.405e−8 | 1.749e−8 | 1.317e−8 |
+| Rounded read vs FP32 | 0 | 8.249e−5 | 9.657e−4 |
+
+All 108 FP32 measurements and 36 lower precision accumulation
+comparisons met the unchanged T822 tolerance. The other 180 lower
+precision local comparisons exceeded it. These effects already appear
+in the projection, before recurrence. They cannot be added to predict
+the final logits. This local comparison groups multiple operations
+within the gate and does not identify each kernel's rounding policy.

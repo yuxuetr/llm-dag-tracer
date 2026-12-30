@@ -23,16 +23,14 @@ from transformers import AutoModelForCausalLM, DynamicCache
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
 
-def scan(block, hidden: Tensor, positions: Tensor) -> dict[str, Tensor]:
-  """Replay the complete prefix in FP64 without the native convolution or scan."""
-  hidden = hidden.double()
-  conv = block.conv_1d
+def depthwise(conv, x: Tensor) -> tuple[Tensor, Tensor]:
   k = conv.weight.shape[-1]
-  x = project(block.linear_x, hidden)
   windows = F.pad(x, (0, 0, k - 1, 0)).unfold(1, k, 1)
   filtered = (windows * conv.weight[:, 0]).sum(-1) + conv.bias
-  lru = block.rg_lru
+  return windows[:, -1, :, 1:], filtered
 
+
+def gate_terms(lru, filtered: Tensor, positions: Tensor) -> tuple[Tensor, Tensor]:
   def gate(weight: Tensor, bias: Tensor) -> Tensor:
     parts = filtered.unflatten(-1, (weight.size(0), -1))
     return torch.sigmoid(torch.einsum("bthi,hij->bthj", parts, weight) + bias).flatten(2)
@@ -42,18 +40,30 @@ def scan(block, hidden: Tensor, positions: Tensor) -> dict[str, Tensor]:
   log_a = -8 * decay * F.softplus(lru.recurrent_param)
   # Use expm1 to retain accuracy when a is close to one.
   scale = (-torch.expm1(2 * log_a)).sqrt()
-  state = torch.zeros_like(update[:, 0])
+  return log_a.exp(), torch.where(positions[:, :, None] == 0, update, scale * update)
+
+
+def accumulate(decay: Tensor, drive: Tensor, positions: Tensor) -> Tensor:
+  state = torch.zeros_like(drive[:, 0])
   reads = []
-  for t in range(hidden.size(1)):
-    next_state = log_a[:, t].exp() * state + scale[:, t] * update[:, t]
+  for t in range(drive.size(1)):
+    carry = decay[:, t] * state
     # A document boundary restarts the recurrence but keeps the convolution tail.
-    state = torch.where(positions[:, t, None] == 0, update[:, t], next_state)
+    state = torch.where(positions[:, t, None] == 0, 0.0, carry) + drive[:, t]
     reads.append(state)
-  trajectory = torch.stack(reads, dim=1)
+  return torch.stack(reads, dim=1)
+
+
+def scan(block, hidden: Tensor, positions: Tensor) -> dict[str, Tensor]:
+  """Replay the complete prefix in FP64 without the native convolution or scan."""
+  hidden = hidden.double()
+  tail, filtered = depthwise(block.conv_1d, project(block.linear_x, hidden))
+  decay, drive = gate_terms(block.rg_lru, filtered, positions)
+  trajectory = accumulate(decay, drive, positions)
   y = F.gelu(project(block.linear_y, hidden), approximate="tanh")
   return {
-    "conv": windows[:, -1, :, 1:],
-    "state": state,
+    "conv": tail,
+    "state": trajectory[:, -1],
     "reads": trajectory,
     "output": project(block.linear_out, trajectory * y),
   }
@@ -113,6 +123,74 @@ def check_block(length: int, width: int, kernel: int) -> dict[str, float]:
   return errors
 
 
+def observe_stages(block) -> dict[str, list[Tensor]]:
+  """Instrument one disposable native block only. Keep the export and FP64 copies untouched."""
+  seen = {
+    k: []
+    for k in ("hidden", "output", "projection", "filtered", "reads", "decay", "drive", "reset")
+  }
+
+  def capture_block(module, args, result):
+    seen["hidden"].append(args[0].clone())
+    seen["output"].append(result[0].clone())
+
+  def capture_lru(module, args, result):
+    seen["filtered"].append(args[0].clone())
+    seen["reads"].append(result.clone())
+
+  original = block.rg_lru._rnn_scan
+
+  def capture_scan(**kwargs):
+    seen["decay"].append(kwargs["recurrent_gate"].clone())
+    seen["drive"].append(kwargs["hidden_states"].clone())
+    seen["reset"].append(kwargs["reset"].clone())
+    return original(**kwargs)
+
+  block.register_forward_hook(capture_block)
+  block.linear_x.register_forward_hook(lambda m, args, x: seen["projection"].append(x.clone()))
+  block.rg_lru.register_forward_hook(capture_lru)
+  block.rg_lru._rnn_scan = capture_scan
+  return seen
+
+
+def check_stages(key, block, captured, positions, state, dtype, record):
+  """Measure each stage from its rounded inputs. Never feed a measured state into replay."""
+  start = positions.size(1) - captured["hidden"][-1].size(1)
+  count = len(captured["hidden"])
+  for role, parts in captured.items():
+    if len(parts) != count:
+      raise ValueError(f"{key}{role}: missing or duplicate observation")
+    if parts[-1].dtype != (torch.bool if role == "reset" else dtype):
+      raise NumericalConflict(f"{key}{role}: unexpected dtype")
+  if not torch.equal(captured["reset"][-1], positions[:, start:, None] == 0):
+    raise NumericalConflict(key + "reset")
+
+  projected = project(block.linear_x, captured["hidden"][-1].double())
+  record(key + "projection", captured["projection"][-1], projected)
+  _, filtered = depthwise(block.conv_1d, torch.cat(captured["projection"], 1).double())
+  record(key + "filtered", captured["filtered"][-1], filtered[:, start:])
+  decay, drive = gate_terms(block.rg_lru, captured["filtered"][-1].double(), positions[:, start:])
+  record(key + "decay", captured["decay"][-1], decay)
+  record(key + "drive", captured["drive"][-1], drive)
+
+  a, x = (torch.cat(captured[role], 1) for role in ("decay", "drive"))
+  reference = accumulate(a.double(), x.double(), positions)
+  replay = accumulate(a.float(), x.float(), positions)
+  record(key + "accumulation", replay[:, start:], reference[:, start:], torch.float32)
+  reads = captured["reads"][-1]
+  record(key + "readout", reads, replay[:, start:])
+  errors = {}
+  for name, actual, target in (
+    ("state", state, replay[:, -1]),
+    ("reads", reads, replay[:, start:].to(dtype)),
+  ):
+    error = compare(key + name, actual, target, target.dtype)
+    if error:
+      raise NumericalConflict(f"{key}{name}: expected exact scan replay")
+    errors[key + name] = error
+  return errors
+
+
 @torch.no_grad()
 def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
   """Separate graph fidelity, operator precision and padding effects on the same tokens."""
@@ -127,7 +205,7 @@ def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
   cfg = model.config
   native, wrapped = deepcopy(model), deepcopy(model)
   cache = DynamicCache(config=cfg)
-  errors, drift = {}, {}
+  errors, drift, replay_errors = {}, {}, {}
 
   def record(key, actual, target, precision=dtype, *, control=False):
     delta, close = measure(key, actual, target, precision)
@@ -148,10 +226,7 @@ def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
     if not hasattr(block, "rg_lru"):
       continue
     frozen[index] = deepcopy(block).double()
-    seen = captured[index] = []
-    block.register_forward_hook(
-      lambda m, args, out, rows=seen: rows.append((args[0].clone(), out[0].clone()))
-    )
+    captured[index] = observe_stages(block)
   if set(captured) != {0, 1, 3}:
     raise ValueError("Unexpected RecurrentGemma block ownership")
 
@@ -196,13 +271,24 @@ def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
       history = {k: result["present_" + k] for k in states}
 
     for index, rows in captured.items():
-      if len(rows) != step + 1:
+      if len(rows["hidden"]) != step + 1:
         raise ValueError(f"{stage}.scan.{index}: missing or duplicate block")
-      ref = scan(frozen[index], torch.cat([x for x, _ in rows], 1), timing)
+      replay_errors.update(
+        check_stages(
+          f"{stage}.local.{index}.",
+          frozen[index],
+          rows,
+          timing,
+          history[f"recurrent_{index}"],
+          dtype,
+          record,
+        )
+      )
+      ref = scan(frozen[index], torch.cat(rows["hidden"], 1), timing)
       base = f"{stage}.scan.{index}."
       record(base + "conv", history[f"conv_{index}"], ref["conv"])
       record(base + "state", history[f"recurrent_{index}"], ref["state"], torch.float32)
-      record(base + "output", rows[-1][1], ref["output"][:, start:])
+      record(base + "output", rows["output"][-1], ref["output"][:, start:])
 
     full = deepcopy(model)(prefix, attention_mask=padding, position_ids=timing, use_cache=False)
     record(stage + ".prefix", actual, full.logits[:, start:])
@@ -222,6 +308,7 @@ def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
     "masked_id": masked_id,
     "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
     "export_max_absolute_errors": errors,
+    "scan_replay_max_absolute_errors": replay_errors,
     "drift": drift,
   }
 

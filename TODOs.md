@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P550](#p550--reject-reversed-olmo-qkv-limits) — **0/1 tasks complete** (T801).
+
 [P546–P549](#p546p549-design-and-acceptance) — **4/4 tasks complete** (T797–T800).
 [T800 results](calibration/verification.md#t800-results) — Six inputs classified on Falcon-40B
 and DeepSeek V2 Lite. 30 remain across 20 releases. See the
@@ -4951,6 +4953,21 @@ tests, offline regressions and replay with both Transformers builds.
 **Progress** — **1/1 engine tasks complete** (T800). **P1**
 
 - [x] **T800** *(DONE)* T798–T799. Replay the frozen and regenerated matrices on both builds. Challenge identities, requests, selectors and control details. Recount distinct pointers, compare unrelated releases and record remaining priorities. — 291 observations agree. Both builds rejected 5,057 edits. 30 inputs remain across 20 releases. [T800](calibration/verification.md#t800-results).
+
+## P550 — Reject reversed OLMo QKV limits
+
+**Progress** — **0/1 engine tasks complete** (T801). **P0**
+
+[The T800 probe](calibration/verification.md#priorities-after-t800)
+showed that both official config classes accept negative and non-finite
+float limits. A negative value inverts min and max in all three clamps.
+Both builds also reject integer literals. Validate the float domain at
+the existing scalar and effective config checks. Preserve omitted and
+null values and distinguish 0.0 (an actual zero clamp) from null.
+The current version still needs a separate live-path verification for
+non-null bounds before assigning credit to rows 1 and 5.
+
+- [ ] **T801** *(TODO)* T800. Reject negative, non-finite and mistyped clip_qkv on OLMo and OLMoE. Exercise raw, nested, comparison, constructed and folding paths on both builds. Keep unrelated families unchanged and replay both pinned releases.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

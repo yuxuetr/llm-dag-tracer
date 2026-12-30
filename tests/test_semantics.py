@@ -5006,6 +5006,113 @@ def test_gemma_state_paths(dtype, kernel, fold, granularity):
   assert check_paths(graph)[path] == "unsupported"
 
 
+@pytest.mark.parametrize(
+  "dtype,kernel,length,fold",
+  [
+    ("float32", 4, 3, False),
+    ("bfloat16", 2, 6, True),
+    ("float16", 1, 3, True),
+    ("float32", 1, 1, False),
+    ("bfloat16", 4, 1, True),
+  ],
+)
+def test_gemma_prefill_paths(dtype, kernel, length, fold, monkeypatch):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.conv1d_width, cfg.lru_width = kernel, 48
+  graph = trace_model(
+    cfg,
+    seq_len=length,
+    batch_size=2,
+    dtype=dtype,
+    granularity="module" if fold else "aten",
+    fold_layers=fold,
+    enrich=False,
+  )
+  path = "recurrent_gemma_prefill"
+  assert check_paths(graph).get(path) == "match"
+  assert check_paths(graph)["recurrent_gemma_state"] == "unsupported"
+  assert_renumbering_preserves_paths(graph)
+  site = "model/layers.0/temporal_block/rg_lru"
+  local = [n for n in graph.nodes if n.namespace == site]
+  reset = next(n for n in local if n.op == "aten.eq.Scalar")
+  offset = parent(graph, parent(graph, parent(graph, reset)))
+  conv = find(graph, "0.temporal_block.conv_1d.weight")
+  y = find(graph, "0.temporal_block.linear_y.weight")
+  join = parent(graph, find(graph, "0.temporal_block.linear_out.weight"))
+  gates = [n for n in local if n.op == "aten.sigmoid.default"]
+  reject_rewire(graph, path, parent(graph, conv), 0, y)
+  reject_rewire(graph, path, gates[1], 0, parent(graph, gates[0]))
+  reject_rewire(graph, path, join, 0, y)
+  edits = [
+    (conv, "arg_6", "1"),
+    (conv, "arg_4", "[9]"),
+    (offset, "arg_1", "1"),
+    (reset, "arg_1", "1"),
+  ]
+  if kernel > 1:
+    crop = next(
+      n
+      for n in graph.nodes
+      if n.op == "aten.slice.Tensor" and n.inputs[0].source_node_id == conv.id
+    )
+    edits.append((crop, "arg_2", "1"))
+  writes = [n for n in local if n.op == "aten.copy_.default"]
+  if length == 1:
+    assert not writes
+    reject_rewire(graph, path, join, 0, parent(graph, parent(graph, join)))
+    state = next(n for n in local if n.op == "aten.select.int")
+    decay = [n for n in local if n.op == "aten.mul.Tensor"][-1]
+    reject_rewire(graph, path, state, 0, decay)
+    reject_rewire(graph, path, decay, 0, parent(graph, join))
+    edge = next(e for e in graph.edges if e.src_node == state.id)
+    graph.edges.remove(edge)
+    assert check_paths(graph)[path] == "unsupported"
+    graph.edges.append(edge)
+  else:
+    assert len(writes) == length
+    shape_source = next(n for n in local if n.op == "aten.select.int")
+    reject_rewire(graph, path, shape_source, 0, y)
+    first, second = writes[:2]
+    reject_rewire(graph, path, second, 1, parent(graph, first, 1))
+    reject_rewire(graph, path, second, 0, parent(graph, first))
+
+    def prior(write):
+      return parent(graph, parent(graph, parent(graph, parent(graph, write, 1))), 1)
+
+    reject_rewire(graph, path, prior(second), 0, parent(graph, prior(first)))
+    reject_rewire(graph, path, prior(writes[-1]), 0, parent(graph, prior(second)))
+    update = parent(graph, parent(graph, second, 1))
+    edits += [
+      (parent(graph, parent(graph, update, 1)), "arg_2", "0"),
+      (prior(first), "dtype", "float16"),
+    ]
+    if dtype == "float32":
+      reject_rewire(graph, path, prior(second), 0, parent(graph, first))
+    with monkeypatch.context() as change:
+      change.setattr(graph, "nodes", [n for n in graph.nodes if n is not second])
+      assert check_paths(graph)[path] != "match"
+    with monkeypatch.context() as change:
+      change.setattr(graph, "nodes", [n for n in graph.nodes if n is not second] + [second])
+      assert check_paths(graph)[path] != "match"
+    edge = next(e for e in graph.edges if e.dst_node == second.id and e.dst_port == 1)
+    graph.edges.remove(edge)
+    assert check_paths(graph)[path] == "unsupported"
+    graph.edges.append(edge)
+  for node, key, bad in edits:
+    with monkeypatch.context() as change:
+      change.setitem(node.attrs, key, bad)
+      assert check_paths(graph)[path] == "mismatch"
+  edge = next(e for e in graph.edges if e.dst_node == conv.id)
+  graph.edges.remove(edge)
+  assert check_paths(graph)[path] == "unsupported"
+  graph.edges.append(edge)
+  assert check_paths(graph)[path] == "match"
+
+
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("fold,dtype", [(True, "float16"), (False, "float32"), (True, "bfloat16")])
 def test_gemma_residual_paths(mode, fold, dtype, monkeypatch):

@@ -515,6 +515,10 @@ class _Paths:
       return False
     if self.trace.mode == "decode":
       return source is self.slot("input", "position_ids")
+    return self.implicit_positions(source)
+
+  def implicit_positions(self, source: OpNode) -> bool:
+    length = self.trace.seq_len
     offset = self.unary(source, "unsqueeze.default", 0)
     start = self.unary(offset, "add.Tensor", 0)
     return (
@@ -3645,10 +3649,9 @@ class _Paths:
   def recurrent_gemma(self) -> tuple[str, str]:
     """Account for every layer before scoring the two temporal paths independently."""
     folding, kinds = self.graph.layer_folding, self.model.layer_types
-    decode = self.trace.mode == "decode"
     if not kinds or not folding.mappings:
       return "unsupported", "unsupported"
-    invalid = ("mismatch" if decode else "unsupported", "mismatch")
+    invalid = ("mismatch", "mismatch")
     groups: dict[int, list[int]] = {}
     ranks = {}
     for i, kind in enumerate(kinds):
@@ -3673,8 +3676,7 @@ class _Paths:
       ):
         return invalid
       if kind == "linear_attention":
-        if decode:
-          states.append(self.recurrent_gemma_state(m.traced_layer_idx))
+        states.append(self.gemma_recurrence(m.traced_layer_idx))
       else:
         attention.append(self.gemma_attention(m.traced_layer_idx))
     return _status(states), _status(attention)
@@ -3714,14 +3716,172 @@ class _Paths:
     except ValueError:
       return False
 
-  def recurrent_gemma_state(self, i: int) -> bool | None:
-    """Follow one decode from both histories to the saved states and the temporal read."""
+  def gemma_prefill_scan(
+    self, site: str, read: OpNode, join: OpNode, width: int
+  ) -> tuple[OpNode, OpNode]:
+    """Recover decay and drive through the selected views written before linear_out."""
+    batch, length, dtype = self.trace.batch_size, self.trace.seq_len, self.model.dtype
+    one, pair, src = self.unary, self.binary, self.source
+    # copy_ aliases the selected buffer. There is no value edge from it to the join.
+    local = []
+    consumed = False
+    for node in self.graph.nodes:
+      if node is join:
+        consumed = True
+      if node.namespace == site:
+        if consumed and node.op == "aten.copy_.default":
+          raise ValueError("late RG-LRU write")
+        local.append(node)
+    writes = [n for n in local if n.op == "aten.copy_.default"]
+    used = {t.source_node_id for n in local for t in n.inputs}
+    shape = [batch, width]
+    if length == 1 and not writes:
+      # This branch emits decay and an internal FP32 state, but reads the drive directly.
+      state = self.unique(n for n in local if n.op == "aten.to.dtype" and n.id not in used)
+      slot = one(state, "to.dtype", "float32")
+      self.require_activation(slot, shape)
+      if (
+        one(slot, "select.int", 1, 0) is not read
+        or len(state.outputs) != 1
+        or state.outputs[0].shape != shape
+        or state.outputs[0].dtype != "float32"
+      ):
+        raise ValueError("wrong RG-LRU initial read")
+      decay = self.unique(n for n in local if n.op == "aten.mul.Tensor" and n.id not in used)
+      return decay, read
+    if (
+      len(writes) != length
+      or length <= 1
+      or read.namespace != site
+      or read.op != "aten.zeros_like.default"
+      or read.attrs != {"pin_memory": "False"}
+      or len(read.inputs) != 1
+    ):
+      raise ValueError("invalid RG-LRU readout")
+    drive = src(read)
+    decay = previous = None
+    for step, write in enumerate(writes):
+      slot, cast = pair(write, "copy_.default")
+      if one(slot, "select.int", 1, step) is not read:
+        raise ValueError("wrong RG-LRU destination")
+      update = one(cast, "to.dtype", dtype)
+      product, addend = pair(update, "add.Tensor")
+      factor, prior = pair(product, "mul.Tensor")
+      for node in (write, slot, cast):
+        self.require_activation(node, shape)
+      for node in (update, product, addend, factor, prior):
+        if (
+          node.namespace != site
+          or len(node.outputs) != 1
+          or node.outputs[0].shape != shape
+          or node.outputs[0].dtype != "float32"
+        ):
+          raise ValueError("wrong RG-LRU accumulator")
+      selected = one(factor, "to.dtype", "float32")
+      coefficient = one(selected, "select.int", 1, step)
+      token = one(addend, "to.dtype", "float32")
+      for node in (selected, token):
+        self.require_activation(node, shape)
+      if (
+        one(token, "select.int", 1, step) is not drive
+        or (decay is not None and decay is not coefficient)
+        or prior.op != "aten.to.dtype_layout"
+        or len(prior.inputs) != 1
+        or prior.attrs != {"dtype": "float32", "layout": "torch.strided", "device": "meta"}
+      ):
+        raise ValueError("wrong RG-LRU step")
+      history = src(prior)
+      if previous is None:
+        if (
+          history.op != "aten.zeros.default"
+          or history.namespace != site
+          or history.inputs
+          or history.attrs
+          != {"arg_0": str(shape), "dtype": "float32", "device": "meta", "pin_memory": "False"}
+          or len(history.outputs) != 1
+          or history.outputs[0].shape != shape
+          or history.outputs[0].dtype != "float32"
+        ):
+          raise ValueError("wrong RG-LRU initial state")
+      elif history is not previous:
+        raise ValueError("wrong RG-LRU carry")
+      # FP32 to FP32 is an alias. Reduced precision must keep the unrounded sum.
+      previous = cast if dtype == "float32" else update
+      decay = coefficient
+    if decay is None:
+      raise KeyError("missing RG-LRU decay")
+    # The first slice supplies the initial state's shape, not a value edge to zeros.
+    initial = self.unique(n for n in local if n.op == "aten.select.int" and n.id not in used)
+    self.require_activation(initial, shape)
+    if one(initial, "select.int", 1, 0) is not drive:
+      raise ValueError("wrong RG-LRU initial slice")
+    return decay, drive
+
+  def gemma_decode_step(
+    self, i: int, x: OpNode, conv: OpNode, biased: OpNode, read: OpNode
+  ) -> tuple[OpNode, OpNode]:
+    src, one, pair = self.source, self.unary, self.binary
+    batch, dtype = self.trace.batch_size, self.model.dtype
+    width, _, kernel = conv.inputs[0].shape
+    axes = [batch, 1, width]
+
+    def history(role, shape, precision):
+      label = f"{role}_{i}"
+      past = self.state_slot(self.graph, "input", "past_" + label, shape, precision)
+      saved = self.state_slot(self.graph, "output", "present_" + label, shape, precision)
+      return past, src(saved)
+
+    past, tail = history("conv", [batch, width, kernel - 1], dtype)
+    window = one(tail, "slice.Tensor", 2, 1, 2**63 - 1)
+    if (
+      window.op != "aten.cat.default"
+      or window.attrs != {"arg_1": "-1"}
+      or len(window.inputs) != 2
+      or src(window) is not past
+      or one(src(window, 1), "transpose.int", 1, 2) is not x
+      or conv.op != "aten.select.int"
+      or len(conv.inputs) != 1
+      or conv.attrs != {"arg_1": "1", "arg_2": "0"}
+      or biased.op != "aten.add.Tensor"
+      or biased.attrs
+      or len(biased.inputs) != 2
+      or pair(one(src(biased), "sum.dim_IntList", [-1]), "mul.Tensor") != (window, conv)
+    ):
+      raise ValueError("wrong RG-LRU decode step")
+
+    previous, saved = history("recurrent", [batch, width], "float32")
+    update = one(read, "to.dtype", dtype)
+    # A no-op FP32 cast aliases the accumulator. Reduced precision reads cannot feed it.
+    if one(saved, "select.int", 1, -1) is not (read if dtype == "float32" else update):
+      raise ValueError("wrong RG-LRU decode step")
+    carry, drive = pair(update, "add_.Tensor")
+    decay, prior = pair(carry, "mul.Tensor")
+    for node in (update, carry, drive, decay, prior):
+      if (
+        len(node.outputs) != 1
+        or node.outputs[0].shape != axes
+        or node.outputs[0].dtype != "float32"
+      ):
+        raise ValueError("wrong RG-LRU decode step")
+    if (
+      prior.op != "aten.to.dtype_layout"
+      or len(prior.inputs) != 1
+      or prior.attrs != {"dtype": "float32", "layout": "torch.strided", "device": "meta"}
+      or one(src(prior), "unsqueeze.default", 1) is not previous
+    ):
+      raise ValueError("wrong RG-LRU decode step")
+    return one(decay, "to.dtype", "float32"), one(drive, "to.dtype", "float32")
+
+  def gemma_recurrence(self, i: int) -> bool | None:
+    """Check both projected branches, shared gates and the mode-specific temporal read."""
     src, one, pair = self.source, self.unary, self.binary
     batch, dtype = self.trace.batch_size, self.model.dtype
     heads, hidden = self.model.num_attention_heads, self.model.hidden_size
     if not heads or not hidden or self.model.activation != "gelu_pytorch_tanh":
       return None
     base = f"model.layers.{i}.temporal_block."
+    site = f"model/layers.{i}/temporal_block/rg_lru"
+    length, decode = self.trace.seq_len, self.trace.mode == "decode"
 
     def parameter(node, port, name, shape):
       t = node.inputs[port]
@@ -3734,106 +3894,96 @@ class _Paths:
       ):
         raise ValueError(name)
 
-    def history(role, shape, precision):
-      label = f"{role}_{i}"
-      past = self.state_slot(self.graph, "input", "past_" + label, shape, precision)
-      saved = self.state_slot(self.graph, "output", "present_" + label, shape, precision)
-      return past, src(saved)
-
     try:
       conv = self.by_weight[base + "conv_1d.weight"]
-      width, _, kernel = conv.inputs[0].shape
-      if min(width, kernel, heads) < 1 or width % heads or self.trace.seq_len != 1:
+      weight_port = 0 if decode else 1
+      width, _, kernel = conv.inputs[weight_port].shape
+      if min(width, kernel, heads) < 1 or width % heads or length < 1 or (decode and length != 1):
         return False
-      axes = [batch, 1, width]
+      axes = [batch, length, width]
       x = self.gemma_linear(base + "linear_x", hidden, width)
       y = self.gemma_linear(base + "linear_y", hidden, width)
       out = self.gemma_linear(base + "linear_out", width, hidden)
       norm = src(x)
-      read, act = pair(src(out), "mul.Tensor")
-      self.require_activation(norm, [batch, 1, hidden])
+      join = src(out)
+      read, act = pair(join, "mul.Tensor")
+      self.require_activation(norm, [batch, length, hidden])
       self.require_activation(read, axes)
       self.require_activation(act, axes)
       if (
-        src(y) is not norm
-        or norm.namespace != f"model/layers.{i}/temporal_pre_norm"
+        out.id not in self.logits_path
+        or src(y) is not norm
+        or norm is not self.norm_result(f"model.layers.{i}.temporal_pre_norm")
         or act.op != "aten.gelu.default"
         or act.attrs != {"approximate": "'tanh'"}
         or len(act.inputs) != 1
         or src(act) is not y
-        or out.id not in self.logits_path
       ):
         return False
 
-      past, tail = history("conv", [batch, width, kernel - 1], dtype)
-      window = one(tail, "slice.Tensor", 2, 1, 2**63 - 1)
-      parameter(conv, 0, "conv_1d.weight", [width, 1, kernel])
+      parameter(conv, weight_port, "conv_1d.weight", [width, 1, kernel])
       biased = self.by_weight[base + "conv_1d.bias"]
-      parameter(biased, 1, "conv_1d.bias", [width])
-      if (
-        window.op != "aten.cat.default"
-        or window.attrs != {"arg_1": "-1"}
-        or len(window.inputs) != 2
-        or src(window) is not past
-        or one(src(window, 1), "transpose.int", 1, 2) is not x
-        or conv.op != "aten.select.int"
-        or len(conv.inputs) != 1
-        or conv.attrs != {"arg_1": "1", "arg_2": "0"}
-        or biased.op != "aten.add.Tensor"
-        or biased.attrs
-        or len(biased.inputs) != 2
-        or pair(one(src(biased), "sum.dim_IntList", [-1]), "mul.Tensor") != (window, conv)
-      ):
-        return False
-
-      previous, saved = history("recurrent", [batch, width], "float32")
-      update = one(read, "to.dtype", dtype)
-      # A no-op FP32 cast aliases the accumulator. Reduced precision reads cannot feed it.
-      if one(saved, "select.int", 1, -1) is not (read if dtype == "float32" else update):
-        return False
-      carry, drive = pair(update, "add_.Tensor")
-      decay, prior = pair(carry, "mul.Tensor")
-      for node in (update, carry, drive, decay, prior):
+      if decode:
+        parameter(biased, 1, "conv_1d.bias", [width])
+        decay, drive = self.gemma_decode_step(i, x, conv, biased, read)
+      else:
+        parameter(conv, 2, "conv_1d.bias", [width])
+        attrs = {"arg_3": "[1]", "arg_4": str([kernel - 1]), "arg_5": "[1]", "arg_6": str(width)}
+        if conv.op == "nn.Conv1d":
+          attrs["aten_op"] = "aten.conv1d.default"
         if (
-          len(node.outputs) != 1
-          or node.outputs[0].shape != axes
-          or node.outputs[0].dtype != "float32"
+          conv.op not in ("nn.Conv1d", "aten.conv1d.default")
+          or conv.attrs != attrs
+          or len(conv.inputs) != 3
+          or one(src(conv), "transpose.int", 1, 2) is not x
         ):
           return False
-      if (
-        prior.op != "aten.to.dtype_layout"
-        or len(prior.inputs) != 1
-        or prior.attrs != {"dtype": "float32", "layout": "torch.strided", "device": "meta"}
-        or one(src(prior), "unsqueeze.default", 1) is not previous
-      ):
-        return False
-      a, keep = pair(one(decay, "to.dtype", "float32"), "mul.Tensor")
-      gated, scale = pair(one(drive, "to.dtype", "float32"), "mul.Tensor")
+        self.require_activation(src(conv), [batch, width, length])
+        self.require_activation(conv, [batch, width, length + kernel - 1])
+        decay, drive = self.gemma_prefill_scan(site, read, join, width)
+
+      self.require_activation(drive, axes)
+      gated, scale = pair(drive, "mul.Tensor")
       reset, normalized = pair(one(scale, "to.dtype", dtype), "add.Tensor")
       mask, gamma = pair(normalized, "mul.Tensor")
-      positions = self.state_slot(self.graph, "input", "position_ids", [batch, 1], "int64")
-      log_a = one(a, "exp.default")
-      square = one(one(gamma, "sqrt.default"), "rsub.Scalar", 1)
-      # The recorded lowering builds both masks separately in this layer.
       position_view = one(reset, "eq.Scalar", 0)
+      positions = one(position_view, "unsqueeze.default", 2)
+      if decode:
+        if positions is not self.state_slot(
+          self.graph, "input", "position_ids", [batch, 1], "int64"
+        ):
+          return False
+      elif (
+        not self.implicit_positions(positions)
+        or position_view.inputs[0].shape != [1, length]
+        or position_view.inputs[0].dtype != "int64"
+      ):
+        return False
+      square = one(one(gamma, "sqrt.default"), "rsub.Scalar", 1)
+      log_a = one(one(square, "exp.default"), "mul.Tensor", 2)
+      if position_view.namespace != site or one(mask, "bitwise_not.default") is not reset:
+        return False
+      self.require_activation(decay, axes)
+      a, keep = pair(decay, "mul.Tensor")
       if (
-        position_view.namespace != f"model/layers.{i}/temporal_block/rg_lru"
-        or one(position_view, "unsqueeze.default", 2) is not positions
-        or mask is keep
+        mask is keep
         or one(keep, "bitwise_not.default") is not reset
-        or one(mask, "bitwise_not.default") is not reset
-        or one(one(square, "exp.default"), "mul.Tensor", 2) is not log_a
+        or one(a, "exp.default") is not log_a
       ):
         return False
       rate, param = pair(log_a, "mul.Tensor")
       parameter(param, 0, "rg_lru.recurrent_param", [width])
       filtered, input_gate = pair(gated, "mul.Tensor")
-      if (
-        param.op != "aten.softplus.default"
-        or param.attrs
-        or len(param.inputs) != 1
-        or one(one(filtered, "transpose.int", 1, 2), "unsqueeze.default", -1) is not biased
-      ):
+      self.require_activation(filtered, axes)
+      sequence = one(filtered, "transpose.int", 1, 2)
+      if decode:
+        if one(sequence, "unsqueeze.default", -1) is not biased:
+          return False
+      else:
+        self.require_activation(sequence, [batch, width, length])
+        if (one(sequence, "slice.Tensor", 2, 0, length) if kernel > 1 else sequence) is not conv:
+          return False
+      if param.op != "aten.softplus.default" or param.attrs or len(param.inputs) != 1:
         return False
 
       size = width // heads
@@ -3851,7 +4001,7 @@ class _Paths:
           bias.op != "aten.unsqueeze.default"
           or bias.attrs != {"arg_1": "1"}
           or len(bias.inputs) != 1
-          or one(parts, "reshape.default", [batch, heads, size]) is not filtered
+          or one(parts, "reshape.default", [batch * length, heads, size]) is not filtered
         ):
           return False
       return True
@@ -6834,5 +6984,8 @@ def check_paths(
     "qkv_rope": qkv_status,
   }
   if family == "recurrent_gemma":
-    results["recurrent_gemma_state"], results["qkv_rope"] = paths.recurrent_gemma()
+    recurrent, results["qkv_rope"] = paths.recurrent_gemma()
+    decode = graph.trace.mode == "decode"
+    results["recurrent_gemma_state"] = recurrent if decode else "unsupported"
+    results["recurrent_gemma_prefill"] = "unsupported" if decode else recurrent
   return results

@@ -26552,3 +26552,31 @@ the FP32 tolerance. In `out/verification-matrix/t834` run
    against the exact native path. Do not relax the FP32 tolerances.
 3. Keep the [external evidence requirements](#priorities-after-t818)
    for RWKV, compute, topology and input-dependent FP8 execution.
+
+### T836 results
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py -k gemma`
+in each [T834 environment](#t834-results). The five new fixtures
+initially had no prefill verdict. An initial write check missed the
+one-token internal state and the shape slice used to allocate the
+multi-token carry. All five failed their additional controls before
+the correction. All 24 Gemma tests passed after it.
+
+For the mutation sweep repeat T824 with batch two, no history and
+prefix length one for kernel one or four for kernels two and four.
+Use ATen for kernels one and four, module folding for kernel two.
+For every activation input in each traced recurrent temporal block,
+first try the nearest earlier single-output alternative of the same
+shape and dtype. Restore the original connection, then remove only
+its edge. Restore again. Both builds lost the prefill match on all
+976 deletions and 920 of 932 replacements. Compare the three
+operators and attributes upstream of each accepted alternative.
+All 12 were equivalent zero-offset, unit-step position ranges.
+
+`recurrent_gemma_prefill` relies on the recorded order of the
+in-place writes before the read. It validates each selected buffer
+slot and the previous accumulator. For FP32 the no-op readout cast
+aliases the sum. For FP16 and BF16 only the unrounded sum may
+continue. A one-token prefix records an internal FP32 cast and
+returns the drive directly. Neither case establishes external state
+ports. The scope is the observed meta lowering with implicit positions.

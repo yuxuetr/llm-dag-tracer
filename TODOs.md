@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P641](#p641--verify-explicit-binary-calls) — **0/1 tasks complete** (T892).
+[P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
 
 [P637–P640](#p637p640-design-and-acceptance) — **4/4 tasks complete** (T888–T891).
 
@@ -6069,7 +6069,7 @@ measurements. Preserve both build-specific paths and the T885 outputs.
 
 ## P641 — Verify explicit binary calls
 
-**Progress** — **0/1 engine tasks complete** (T892). **P0**
+**Progress** — **1/1 engine tasks complete** (T892). **P0**
 
 The [T891 control](calibration/verification.md#t891-results) passed
 138 same-cost substitutions per build. Reuse the full-call check
@@ -6080,4 +6080,4 @@ both real and complex tensors. The T891 trial matched these calls
 on all paths. A failed match must identify the original module.
 Keep the traced request, MAC counters and partial verdicts unchanged.
 
-- [ ] **T892** *(TODO)* T891. Reject same-cost substitutions and extra original calls, test attention and LongRoPE boundaries and complex products, replay all 138 paths and compare per-op totals and saved reports in both builds.
+- [x] **T892** *(DONE)* T891. Reject same-cost substitutions and extra original calls, test attention and LongRoPE boundaries and complex products, replay all 138 paths and compare per-op totals and saved reports in both builds. — Each build checked 194,185 calls and rejected 138 same-cost substitutions. All 4,328 Python tests passed. [T892](calibration/verification.md#t892-results).

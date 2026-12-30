@@ -522,6 +522,46 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   graph = paths.graph
   observed = Counter()
   casts = {}
+  qwen2 = graph.model.model_type == "qwen2"
+  skip = None
+  projections = {}
+  angles = {}
+
+  def qwen2_operands(owner, op, args, result):
+    """Check producers on the original Qwen2 path, including layers absent from the trace."""
+    nonlocal skip
+    if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
+      skip = result
+    elif owner.endswith(".model.rotary_emb"):
+      if op in ("aten.cos.default", "aten.sin.default"):
+        angles[result] = op
+      elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in angles:
+        # Scaling and the optional cast to the request dtype preserve the table's role.
+        angles[result] = angles.pop(args[0])
+    elif owner.endswith(".self_attn") and op == "aten.mul.Tensor":
+      # The direct Q/K view consumes cosine. The concatenated half rotation consumes sine.
+      if args[0] is projections.pop(owner + ".rotated", None):
+        expected = "aten.sin.default"
+      else:
+        for key in (owner + ".q_proj", owner + ".k_proj"):
+          if key in projections and args[0]._base is projections[key]:
+            del projections[key]
+            break
+        else:
+          raise ValueError(f"wrong rotary input at {owner}")
+        expected = "aten.cos.default"
+      if angles.get(getattr(args[1], "_base", None)) != expected:
+        raise ValueError(f"wrong rotary table at {owner} for {expected}")
+    elif owner.endswith(".self_attn") and op == "aten.cat.default" and args[1:] == (-1,):
+      projections[owner + ".rotated"] = result
+    elif op == "aten.add.Tensor" and owner.rpartition(".")[0].endswith(".model.layers"):
+      # The first join consumes attention. Its result becomes the skip for the MLP.
+      branch = projections.pop(owner + ".self_attn.o_proj", None)
+      if branch is None:
+        branch = projections.pop(owner + ".mlp.down_proj", None)
+      if args[0] is not skip or args[1] is not branch:
+        raise ValueError(f"wrong residual operands at {owner}")
+      skip = result
 
   def record_projection(
     op, output, input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1
@@ -533,6 +573,8 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       source = weight if isinstance(module, torch.nn.Linear) else casts.get(weight, weight)
       if source is not module._parameters.get("weight"):
         raise ValueError(f"wrong projection weight at {owner} for {op}")
+      if qwen2 and owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj")):
+        projections[owner] = output
     attrs = {}
     if bias is not None:
       # Functional Mamba convolutions run on the parent and read a child's bias.
@@ -610,7 +652,10 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
           else:
             attrs[f"arg_{i}"] = str(value)
         observed[owner, op, tuple(inputs), tuple(sorted(attrs.items()))] += 1
-      return func(*args, **(kwargs or {}))
+      result = func(*args, **(kwargs or {}))
+      if qwen2 and not fused.inside:
+        qwen2_operands(max(counter.mod_tracker.parents, key=len), op, args, result)
+      return result
 
   batch, length = graph.trace.batch_size, graph.trace.seq_len
   decode = graph.trace.mode == "decode"
@@ -674,6 +719,8 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")
   _check_full_calls(paths, type(model).__name__, observed)
+  if projections:
+    raise ValueError(f"unused Qwen2 projection at {next(iter(projections))}")
   return {
     name.removeprefix(type(model).__name__ + "."): sum(counts.values())
     for name, counts in counter.get_flop_counts().items()

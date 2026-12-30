@@ -28773,3 +28773,28 @@ All 1,144 original convolution calls per build had this layout,
 including 192 without bias. Both builds passed 19 focused cases,
 including cross-layer graph weights, missing IDs, a changed view
 axis, and both original request modes after restoration.
+
+### T901 results
+
+In both modes, hooks on a two-layer Qwen2 replaced the final
+attention or MLP result with the skip, exchanged the two rotary
+tables, duplicated cosine or detached it. The unchanged graph
+and call counts accepted all ten edits on each build. With four
+query and four KV heads, a further control replaced the key result
+with the query. Checking membership alone accepted this duplicate
+in both modes. Each projected view must be consumed once.
+
+The full-depth observer follows the embedding and successive
+residual sums to the next join and requires the original output
+projection on the other port. It follows the two trigonometric
+results through scaling and the optional dtype cast. The direct
+query and key views must consume cosine. The concatenated
+rotation must consume sine. The checks exclude SDPA internals.
+They apply to the Qwen2 decoder path only. They do not establish
+the contents of each rotated half, every permutation of equal
+heads or the numerical correctness of the tables.
+
+Both builds passed 42 focused cases including all twelve negative
+controls and their restorations. The eight pinned Qwen2 pairs
+cover 340 layers per mode in BF16, with depths from 28 to 80.
+The smaller FP32 and BF16 controls are separate from those pairs.

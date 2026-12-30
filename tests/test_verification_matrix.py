@@ -3298,3 +3298,67 @@ def test_full_conv_weight(family, mode, monkeypatch):
     matrix.expanded_products(model, graph)
   first.attrs["arg_1"] = "1"
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["attention", "mlp", "swap", "duplicate", "detached"])
+def test_full_qwen2_producers(capture, mode, site):  # noqa: F811
+  from llm_dag_tracer import trace_model
+
+  model = matrix.full_model(json.loads(capture[0]))
+  graph = (
+    trace_model(model.config, mode=mode, dtype="bfloat16", seq_len=4, cache_len=5, enrich=False)
+    if site in ("duplicate", "mlp")
+    else matrix.GraphIR.model_validate_json(capture[3][mode])
+  )
+  clean = matrix.expanded_products(model, graph)
+  last = model.model.layers[-1]
+  if site in ("attention", "mlp"):
+    # Leave the projection and add intact but return the skip as the branch.
+    skip = []
+    attention = site == "attention"
+    norm = last.input_layernorm if attention else last.post_attention_layernorm
+    branch = last.self_attn if attention else last.mlp
+    hooks = [
+      norm.register_forward_hook(lambda _, args, out: skip.append(args[0])),
+      branch.register_forward_hook(
+        lambda _, args, out: (skip[-1], out[1]) if attention else skip[-1]
+      ),
+    ]
+    reason = "residual"
+  else:
+
+    def replace(_, args, kwargs):
+      cos, sin = kwargs["position_embeddings"]
+      kwargs["position_embeddings"] = {
+        "swap": (sin, cos),
+        "duplicate": (cos, cos),
+        "detached": (cos.detach(), sin),
+      }[site]
+
+    hooks = [last.self_attn.register_forward_pre_hook(replace, with_kwargs=True)]
+    reason = "rotary"
+  with pytest.raises(ValueError, match=reason + r".*layers\.1"):
+    matrix.expanded_products(model, graph)
+  for hook in hooks:
+    hook.remove()
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_qwen2_equal_heads(capture, mode):  # noqa: F811
+  from llm_dag_tracer import trace_model
+
+  cfg = dict(json.loads(capture[0]), num_key_value_heads=4)
+  model = matrix.full_model(cfg)
+  graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  attn = model.model.layers[-1].self_attn
+  query = []
+  q = attn.q_proj.register_forward_hook(lambda _, args, out: query.append(out))
+  k = attn.k_proj.register_forward_hook(lambda _, args, out: query[-1])
+  with pytest.raises(ValueError, match=r"rotary.*layers\.1"):
+    matrix.expanded_products(model, graph)
+  q.remove()
+  k.remove()
+  assert matrix.expanded_products(model, graph) == clean

@@ -1632,6 +1632,15 @@ functional linear and Conv1d with their actual operands and full
 output shapes before cropping. It [matches the registered bias](calibration/verification.md#t897-results)
 by its path within the original module, including a child convolution
 called by its parent. It counts bias separately from MACs.
+The replay also checks [direct Linear weights](calibration/verification.md#t898-results),
+[router casts](calibration/verification.md#t899-results) and
+[convolution views](calibration/verification.md#t900-results).
+Bias-free projections participate in the same call comparison.
+For [Qwen2](calibration/verification.md#t901-results) it follows the
+live skip and branch tensors into both residual joins, and checks
+the cosine and sine operands of the original layers' rotary products.
+These checks establish selected tensor origins on meta. They do
+not verify checkpoint values or every intermediate activation.
 Scalar-base powers, floating clamps and elementwise maxima have
 [function or comparison counts](calibration/verification.md#t895-results)
 even when their explicit scalar FLOP entries are zero.

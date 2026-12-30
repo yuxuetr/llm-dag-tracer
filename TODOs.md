@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P546–P549](#p546p549-design-and-acceptance) — **1/4 tasks complete** (T797–T800).
+[P546–P549](#p546p549-design-and-acceptance) — **2/4 tasks complete** (T797–T800).
 
 [P541–P545](#p541p545-design-and-acceptance) — **5/5 tasks complete** (T792–T796).
 [T796 results](calibration/verification.md#t796-results) — 12 inputs classified on Bamba,
@@ -4933,9 +4933,9 @@ tests, offline regressions and replay with both Transformers builds.
 
 ## P547 — Verify Falcon-40B attention and residual controls
 
-**Progress** — **0/1 engine tasks complete** (T798). **P0**
+**Progress** — **1/1 engine tasks complete** (T798). **P0**
 
-- [ ] **T798** *(TODO)* T797. Check the original stack and both graphs. Trace independent changes to ALiBi, architecture and the residual flag. Compare parallel and serial residuals on the valid legacy layout. Separate the required new-layout constructor decision from the legacy forward control.
+- [x] **T798** *(DONE)* T797. Check the original stack and both graphs. Trace independent changes to ALiBi, architecture and the residual flag. Compare parallel and serial residuals on the valid legacy layout. Separate the required new-layout constructor decision from the legacy forward control. — Three inference links and one stored field. Both builds passed 605 tests. [T798](calibration/verification.md#t798-results).
 
 ## P548 — Distinguish greedy and grouped DeepSeek V2 routing
 

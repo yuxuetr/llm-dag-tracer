@@ -1,5 +1,12 @@
 # Offline architecture verification
 
+The [T854 field audit](#t854-results) separates native replay from
+complete verification. Among the 69 native passes, 5,197 of 5,673
+applicable fields are verified. All 75 public releases still have
+open fields. The [sparse configuration](#t852-results) and
+[cache timing](#t853-results) checks use synthetic RecurrentGemma
+inputs and do not change those counts.
+
 The [P192 replay](#t443-results) covers 69 strict passes across 75
 public releases on both builds. The [six-release comparison](#t365-results)
 lists the remaining blockers and the [source review](#t440-results)
@@ -27149,3 +27156,98 @@ accepted batch size, sequence length, history and dtype separately.
 Python strict evaluation rejected each incomplete report. Folding
 cannot be null on the wire. Storage still compares independently
 of request batch size, history length and folding.
+
+### T854 results
+
+**Builds and scope.** Python 3.12.9, Torch 2.15.0, Diffusers
+0.43.0 and Transformers 5.26.0 or the local 5.28.0.dev0 checkout
+at 810061e9e7a4f93ba6278e33b05e996a84d1a4e8. The following counts
+are per build. The [T845](#t845-results) offline search found no
+RecurrentGemma release among 20 original and 56 expansion pins,
+85 readable Hub configurations, 56 mirrored expansion configs
+or three fixtures. One HunyuanVideo config remained unreadable.
+The sets overlap. No weights were downloaded and no remote code
+was executed.
+
+**Synthetic checks.** Repeating [T852](#t852-results) after
+[T855](#t855-results) reproduced both sets of 12 source and graph
+lock results and all 32 edit diagnostics exactly. Separately the
+12 [T847](#t847-results) Rust export pairs passed all 256 runtime
+comparisons. These repeated the 448 changed state ports, 112
+omissions, 50 storage edits and 60 position edits or omissions.
+All 114 earlier CPU export comparisons remained exact. All 54 FP32
+scan comparisons passed the FP32 threshold. The 108 reduced
+precision scan comparisons still exceeded it.
+
+**Greedy continuation probe.** The [T853](#t853-results) direct
+forward result does not predict every call to `generate()`. For each
+of its eight FP32 profiles start with a fresh copy of the model,
+the prefix slice of input_ids and the matching attention_mask.
+Pass min_new_tokens and max_new_tokens of three, do_sample=False,
+use_cache=True, return_dict_in_generate=True and output_logits=True.
+At each temporal block capture position_ids with a forward pre-hook.
+For each prefix, extend the original mask with a one per generated
+token and compute `(mask.cumsum(-1) - 1).clamp_min(0)`. Compare the
+full position tensor on prefill and its last column on each step.
+Run a fresh uncached copy on the entire prefix with these positions.
+Compare the last logits to output.logits for that step with the
+T853 tolerance and the argmax to the selected token.
+
+All 96 position observations, 24 batched logits and 48 selected
+tokens agreed. Maximum absolute logit error was 7.153e-7. With six
+physical positions and three real tokens in the second row, both
+schedules used [6,3] and [7,4] on successive steps. These synthetic
+greedy calls used an explicit mask. This probe does not establish
+generation without a mask, reused models or sampling behavior.
+
+**Frozen public audit.** Run the [T817 commands](#t817-results)
+against T773 inputs. Filter cases to the public cohort and exclude
+the one gated release. The native subset requires native.status
+equal to passed. Count cells other than not_applicable and retain
+both the field and its status. Two runs, before and after T855,
+matched the T847 matrices and compute reports byte for byte.
+The T773 public summaries were unchanged.
+
+| Scope | Verified | Applicable |
+| --- | ---: | ---: |
+| All 75 public releases | 5,300 | 6,296 |
+| 69 with a native pass | 5,197 | 5,673 |
+| Releases with every applicable cell verified | 0 | 75 |
+
+The six releases without a native pass remain xLSTM, Unlimited
+SVG, DeepSeek OCR, DeepSeek V4.1 Flash, Phi-3.5 MoE and OpenELM.
+Among the other 69, 138 profiles each have three partial FLOP
+fields. All 36 opaque costs include topk. Two also include
+searchsorted and one includes index_put_. The other 26 open cells
+are 19 checkpoint fields, five Mamba-family context limits and
+two RWKV batch shape mismatches. The synthetic runs add no
+public credit.
+
+**Regression.** During this iteration the [T823](#t823-results)
+groups passed 4,117 distinct Python tests per build. The union
+matched the complete collection exactly, including the Gloo test
+rerun with loopback access. The final verification group passed
+1,049 cases, with eight additional overlapping OCR and SVG checks.
+The warning guard accepted 18 reviewed warnings. Pyright passed
+for src and tests in both builds. Ruff lint and format passed on
+106 files. All 93 Rust tests passed per build with the existing
+macOS SDK discovery warnings. To verify the ten ignored local
+reports run `shasum -a 256 --check SHA256SUMS` in
+`out/verification-matrix/t854`.
+
+#### Priorities after T854
+
+1. Turn the greedy probe into a permanent regression check. Replay
+   each original slot and each step's logits. Test altered row
+   positions, fresh versus reused state and prompts crossing the
+   sliding window. Keep the direct forward and generation contracts
+   separate.
+2. Exercise sparse configurations with independent lru_width,
+   grouped KV heads and non-default kernels together. Check which
+   measurements are independent of each omission. Keep unresolved
+   raw declarations visible in strict mode.
+3. Recheck the 36 opaque profiles when backend evidence identifies
+   the actual selection kernel, shape, dtype, inputs and backend
+   version. Preserve the [T818 boundaries](#priorities-after-t818)
+   on compute, FP8, topology and RWKV. Revisit public coverage on
+   new immutable sources.

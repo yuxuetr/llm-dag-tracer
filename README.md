@@ -1907,6 +1907,13 @@ changes the choice. The check requires exact processed scores,
 including the negative infinity at EOS, and compares the original
 logits separately with an uncached reference.
 
+[`greedy.stopping_profiles`](calibration/verification.md#t863-results)
+tracks which rows are active before each call. A finished row emits
+padding even when its score winner differs. The run must stop once
+every row finishes or the three-token budget is exhausted. Inspect
+`live_row_logit_error` for the remaining row's independent uncached
+replay with the same masked prefix.
+
 `sliding_attention` contains a separate [first-block FP32 check](calibration/verification.md#t833-results).
 For each KV head count and prefix length, inspect the mask, retained
 keys and values, attention output and second residual against a

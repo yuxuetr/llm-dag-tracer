@@ -27492,3 +27492,27 @@ directory `out/verification-matrix/t860` to verify all 16 reports.
    measurements arrive. Require kernel identity, version, dtype,
    input and shapes for opaque work. Preserve the [T818 limits](#priorities-after-t818)
    on FP8, deployment evidence and RWKV.
+
+### T863 results
+
+Repeat the [T856 command](#t856-results). Each of Transformers
+5.26.0 and 5.28.0.dev0 at 810061e9 on Torch 2.15.0 produced ten
+new synthetic FP32 CPU runs in `greedy.stopping_profiles`. All older
+results matched T860 after removing this section.
+
+For both layer orders, use six prompt tokens, a six-token window and
+mask ID 77 in the first half of row two. With no minimum, EOS 87
+finished row one and EOS 57 finished row two. Accepting either ID
+ended the batch after prefill. With both suppressed for the first
+one or two steps the alternate choices repeated to the horizon.
+The check compares the full score vectors before and after release.
+It counts only active rows when checking selected tokens and checks
+the emitted pad ID separately after EOS.
+
+Across 26 calls, all 208 histories and 26 raw logit batches agreed
+with fresh full prefixes. The surviving row also matched eight
+single-row uncached replays within 4.77e-7, preserving masked tokens.
+All 59 greedy tests passed per build, including ten faults covering
+jointly truncated evidence, surplus steps, padding, score processing,
+positions, counters, state and logits. Run `python tests/check_warnings.py
+-q tests/test_recurrent_numerics.py -k greedy` with the same environment.

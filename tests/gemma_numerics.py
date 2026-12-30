@@ -242,7 +242,13 @@ def timing_inputs(
   return model, ids, mask
 
 
-def generate_steps(model, ids: Tensor, mask: Tensor | None):
+def generate_steps(
+  model,
+  ids: Tensor,
+  mask: Tensor | None,
+  eos_ids: tuple[int, ...] | None = None,
+  min_new_tokens: int = 3,
+):
   """Snapshot a request before the next forward overwrites its live histories."""
   calls, positions = [], {}
   cfg = model.config
@@ -272,7 +278,8 @@ def generate_steps(model, ids: Tensor, mask: Tensor | None):
     hooks.enter_context(model.register_forward_hook(snapshot, with_kwargs=True))
     output = model.generate(
       input_ids=ids,
-      min_new_tokens=3,
+      min_new_tokens=min_new_tokens,
+      eos_token_id=cfg.eos_token_id if eos_ids is None else list(eos_ids),
       max_new_tokens=3,
       do_sample=False,
       use_cache=True,
@@ -293,6 +300,8 @@ def check_greedy(
   attention_first: bool = False,
   window: int | None = None,
   reuse: bool = False,
+  eos_ids: tuple[int, ...] | None = None,
+  min_new_tokens: int = 3,
 ) -> dict:
   model, ids, mask = timing_inputs(width, length, masked_id, attention_first, window)
   ids, mask = ids[:, :length], mask[:, :length]
@@ -303,23 +312,35 @@ def check_greedy(
     # tested instance receives it, never the full-prefix reference.
     generate_steps(native, ids.flip(0), mask.flip(0) if masked_id is not None else None)
   output, calls = generate_steps(
-    native, ids.clone(), mask.clone() if masked_id is not None else None
+    native, ids.clone(), mask.clone() if masked_id is not None else None, eos_ids, min_new_tokens
   )
   stages = ("prefill", "decode.1", "decode.2")
+  count = len(calls)
   if (
-    len(calls) != len(stages)
+    not 1 <= count <= len(stages)
     or output.logits is None
-    or len(output.logits) != len(stages)
-    or output.sequences.shape != (ids.size(0), length + len(stages))
+    or len(output.logits) != count
+    or output.sequences.shape != (ids.size(0), length + count)
   ):
     raise ValueError("incomplete generation steps")
-  if output.scores is None or len(output.scores) != len(stages):
+  if output.scores is None or len(output.scores) != count:
     raise ValueError("incomplete generation scores")
   if output.sequences.dtype != ids.dtype or not torch.equal(output.sequences[:, :length], ids):
     raise NumericalConflict("changed prompt")
 
+  eos = torch.tensor(eos_ids if eos_ids is not None else (cfg.eos_token_id,))
+  stopping = {}
+  if eos_ids is not None or min_new_tokens != 3:
+    stopping = {
+      "eos_ids": eos.tolist(),
+      "min_new_tokens": min_new_tokens,
+      "pad_token_id": cfg.pad_token_id,
+    }
+  active = torch.ones(ids.size(0), dtype=torch.bool)
   steps = {}
-  for i, stage in enumerate(stages):
+  for i, stage in enumerate(stages[:count]):
+    if not active.any():
+      raise ValueError(f"{stage}: extra step after all rows finished")
     end = length + i
     prefix = output.sequences[:, :end]
     padding = F.pad(mask, (0, i), value=1)
@@ -364,17 +385,30 @@ def check_greedy(
       errors[key] = delta.max().item()
       if not close:
         mismatches.append(key)
-    # min_new_tokens equals the three-step horizon. EOS must be the only
-    # suppressed score, even when the unsuppressed winner is unchanged.
+    # A finished row still receives scores and advances its histories.
+    # Replay the surviving row alone with its original left padding.
+    detail: dict = {"active": active.tolist()} if stopping else {}
+    if not active.all():
+      live = deepcopy(model)(
+        prefix[active], attention_mask=padding[active], position_ids=timing[active], use_cache=False
+      ).logits[:, -1]
+      detail["live_row_logit_error"] = compare(
+        f"{stage}.live.logits", output.logits[i][active], live
+      )
     scores = output.scores[i]
     processed = output.logits[i].clone()
-    processed[:, cfg.eos_token_id] = -torch.inf
+    if i < min_new_tokens:
+      processed[:, eos] = -torch.inf
+      logits[:, eos] = -torch.inf
     if scores.dtype != processed.dtype or not torch.equal(scores, processed):
       raise NumericalConflict(f"{stage}.scores disagree with raw logits and EOS restriction")
     winner = scores.argmax(-1)
-    if not torch.equal(output.sequences[:, end], winner):
+    selected = output.sequences[:, end]
+    if not torch.equal(selected[active], winner[active]):
       raise NumericalConflict(f"{stage}.token disagrees with scores")
-    logits[:, cfg.eos_token_id] = -torch.inf
+    if (selected[~active] != cfg.pad_token_id).any():
+      raise NumericalConflict(f"{stage}: expected pad after EOS")
+    active &= ~torch.isin(selected, eos)
     if not torch.equal(winner, logits.argmax(-1)):
       mismatches.append("token")
     # A reused request is a diagnostic control. Report its divergences
@@ -382,6 +416,7 @@ def check_greedy(
     if mismatches and not reuse:
       raise NumericalConflict(f"{stage}.{mismatches[0]}")
     steps[stage] = {
+      **detail,
       "raw_argmax": output.logits[i].argmax(-1).tolist(),
       "score_argmax": winner.tolist(),
       "kv_length": retained,
@@ -390,7 +425,10 @@ def check_greedy(
       "cache_lengths": call["cache_lengths"],
       "errors": errors,
     }
+  if count < len(stages) and active.any():
+    raise ValueError("generation stopped with unfinished rows")
   return {
+    **stopping,
     "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
     "layer_types": cfg.layer_types,
     "lru_width": width,
@@ -914,6 +952,13 @@ if __name__ == "__main__":
     "decode_steps": 2,
     "greedy": {
       "dtype": "torch.float32",
+      "stopping_profiles": [
+        check_greedy(
+          64, 6, 77, attention_first=first, window=6, eos_ids=eos, min_new_tokens=minimum
+        )
+        for first in (False, True)
+        for eos, minimum in (((87,), 0), ((57,), 0), ((87, 57), 0), ((87, 57), 1), ((87, 57), 2))
+      ],
       "eos_profiles": [
         check_greedy(64, 257, None, attention_first=first, window=6) for first in (False, True)
       ],

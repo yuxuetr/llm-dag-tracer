@@ -1196,3 +1196,100 @@ def test_gemma_greedy_score_fault(monkeypatch, fault):
   monkeypatch.setattr(n, "generate_steps", damaged)
   with pytest.raises(ValueError, match="scores"):
     n.check_greedy(64, 6, 77)
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize(
+  "eos,minimum", [((87,), 0), ((57,), 0), ((87, 57), 0), ((87, 57), 1), ((87, 57), 2)]
+)
+def test_gemma_greedy_stop(first, eos, minimum):
+  from gemma_numerics import check_greedy
+
+  report = check_greedy(
+    64, 6, 77, attention_first=first, window=6, eos_ids=eos, min_new_tokens=minimum
+  )
+  assert report["eos_ids"] == list(eos) and report["min_new_tokens"] == minimum
+  assert report["pad_token_id"] == 0
+  both = len(eos) == 2 and not minimum
+  assert len(report["steps"]) == (1 if both else 3)
+  if minimum:
+    expected = [[60 if first else 98] * 3, [112 if first else 22] * 3]
+  elif both:
+    expected = [[87], [57]]
+  else:
+    expected = [[87, 0, 0], [57] * 3] if eos == (87,) else [[87] * 3, [57, 0, 0]]
+  assert report["continuation"] == expected
+  for i, step in enumerate(report["steps"].values()):
+    active = [not i or winner not in eos or bool(minimum) for winner in (87, 57)]
+    assert step["active"] == active
+    assert step["positions"][1][-1] == 2 + i
+    assert step["kv_length"] == 5
+    assert not step["mismatches"]
+    assert len(step["errors"]) == 9
+    if not all(active):
+      assert step["live_row_logit_error"] < 1e-5
+      assert step["score_argmax"][active.index(False)] != 0
+
+
+@pytest.mark.parametrize(
+  "fault,clue",
+  [
+    ("truncate", "stopped"),
+    ("extra", "finished"),
+    ("pad", "pad"),
+    ("ended_score", "scores"),
+    ("early_release", "scores"),
+    ("late_release", "scores"),
+    ("position", "position_ids"),
+    ("state", "conv_0"),
+    ("counter", "cache_lengths"),
+    ("live", "logits"),
+  ],
+)
+def test_gemma_greedy_stop_fault(monkeypatch, fault, clue):
+  import gemma_numerics as n
+
+  capture = n.generate_steps
+
+  def damaged(*args):
+    out, calls = capture(*args)
+    out.scores = tuple(score.clone() for score in out.scores)
+    if fault == "truncate":
+      calls.pop()
+      out.sequences = out.sequences[:, :-1]
+      out.logits = out.logits[:-1]
+      out.scores = out.scores[:-1]
+    elif fault == "extra":
+      calls.append(calls[-1])
+      out.sequences = torch.cat((out.sequences, out.sequences[:, -1:]), 1)
+      out.logits = out.logits * 2
+      out.scores = out.scores * 2
+    elif fault == "pad":
+      out.sequences[0, -1] = out.scores[-1][0].argmax()
+    elif fault == "ended_score":
+      out.scores[2][0, 5] -= 1
+    elif fault == "early_release":
+      out.scores[0][0, 87] = out.logits[0][0, 87]
+    elif fault == "late_release":
+      out.scores[1][0, 87] = -torch.inf
+    elif fault == "position":
+      calls[2]["positions"][2][0, 0] += 1
+    elif fault == "counter":
+      calls[1]["cache_lengths"]["layers"][2] -= 1
+    elif fault == "state":
+      calls[2]["states"]["conv_0"][0, 0] += 1
+    else:
+      out.logits[2][1, 5] -= 1
+      out.scores[2][1, 5] = out.logits[2][1, 5]
+    return out, calls
+
+  monkeypatch.setattr(n, "generate_steps", damaged)
+  with pytest.raises(ValueError, match=clue):
+    n.check_greedy(
+      64,
+      6,
+      77,
+      window=6,
+      eos_ids=(87, 57) if fault == "extra" else (87,),
+      min_new_tokens=int(fault.endswith("release")),
+    )

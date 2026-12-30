@@ -27088,3 +27088,42 @@ width, past or present key width and total bytes per token, even
 when the corresponding raw width was unresolved. Each failure
 identified the affected effective measurement. These are synthetic
 identities. The results do not verify a released checkpoint.
+
+### T853 results
+
+Repeat the [T844 CPU experiment](#t844-results) and run
+`python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k gemma_native`
+on both T847 builds. The seven new controls failed initially.
+All 15 passed after adding per-layer length observations and the
+attention-first control. A wrong default lookup, inflated attention
+counter and simultaneous implicit position shift at all blocks were
+each detected. Both complete JSON runs per build agreed byte for byte.
+All T847 measurements were reproduced.
+
+Use the same synthetic IDs, masks, widths, prefix lengths and pad
+values in the two four-layer schedules. Compare logits and states
+within each model. For a six-token prefix, the observed slot lengths
+after prefill were [0,0,6,0] for R,R,A,R and [6,0,0,0] for A,R,R,R.
+The unindexed DynamicCache lookup read slot zero. In the local
+RecurrentGemmaModel.forward, implicit positions start at this count.
+The recurrent block stores its convolution and RG-LRU history on
+the block itself. Its external slot remained at zero. The attention
+block called cache.update at its own original index. All four blocks
+consumed [0,0] for the two implicit steps with recurrence first,
+and [6,7] with attention first. For the shorter prefix these were
+[0,0] and [2,3]. This concerns direct forward calls on these builds.
+
+| FP32 CPU observation per build | R,R,A,R | A,R,R,R |
+| --- | ---: | ---: |
+| Fresh prefixes at observed positions, passed | 360/360 | 360/360 |
+| Maximum absolute error against those prefixes | 1.431e-6 | 1.312e-6 |
+| Implicit vs absolute comparisons outside tolerance | 72/120 | 0/120 |
+| Maximum implicit vs absolute real-token logit difference | 0.301667 | 0 |
+| Absolute vs per-row comparisons outside tolerance | 96/120 | 84/120 |
+
+The lengths include padding. Even when implicit and absolute
+continuation agree, the shorter row still uses different positions
+under row-local timing. The [T843](#t843-results) single-token
+initialization failure at 64/48 persisted for both alternating
+orders with kernel two. The other three width/history pairs passed
+in each order. No upstream source or generation behavior changed.

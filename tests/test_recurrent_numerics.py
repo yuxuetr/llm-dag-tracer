@@ -945,3 +945,62 @@ def test_gemma_native_timing_fault(monkeypatch, fault):
   clue = {"missing": "conv_3", "state": "recurrent_3", "position": "position", "logits": "row_1"}
   with pytest.raises(ValueError, match=clue[fault]):
     n.check_native_timing(64, 6, 0)
+
+
+@pytest.mark.parametrize("pad", [0, 77])
+@pytest.mark.parametrize("width,length", [(48, 2), (64, 6)])
+def test_gemma_native_cache_owners(width, length, pad):
+  from gemma_numerics import check_native_timing
+
+  first = check_native_timing(width, length, pad, attention_first=True)
+  later = check_native_timing(width, length, pad)
+  assert first["input_ids"] == later["input_ids"]
+  assert first["attention_mask"] == later["attention_mask"]
+  assert first["positions"]["per_row"] == later["positions"]["per_row"]
+  assert first["positions"]["implicit"] == first["positions"]["absolute"]
+  assert first["positions"]["implicit"] != later["positions"]["implicit"]
+  for report, attention in ((first, 0), (later, 2)):
+    assert report["layer_types"][attention] == "sliding_attention"
+    for timing in ("absolute", "per_row", "implicit"):
+      snapshots = report["cache_lengths"][timing]
+      for stage, n in (
+        ("initial", 0),
+        ("prefill", length),
+        ("decode.1", length + 1),
+        ("decode.2", length + 2),
+      ):
+        slots = [0] * 4
+        slots[attention] = n
+        assert snapshots[stage] == {"layers": slots, "default": slots[0]}
+    assert len(report["prefix_errors"]) == 90
+    assert max(report["prefix_errors"].values()) < 1e-5
+  changes = [r for k, r in first["differences"].items() if "implicit_vs_absolute" in k]
+  assert len(changes) == 30 and all(r["max_abs"] == 0 for r in changes)
+
+
+@pytest.mark.parametrize("fault", ["default", "layer", "implicit"])
+def test_gemma_native_owner_faults(monkeypatch, fault):
+  import gemma_numerics as n
+  from transformers.models.recurrent_gemma.modeling_recurrent_gemma import RecurrentGemmaForCausalLM
+
+  if fault == "implicit":
+    original = RecurrentGemmaForCausalLM.forward
+
+    def shifted(self, ids, **kwargs):
+      if ids.size(1) == 1 and kwargs.get("position_ids") is None:
+        kwargs["position_ids"] = torch.ones_like(ids)
+      return original(self, ids, **kwargs)
+
+    monkeypatch.setattr(RecurrentGemmaForCausalLM, "forward", shifted)
+  elif fault == "layer":
+    length = n.DynamicSlidingWindowLayer.get_seq_length
+    monkeypatch.setattr(
+      n.DynamicSlidingWindowLayer, "get_seq_length", lambda self: length(self) * 2
+    )
+  else:
+    lookup = n.DynamicCache.get_seq_length
+    monkeypatch.setattr(n.DynamicCache, "get_seq_length", lambda self, layer_idx=0: lookup(self, 2))
+
+  clue = {"default": "default length", "layer": "layer 2", "implicit": "implicit.*position"}
+  with pytest.raises(n.NumericalConflict, match=clue[fault]):
+    n.check_native_timing(64, 6, 0)

@@ -22,7 +22,7 @@ from torch import Tensor
 from torch.nn import functional as F
 from torch.overrides import TorchFunctionMode
 from transformers import AutoModelForCausalLM, DynamicCache
-from transformers.cache_utils import DynamicSlidingWindowLayer
+from transformers.cache_utils import DynamicSlidingWindowLayer, LinearAttentionLayer
 
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
@@ -195,11 +195,40 @@ def check_stages(key, block, captured, positions, state, dtype, record):
   return errors
 
 
+def cache_lengths(cache: DynamicCache, kinds: list[str], end: int) -> dict:
+  # Linear slots can expose a live tensor. Snapshot its scalar before the next step.
+  def count(value) -> int:
+    n = value.item() if isinstance(value, Tensor) else value
+    if type(n) is not int or n < 0:
+      raise NumericalConflict("invalid cache length")
+    return n
+
+  if len(cache.layers) != len(kinds):
+    raise NumericalConflict("incomplete cache layer table")
+  slots = []
+  for i, (layer, kind) in enumerate(zip(cache.layers, kinds, strict=True)):
+    owner = DynamicSlidingWindowLayer if kind == "sliding_attention" else LinearAttentionLayer
+    if not isinstance(layer, owner):
+      raise NumericalConflict(f"layer {i}: wrong cache owner")
+    n = count(layer.get_seq_length())
+    if n > end or (kind == "sliding_attention" and n != end):
+      raise NumericalConflict(f"layer {i}: cache length {n} at {end} tokens")
+    slots.append(n)
+  default = count(cache.get_seq_length())
+  if default != slots[0]:
+    raise NumericalConflict("cache default length differs from layer 0")
+  return {"layers": slots, "default": default}
+
+
 @torch.no_grad()
-def check_native_timing(width: int, length: int, masked_id: int) -> dict:
+def check_native_timing(
+  width: int, length: int, masked_id: int, *, attention_first: bool = False
+) -> dict:
   """Compare cached steps with a fresh prefix under the positions actually consumed."""
   cfg = tiny_config("recurrent_gemma")
   cfg.lru_width = width
+  if attention_first:
+    cfg.block_types = ["attention", "recurrent", "recurrent", "recurrent"]
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(813)
     model = AutoModelForCausalLM.from_config(cfg).eval().float()
@@ -209,10 +238,12 @@ def check_native_timing(width: int, length: int, masked_id: int) -> dict:
   ids[mask == 0] = masked_id
   per_row = (mask.cumsum(-1) - 1).clamp_min(0)
   absolute = torch.arange(ids.size(1)).expand_as(ids)
-  positions, errors, differences = {}, {}, {}
+  positions, lengths, errors, differences = {}, {}, {}, {}
   baseline = {}
   for name, timing in (("absolute", absolute), ("implicit", None), ("per_row", per_row)):
     native, cache = deepcopy(model), DynamicCache(config=cfg)
+    before = cache_lengths(cache, cfg.layer_types, 0)
+    lengths[name] = {"initial": before}
     seen = []
     for layer in native.model.layers:
       layer.temporal_block.register_forward_pre_hook(
@@ -228,13 +259,21 @@ def check_native_timing(width: int, length: int, masked_id: int) -> dict:
       actual = native(
         tokens, cache=cache, use_cache=True, position_ids=requested, attention_mask=padding
       ).logits
+      expected = (
+        requested
+        if requested is not None
+        else (torch.arange(tokens.size(1)) + before["default"]).expand_as(tokens)
+      )
       if (
         len(seen) != cfg.num_hidden_layers
         or any(t.dtype != torch.long or not torch.equal(t, seen[0]) for t in seen)
         or seen[0].shape not in ((1, tokens.size(1)), tokens.shape)
-        or (requested is not None and not torch.equal(seen[0], requested))
+        or not torch.equal(seen[0].expand_as(tokens), expected)
+        or (requested is not None and seen[0].shape != requested.shape)
       ):
         raise NumericalConflict(f"{stage}.{name}: inconsistent block positions")
+      before = cache_lengths(cache, cfg.layer_types, end)
+      lengths[name][stage] = before
       history.append(seen[0].expand_as(tokens))
       prefix_positions = torch.cat(history, dim=1)
       fresh, empty = deepcopy(model), DynamicCache(config=cfg)
@@ -270,6 +309,10 @@ def check_native_timing(width: int, length: int, masked_id: int) -> dict:
     "prefix_length": length,
     "masked_id": masked_id,
     "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
+    "layer_types": cfg.layer_types,
+    "input_ids": ids.tolist(),
+    "attention_mask": mask.tolist(),
+    "cache_lengths": lengths,
     "positions": positions,
     "prefix_errors": errors,
     "differences": differences,
@@ -692,7 +735,8 @@ if __name__ == "__main__":
     "native_timing": {
       "dtype": "torch.float32",
       "profiles": [
-        check_native_timing(width, length, pad)
+        check_native_timing(width, length, pad, attention_first=first)
+        for first in (False, True)
         for width, length in ((48, 2), (64, 6))
         for pad in (0, 77)
       ],

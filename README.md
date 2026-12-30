@@ -1876,9 +1876,16 @@ FP32, FP16 and BF16.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/gemma_numerics.py > gemma.json
 ```
 
-[`native_timing.profiles`](calibration/verification.md#t844-results)
+[`native_timing.profiles`](calibration/verification.md#t853-results)
 records positions consumed by the original temporal blocks with
-implicit, absolute and per-row timing. `prefix_errors` compares
+implicit, absolute and per-row timing. Match the synthetic input IDs
+and masks across the two layer orders. `cache_lengths` records the
+default count and every original slot before prefill and after each
+call. On both tested builds the default follows layer zero. A leading
+recurrent slot stays at zero while attention history grows. A leading
+attention slot advances with the full padded sequence length.
+Neither choice gives row-local positions for left-padded prompts.
+`prefix_errors` compares
 each cached result against a fresh prefix at those observed positions.
 `differences` isolates the effects of changing the timing. A successful
 prefix replay can still involve a reset at the wrong position.

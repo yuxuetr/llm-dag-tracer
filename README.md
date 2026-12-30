@@ -1195,6 +1195,12 @@ decode only. Use `--profile '{"mode":"prefill"}'` to check prefill alone.
 Reference fixtures retain their own modes. Duplicate releases or cells
 in the selection fail even when their verdicts agree.
 
+For [RWKV runtime shapes](calibration/verification.md#t818-results)
+the reader also checks batch size, one-token output and the verified
+text vocabulary. A query limited to `runtime.logits_shape` still needs
+that vocabulary evidence. Batches two and three remain mismatches
+on the current native builds.
+
 To inspect the [raw configuration inventory](calibration/verification.md#t760-results)
 for the 69 native passes, use the same build, matrix and offline caches.
 

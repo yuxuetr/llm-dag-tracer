@@ -1274,12 +1274,15 @@ def test_required_profiles_follow_the_public_requests():
   assert not view(data, model="org/a", require_field=["cache.cache_kind"])["failures"]
 
 
-def test_missing_rwkv_batches_cannot_hide_runtime_conflicts():
+def rwkv_shape_matrix():
   from matrix_controls import observation
-  from matrix_report import view
 
   data = mixed_matrix()
   case = data["cases"][0]
+  path = "/components/0/architecture/vocab_size"
+  proof = {"state": "known", "sources": [{"kind": "config", "locator": "vocab_size"}]}
+  doc = {"evidence": {path: proof}}
+  vocab = matrix._row(doc, "vocab_size", path, 32, 32, "/vocab_size", "tokens")
   profile = {
     "mode": "decode",
     "batch_size": 1,
@@ -1292,6 +1295,7 @@ def test_missing_rwkv_batches_cannot_hide_runtime_conflicts():
     cohort="public",
     family="rwkv",
     cells=[
+      matrix.cell(doc, "text", "architecture", [vocab]),
       observation(
         "runtime",
         "logits_shape",
@@ -1301,12 +1305,66 @@ def test_missing_rwkv_batches_cannot_hide_runtime_conflicts():
         "shape",
         "framework_model:RWKV",
         "logits",
-      )
+      ),
     ],
   )
+  return data
+
+
+def test_missing_rwkv_batches_cannot_hide_runtime_conflicts():
+  from matrix_report import view
+
+  data = rwkv_shape_matrix()
   options = {"model": "org/a", "require_field": ["runtime.logits_shape"]}
   assert view(data, **options)["failures"]
   assert not view(data, profile={"batch_size": 1}, **options)["failures"]
+
+
+@pytest.mark.parametrize("batch", [1, 2, 3])
+def test_verified_rwkv_shape_matches_request_and_independent_vocabulary(batch):
+  from matrix_report import view
+
+  data = rwkv_shape_matrix()
+  case = data["cases"][0]
+  vocab, row = case["cells"]
+  row["profile"]["batch_size"] = batch
+  check = row["comparisons"][0]
+  check["expected"] = check["observed"] = [batch, 1, 32]
+
+  def query():
+    return view(
+      data,
+      model=case["repo"],
+      group="runtime",
+      profile={"batch_size": batch},
+      require_field=["runtime.logits_shape"],
+    )["failures"]
+
+  assert not query()
+  for shape in ([batch, 2, 32], [batch + 1, 1, 32], [batch, 1, 31], [batch, True, 32]):
+    row["comparisons"] = [dict(check, expected=shape, observed=shape)]
+    with pytest.raises(ValueError, match="evidence"):
+      query()
+  for edit in ({"source": "config"}, {"pointer": "state"}):
+    row["comparisons"] = [dict(check, **edit)]
+    with pytest.raises(ValueError, match="evidence"):
+      query()
+  row["comparisons"] = [check]
+  for evidence in (
+    [],
+    [vocab, vocab],
+    [dict(vocab, status="unknown")],
+    [dict(vocab, comparisons=[])],
+  ):
+    case["cells"] = [*evidence, row]
+    with pytest.raises(ValueError, match="evidence"):
+      query()
+  case["cells"] = [vocab, row]
+  row["profile"]["dtype"] = "torch.float16"
+  with pytest.raises(ValueError, match="evidence"):
+    query()
+  row["profile"]["dtype"] = "torch.float32"
+  assert not query()
 
 
 @pytest.mark.parametrize(

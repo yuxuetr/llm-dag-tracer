@@ -25897,3 +25897,51 @@ A further challenge on the RWKV runtime cells copied the actual
 multi-token outputs to the expected side. Both T811 builds then
 accepted the relabeled matches despite the one-token profiles.
 The next priority is to check that request independently.
+
+### T818 results
+
+Both native builds report [2,2,50277] and [3,3,50277] for RWKV
+single-token decode. Copying those observed shapes to the expected
+side and changing the verdicts used to clear the strict check.
+Three new tests caught that behavior or related axis substitutions.
+The matrix reader now validates the planned meta profile, source,
+measurement pointer and all three axes, using the independent text
+vocabulary even when the query hides architecture cells.
+
+Run the following on each T773, T805, T811 and T817 matrix.
+
+```sh
+python tests/matrix_report.py matrix.json --group runtime \
+  --model "$RWKV_REPO" --require-field runtime.logits_shape
+```
+
+Use the public RWKV repository identifier from the matrix. Expect
+exit 1 overall and exit 0 with `--profile '{"batch_size":1}'`.
+For each batch change both shapes together. Add one to the batch,
+replace the time axis with batch plus one, add one vocabulary item
+or use true for the time axis. Also relabel both original disagreements
+as matches with unchanged observations. Each build rejected all 56
+edits across the four matrices. Restoring each original returned
+one match and two mismatches. The public T817 summary again matched
+T773 byte for byte. Replacing observations with plausible fabrications
+requires a trusted baseline or fresh model replay to detect.
+
+`python -m pytest -q tests/test_verification_matrix.py tests/test_attention_fields.py tests/test_config_inventory.py tests/test_checkpoint_cohort.py`
+passed 166 tests per build. These overlap the earlier regression
+selection. Ruff and Pyright passed for src and tests in both builds.
+
+#### Priorities after T818
+
+1. Extend the [RecurrentGemma replay](#t815-results) to padded rows
+   with explicit per-row positions and to lower precision. Compare
+   each convolution tail and FP32 accumulator with an independent
+   per-token scan before claiming those paths. Keep native cache
+   reuse and implicit timing separate from wrapper behavior.
+2. On an upstream change, rerun the RWKV query on a newly captured
+   matrix and the batch controls. A corrected output shape alone
+   cannot establish state or numerical parity.
+3. Keep [T817 compute scopes](#t817-results) separate. A backend
+   measurement should identify the kernel, dtype, input, shape and
+   backend version before replacing any unknown selection cost.
+   Deployment topology and input-dependent FP8 execution still
+   require the evidence described in [T811](#t811-results).

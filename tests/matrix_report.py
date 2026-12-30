@@ -292,6 +292,42 @@ def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:
   return None
 
 
+def backed_logits_shape(case: dict, row: dict) -> bool:
+  profile = row["profile"]
+  planned = required_profiles(case, "runtime.logits_shape", {})
+  if (
+    not planned
+    or canonical(profile) not in map(canonical, planned)
+    or row["component"] != "text"
+    or row["unit"] != "shape"
+    or len(row["comparisons"]) != 1
+  ):
+    return False
+  # Reconstruct the expected shape even if the query selects only runtime cells.
+  vocab = [
+    r
+    for r in case["cells"]
+    if r["component"] == "text" and r["group"] == "architecture" and r["field"] == "vocab_size"
+  ]
+  if len(vocab) != 1 or vocab[0]["status"] != "verified" or vocab[0]["profile"] != {}:
+    return False
+  proof = vocab[0].get("comparisons")
+  if not isinstance(proof, list) or len(proof) != 1 or not backed_match(vocab[0], proof[0]):
+    return False
+  size = proof[0]["observed"]
+  check = row["comparisons"][0]
+  return (
+    type(size) is int
+    and size > 0
+    and vocab[0]["unit"] == "tokens"
+    and proof[0]["source"] == "/vocab_size"
+    and proof[0]["pointer"] == "/components/0/architecture/vocab_size"
+    and check["source"] == "framework_model:RWKV"
+    and check["pointer"] == "logits"
+    and _same_value(check["observed"], [profile["batch_size"], profile["seq_len"], size], "shape")
+  )
+
+
 def summarize(cells: list) -> dict:
   counts = Counter(c["status"] for c in cells)
   eligible = len(cells) - counts["not_applicable"]
@@ -386,6 +422,11 @@ def view(
         or not row["comparisons"]
         or not all(backed_match(row, r) for r in row["comparisons"])
         or (row["group"] == "checkpoint" and not backed_checkpoint(case, row))
+        or (
+          row["group"] == "runtime"
+          and row["field"] == "logits_shape"
+          and not backed_logits_shape(case, row)
+        )
         or (
           row["group"] == "compute"
           and row["field"].endswith("_flops")

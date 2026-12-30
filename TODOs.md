@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P605–P609](#p605p609-design-and-acceptance) — **3/5 tasks complete** (T856–T860).
 
+[P610](#p610--check-odd-partial-rotary-dimensions) — **0/1 tasks complete** (T861).
+
 [P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
 [P604](#p604--check-the-request-metadata-used-in-trace-comparisons) — **1/1 tasks complete** (T855).
@@ -5659,7 +5661,25 @@ backend assumptions. Keep synthetic checks out of public coverage.
 
 **Progress** — **0/1 engine tasks complete** (T859). **P0**
 
+At 5805708 both official builds accept an explicit head_dim of 12
+with ten query heads and 160 hidden channels. The verifier rejects
+the [120,160] query projection by imposing the default quotient on
+that override. Check the actual module dimensions, projection shapes
+and scales. Exercise grouped RG-LRU gates at original layer indices.
+
 - [ ] **T859** *(TODO)* T858. Verify grouped captures with and without pinned graphs. Test omitted declarations, corrupted original modules, changed ports, missing evidence and restoration. Keep raw and module-backed outcomes distinct.
+
+## P610 — Check odd partial rotary dimensions
+
+**Progress** — **0/1 engine tasks complete** (T861). **P0**
+
+Run before T860. With head_dim 14 and partial factor 0.5 the official
+CPU path works but the framework, geometry and graph checks reject
+the seven-channel frequency denominator. The grid uses exponents
+0/7, 2/7, 4/7 and 6/7 and rotates eight channels. Verify both numbers,
+including the untouched suffix. Keep other families unchanged.
+
+- [ ] **T861** *(TODO)* T859. Test prefill and decode, odd denominators, invalid spans, graph edits and a wrong frequency grid. Verify independent numerical agreement in both builds.
 
 ## P609 — Reconcile generation and configuration verification
 

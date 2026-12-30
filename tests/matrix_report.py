@@ -446,7 +446,7 @@ def decode_slots(owners: list[int], inputs: list, outputs: list) -> list[dict]:
   return [slots[i] for i in owners]
 
 
-def cache_growth(layers: list, slots: list[dict]) -> tuple[list[int], int]:
+def cache_geometry(layers: list, slots: list[dict]) -> dict:
   """Cross-check the layer schedule, including layers that legitimately have no state."""
   kv, mla = {"key", "value"}, {"kv_latent", "k_rope"}
   recurrent = {"conv", "recurrent"}
@@ -461,10 +461,15 @@ def cache_growth(layers: list, slots: list[dict]) -> tuple[list[int], int]:
     "hybrid": (kv | recurrent,),
     "mlp": (set(),),
   }
-  rates, size = [], 0
+  rates, size, fixed = [], 0, 0
+  layouts = set()
   for kind, ports in zip(layers, slots, strict=True):
     if not isinstance(kind, str) or ports.keys() not in allowed.get(kind, ()):
       raise ValueError("unverified cache layout")
+    if "key" in ports:
+      layouts.add("standard_kv")
+    if "kv_latent" in ports:
+      layouts.add("mla_compressed")
     rate = 0
     for shape, dtype, growth in ports.values():
       if growth:
@@ -472,18 +477,29 @@ def cache_growth(layers: list, slots: list[dict]) -> tuple[list[int], int]:
         width = math.prod(shape[1:-2]) * shape[-1]
         rate += width
         size += width * _CACHE_BYTES[dtype]
+      else:
+        # Recurrent states can stay FP32 alongside BF16 convolutions and keys.
+        fixed += math.prod(shape[1:]) * _CACHE_BYTES[dtype]
+        layouts.add("linear_state")
     rates.append(rate)
-  return rates, size
+  if not layouts or max(size, fixed, sum(rates)) >= 2**64:
+    raise ValueError("missing or out-of-range cache storage")
+  return {
+    "per_layer_elems_per_token": rates,
+    "total_elems_per_token": sum(rates),
+    "total_bytes_per_token": size,
+    "fixed_state_bytes": fixed,
+    "cache_kind": next(iter(layouts)) if len(layouts) == 1 else "hybrid",
+  }
 
 
 def backed_cache(case: dict, row: dict) -> bool:
   """Validate public decode counts against evidence outside the selected field."""
-  elements = ("per_layer_elems_per_token", "total_elems_per_token")
-  if case["cohort"] != "public" or row["field"] not in (*elements, "total_bytes_per_token"):
+  if case["cohort"] != "public":
     return True
   request = PUBLIC_REQUESTS[1]
   dtype = trace_dtype(case, request)
-  if not dtype:
+  if dtype not in _CACHE_BYTES:
     return False
   decode = dict(request, dtype=dtype)
   trace = "/components/0/traces/0/"
@@ -512,6 +528,18 @@ def backed_cache(case: dict, row: dict) -> bool:
       or checks[0]["pointer"] != path
       or (source is not None and checks[0]["source"] != source)
       or any(s not in checks[0]["evidence"]["sources"] for s in sources)
+    ):
+      return None
+    if key == "layer_types" and not re.fullmatch(
+      r"/(layer_types|layers_block_type|hybrid_override_pattern|full_attn_idxs|full_attention_interval|attn_layer_indices)"
+      r"|framework_model:\w+\.(layers|blocks|h)",
+      checks[0]["source"],
+    ):
+      return None
+    if key == "dtype" and not any(
+      {"component": "text", "kind": kind, "locator": locator, "mode": "decode"}
+      in checks[0]["evidence"]["sources"]
+      for kind, locator in (("config", "dtype"), ("config", "torch_dtype"), ("fallback", "dtype"))
     ):
       return None
     return checks[0]["observed"]
@@ -563,7 +591,6 @@ def backed_cache(case: dict, row: dict) -> bool:
     "/components/0/layers",
     {"kind": "graph", "locator": "layer_folding.folded"},
   )
-  rates, total = (measurement(field, "elements") for field in elements)
   if not (
     type(depth) is int
     and depth > 0
@@ -576,11 +603,6 @@ def backed_cache(case: dict, row: dict) -> bool:
     and isinstance(layers, list)
     and len(layers) == depth
     and read("trace", "dtype", "dtype", trace + "dtype", "GraphIR") == dtype
-    and isinstance(rates, list)
-    and len(rates) == depth
-    and all(type(n) is int and 0 <= n < 2**64 for n in rates)
-    and type(total) is int
-    and total == sum(rates) < 2**64
   ):
     return False
   inputs, outputs = (
@@ -590,14 +612,20 @@ def backed_cache(case: dict, row: dict) -> bool:
   if not isinstance(inputs, list) or not isinstance(outputs, list):
     return False
   try:
-    expanded, size = cache_growth(layers, decode_slots(owners, inputs, outputs))
+    expected = cache_geometry(layers, decode_slots(owners, inputs, outputs))
   except ValueError:
     return False
-  if row["field"] == "total_bytes_per_token":
-    value = measurement(row["field"], "bytes")
-    if type(value) is not int or value != size or size >= 2**64:
-      return False
-  return rates == expanded
+  field = row["field"]
+  if field not in expected:
+    return False
+  if field.endswith("_per_token"):
+    for key in ("per_layer_elems_per_token", "total_elems_per_token"):
+      if not _same_value(expected[key], measurement(key, "elements"), "elements"):
+        return False
+    if field != "total_bytes_per_token":
+      return True
+  unit = "layout" if field == "cache_kind" else "bytes"
+  return _same_value(expected[field], measurement(field, unit), unit)
 
 
 def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:

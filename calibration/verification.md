@@ -28107,3 +28107,38 @@ positive growth failed. Delete, duplicate or resize the first cache
 port on each side separately. All 1,242 queries failed on the
 selected field. Restoring the original evidence recovered all
 results. The six linear models have zero token growth.
+
+### T884 results
+
+The five `-k cache_storage` controls failed on 2d46e38 in both
+[T880 environments](#t880-results). Expand each fixed state once
+per original owner and multiply all non-batch dimensions by its
+own element width. Require identical shapes and dtypes on both
+sides of the handoff. Infer layout from complete port groups,
+including all five numbered RWKV slots. Verify layout and fixed
+storage independently of the reported token totals. Both builds
+passed the 32 cache, request and batched decode tests.
+
+On T773, T867, T880 and the fresh replay, the 345 individually
+required public queries passed per build and matrix. There were
+48 standard, ten hybrid, six linear and five compressed MLA
+profiles. For each cache field apply five paired value mutations,
+including the original [T882](#t882-results) edits. Separately
+replace the source of inputs, outputs, dtype, layer schedule and
+folding. The reader rejected all 1,725 value and 1,725 source
+changes. Restoring the original comparisons reproduced the clean
+results. The following six additional substitutions using the model
+dtype for all states were rejected. Counts are bytes per sequence.
+
+| Model | Single dtype | Observed port dtypes |
+| --- | ---: | ---: |
+| Qwen/Qwen3-Next-80B-A3B-Instruct | 40,108,032 | 77,856,768 |
+| Zyphra/Zamba-7B-v1 | 22,568,960 | 40,624,128 |
+| ibm-granite/granite-4.0-h-tiny | 29,270,016 | 57,581,568 |
+| ibm-granite/granite-4.0-h-micro | 39,002,112 | 76,750,848 |
+| tiiuae/falcon-mamba-7b | 20,971,520 | 37,748,736 |
+| nvidia/NVIDIA-Nemotron-Nano-9B-v2 | 73,433,088 | 144,211,968 |
+
+The README example returned exit 0 with 77,856,768 bytes. Replacing
+both Qwen3-Next comparison values with 40,108,032 returned exit 2
+and located the affected cell at `/cases/6/cells/40`.

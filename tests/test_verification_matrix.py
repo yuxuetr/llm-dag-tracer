@@ -1527,6 +1527,8 @@ def cache_matrix():
     ("per_layer_elems_per_token", [8, 0, 8], "elements"),
     ("total_elems_per_token", 16, "elements"),
     ("total_bytes_per_token", 32, "bytes"),
+    ("fixed_state_bytes", 56, "bytes"),
+    ("cache_kind", "hybrid", "layout"),
   ):
     add(
       "cache",
@@ -1729,6 +1731,98 @@ def test_cache_growth_unfolded_indexer_and_inactive_layer():
   )
   with pytest.raises(ValueError, match="evidence"):
     view(data, **opts)
+
+
+@pytest.mark.parametrize("field", ["fixed_state_bytes", "cache_kind"])
+def test_cache_storage_mixed_precision(field):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  options: dict = {
+    "model": "org/a",
+    "group": "cache",
+    "field": field,
+    "require_field": ["cache." + field],
+  }
+  clean = view(data, **options)
+  assert not clean["failures"]
+  claim = cells[field]["comparisons"][0]
+  # BF16 convolution and FP32 recurrence use 12 * 2 + 8 * 4 bytes.
+  for value in (
+    [40, 55, 56.0, False, -1, 2**64]
+    if field == "fixed_state_bytes"
+    else ["standard_kv", "mla_compressed", "linear_state", 1]
+  ):
+    cells[field]["comparisons"] = [dict(claim, expected=value, observed=value)]
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **options)
+  cells[field]["comparisons"] = [claim]
+  for key in ("inputs", "outputs", "layer_types", "dtype", field):
+    row = cells[key]
+    check = row["comparisons"][0]
+    for edit in (
+      {"source": "other"},
+      {"evidence": cells["representative"]["comparisons"][0]["evidence"]},
+    ):
+      if edit.get("evidence") == check["evidence"]:
+        continue
+      row["comparisons"] = [dict(check, **edit)]
+      with pytest.raises(ValueError, match="evidence"):
+        view(data, **options)
+    row["comparisons"] = [check]
+  for key in ("inputs", "outputs"):
+    ports = cells[key]["comparisons"][0]["observed"]
+    replace_cache_value(cells, key, ports[:-1])
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **options)
+  for key in ("inputs", "outputs"):
+    prefix = "past" if key == "inputs" else "present"
+    ports = cells[key]["comparisons"][0]["observed"]
+    ports.append({"name": prefix + "_recurrent_1", "shape": [1, 2, 4], "dtype": "float32"})
+  assert view(data, **options) == clean
+  for key in ("inputs", "outputs"):
+    cells[key]["comparisons"][0]["observed"][-1]["dtype"] = "bfloat16"
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, field="fixed_state_bytes")
+  replace_cache_value(cells, "fixed_state_bytes", 40)
+  assert not view(data, **options)["failures"]
+
+
+@pytest.mark.parametrize("kind", ["linear_state", "standard_kv", "mla_compressed"])
+def test_cache_storage_single_layout(kind):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  linear = kind == "linear_state"
+  replace_cache_value(cells, "representative", [0, 0, 0])
+  replace_cache_value(
+    cells, "layer_types", ["linear_attention" if linear else "full_attention"] * 3
+  )
+  for key, prefix, n in (("inputs", "past_", 13), ("outputs", "present_", 14)):
+    if linear:
+      ports = [
+        {"name": f"{prefix}recurrent_0_{j}", "shape": [1, 8], "dtype": "float32"} for j in range(5)
+      ]
+    else:
+      roles = ("kv_latent", "k_rope") if kind == "mla_compressed" else ("key", "value")
+      ports = [
+        {"name": prefix + role + "_0", "shape": [1, 1, n, 4], "dtype": "bfloat16"} for role in roles
+      ]
+    replace_cache_value(cells, key, ports)
+  replace_cache_value(cells, "per_layer_elems_per_token", [0 if linear else 8] * 3)
+  replace_cache_value(cells, "total_elems_per_token", 0 if linear else 24)
+  replace_cache_value(cells, "total_bytes_per_token", 0 if linear else 48)
+  replace_cache_value(cells, "fixed_state_bytes", 480 if linear else 0)
+  replace_cache_value(cells, "cache_kind", kind)
+  assert view(data, group="cache")["totals"]["verified_fraction"] == 1
+  replace_cache_value(cells, "cache_kind", "hybrid")
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, field="cache_kind")
+  replace_cache_value(cells, "cache_kind", kind)
+  for key in ("inputs", "outputs"):
+    cells[key]["comparisons"][0]["observed"].pop()
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, field="fixed_state_bytes")
 
 
 def measured_compute(key, value, unit, kind, locator):
@@ -2076,11 +2170,10 @@ def test_required_profiles_follow_the_public_requests():
   rows[1]["profile"]["dtype"] = "float32"
   rows[0]["comparisons"][0]["source"] = "GraphIR"
   assert not failures()
-  check = matrix._row(doc, "cache_kind", "/trace", "kv", "kv", "graph", "layout")
-  rows.append(matrix.cell(doc, "text", "cache", [check], profile=decode["profile"]))
-  assert not view(data, model="org/a", require_field=["cache.cache_kind"])["failures"]
   from matrix_report import required_profiles
 
+  assert required_profiles(case, "cache.cache_kind", {}) == [decode["profile"]]
+  assert required_profiles(case, "cache.cache_kind", {"mode": "prefill"}) == []
   key = "paths.recurrent_gemma_state"
   assert required_profiles(case, "runtime.native_cache_step", {}) == [decode["profile"]]
   assert required_profiles(case, key, {}) == [decode["profile"]]

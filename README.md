@@ -1286,6 +1286,24 @@ decode only. Use `--profile '{"mode":"prefill"}'` to check prefill alone.
 Reference fixtures retain their own modes. Duplicate releases or cells
 in the selection fail even when their verdicts agree.
 
+For [public cache fields](calibration/verification.md#t884-results), even a
+single-field query uses the verified depth, layer types, representative
+indices and paired decode tensors. For example, inspect the per-sequence
+fixed state of a model with both BF16 and FP32 ports.
+
+```sh
+python tests/matrix_report.py matrix.json --model Qwen/Qwen3-Next-80B-A3B-Instruct \
+  --group cache --field fixed_state_bytes --require-field cache.fixed_state_bytes --details
+```
+
+The reader expands folded layers and counts each port at its own
+precision. The token growth checks include the per-layer element
+counts and their sum. Fixed states contribute zero growth. The layout
+comes from the observed roles. These checks cover the pinned decode
+from 13 to 14 tokens. Grouped capacity and saturated windows need
+separate rate evidence. A coordinated change to all supporting cells
+still needs `--replay-native` or a trusted `--baseline`.
+
 For [RWKV runtime shapes](calibration/verification.md#t818-results)
 the reader also checks batch size, one-token output and the verified
 text vocabulary. A query limited to `runtime.logits_shape` still needs

@@ -1046,6 +1046,13 @@ even indices below `d` divided by `d`. The physical prefix spans
 `2 * ceil(d / 2)` channels and must fit the head. With head width 14
 and factor 0.5 the exponent denominator is seven, the rotated prefix
 has eight channels and the last six channels pass through.
+The [table checks](../calibration/verification.md#t869-results)
+require separate FP32 buffers for the active and original grids in
+each layer. Meta tensors establish shape, dtype and object identity
+only. For materialized buffers the verifier checks both sets of
+frequencies against the configured base and denominator. A fresh
+CPU rotary calculation in the graph check cannot establish the
+contents of a meta buffer.
 
 For Qwen2-Audio text, request `--require-field effective.hidden_size`
 and `--require-field effective.num_hidden_layers` when the nested Qwen2

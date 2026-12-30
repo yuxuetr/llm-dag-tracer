@@ -1983,7 +1983,8 @@ def _gemma_attention_fields(stack, cfg) -> dict:
     factor = params.get("partial_rotary_factor", 1.0)
     if type(dim) is not int or type(factor) not in (int, float) or not 0 < factor <= 1:
       raise ValueError(f"layer {i}: invalid RecurrentGemma rotary dimensions")
-    width = gemma_rotary_span(int(dim * factor), dim)
+    denominator = int(dim * factor)
+    width = gemma_rotary_span(denominator, dim)
     if (
       not 0 < kv <= heads
       or heads % kv
@@ -2006,13 +2007,26 @@ def _gemma_attention_fields(stack, cfg) -> dict:
       or rotary.rope_type != "default"
       or params["rope_type"] != "default"
       or rotary.attention_scaling != 1.0
-      or any(
-        grid is None or grid.shape != (width // 2,) or grid.dtype != torch.float32
-        for grid in (getattr(rotary, "inv_freq", None), getattr(rotary, "original_inv_freq", None))
-      )
     ):
       raise ValueError(f"layer {i}: wrong RecurrentGemma heads or rotary grid")
     owners.add(rotary)
+    error = f"layer {i}: wrong RecurrentGemma rotary"
+    initial, _, _ = _rotary_grid(params, width, None, 0, error, denominator=denominator)
+    # Meta tables establish layout and ownership only. Check any materialized
+    # values independently, including the original table used for resets.
+    for name in ("inv_freq", "original_inv_freq"):
+      grid = getattr(rotary, name, None)
+      if (
+        not isinstance(grid, torch.Tensor)
+        or grid in owners
+        or grid.shape != initial.shape
+        or grid.dtype != torch.float32
+        or (
+          not grid.is_meta and not torch.allclose(grid.cpu().double(), initial, rtol=1e-6, atol=0)
+        )
+      ):
+        raise ValueError(f"{error} inverse frequencies in {name}")
+      owners.add(grid)
     for role, count in (("q_proj", heads), ("k_proj", kv), ("v_proj", kv), ("o_proj", heads)):
       proj = getattr(attn, role, None)
       shape = (count * dim, cfg.hidden_size)
@@ -4760,6 +4774,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     _recurrent_gemma_owners(model, graph)
     if active not in cfg.layer_types:
       return None
+    _gemma_attention_fields(model.base_model, cfg)
     rotary = {
       m.traced_layer_idx: True
       for m in graph.layer_folding.mappings

@@ -27678,3 +27678,21 @@ local directory `out/verification-matrix/t867` to verify 12 reports.
 3. Reopen public cells with new pinned references or measured backend
    evidence. Retain kernel, version, dtype, request and shape requirements
    and the [T818 limits](#priorities-after-t818).
+
+### T869 results
+
+On both [T867 builds](#t867-results) the original sparse comparison
+accepted a zero FP32 table of the right size. The geometry check also
+ignored edits to the original table. Both now verify each layer's two
+distinct buffers against the independent default grid. Only shape,
+dtype and ownership are observable on meta tensors.
+
+Run `test_gemma_rotary_tables` in `tests/test_archive_graphs.py`.
+For head widths 10 and 14, use denominators five and seven and test
+each table separately. Both tests failed before the change. Each build
+then rejected 28 edits covering aliasing, zeroes, a denominator rounded
+up to the physical span, missing entries, FP64, truncation and NaNs.
+Each edit blocked the effective cache comparison and both captured
+modes. Restoring the tables restored the original results. The raw
+declaration remained unchanged. The T866 suites plus the four T861
+numerical and geometry cases passed all 95 focused tests per build.

@@ -804,3 +804,53 @@ def test_gemma_sparse_attention_settings(biased):
     setattr(owner, key, saved)
     assert verify._effective_causal_rows(model, doc, declarations) == clean
   assert verify.compare_config(cfg, doc, "text") == declarations
+
+
+@pytest.mark.parametrize("dim,denominator", [(10, 5), (14, 7)])
+def test_gemma_rotary_tables(dim, denominator):
+  import torch
+
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.schema import GraphIR
+
+  raw, doc, _, captures = gemma_capture(
+    drop="num_attention_heads", lru_width=120, num_key_value_heads=2, head_dim=dim
+  )
+  cfg = json.loads(raw)
+  model = full_model(cfg)
+  graphs = [GraphIR.model_validate_json(blob) for blob in captures.values()]
+  declarations = verify.compare_config(cfg, doc, "text")
+  clean = verify._effective_causal_rows(model, doc, declarations)
+  assert next(r for r in clean if r["field"] == "effective.cache_input")["status"] == "match"
+  grid = model.model.layers[2].temporal_block.rotary_emb
+  theta = model.config.rope_parameters["rope_theta"]
+  bins = torch.arange(0, denominator, 2).float()
+  expected = theta ** (-bins / denominator)
+  for graph in graphs:
+    assert verify.attention_geometry(model, graph) == "gqa"
+  grid.inv_freq, grid.original_inv_freq = expected, expected.clone()
+  for name in ("original_inv_freq", "inv_freq"):
+    other = grid.inv_freq if name == "original_inv_freq" else grid.original_inv_freq
+    for bad in (
+      other,
+      torch.zeros_like(expected),
+      theta ** (-bins / (denominator + 1)),
+      None,
+      expected.double(),
+      expected[:-1],
+      expected * torch.nan,
+    ):
+      saved = getattr(grid, name)
+      setattr(grid, name, bad)
+      with pytest.raises(ValueError, match="layer 2"):
+        verify.compare_framework_fields(model, doc, "text")
+      rows = verify._effective_causal_rows(model, doc, declarations)
+      assert all(r["field"] != "effective.cache_input" for r in rows)
+      for graph in graphs:
+        with pytest.raises(ValueError, match="rotary|frequencies"):
+          verify.attention_geometry(model, graph)
+      setattr(grid, name, saved)
+      assert verify._effective_causal_rows(model, doc, declarations) == clean
+      for graph in graphs:
+        assert verify.attention_geometry(model, graph) == "gqa"
+  assert verify.compare_config(cfg, doc, "text") == declarations

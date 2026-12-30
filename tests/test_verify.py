@@ -6686,3 +6686,38 @@ def test_gemma_framework_owner_faults(gemma_fields):
       verify.compare_framework_fields(model, doc, "text")
     setattr(owner, name, prior)
     assert verify.compare_framework_fields(model, doc, "text")
+
+
+def test_gemma_framework_attention_fields(gemma_fields):
+  import torch
+  from evidence_mutations import framework_model, measure_framework
+
+  raw, doc, _ = gemma_fields
+  raw["block_types"] = ["attention", "recurrent"]
+  model = framework_model(raw, "text")
+  names = ["num_attention_heads", "num_key_value_heads", "head_dim", "rope_theta"]
+  assert list(measure_framework(raw, doc, 0, names)) == [
+    (field, case, status)
+    for field in names
+    for case, status in (("unchanged", "match"), ("changed", "mismatch"), ("absent", "unknown"))
+  ]
+  attn = model.get_submodule("layers.2.temporal_block")
+  for module, attr, value in (
+    (attn, "layer_idx", 0),
+    (attn, "num_key_value_heads", 1),
+    (attn, "k_proj", torch.nn.Linear(64, 32, device="meta")),
+    (attn, "v_proj", model.get_submodule("layers.0.temporal_block.v_proj")),
+    (attn.rotary_emb, "inv_freq", torch.ones(3, device="meta")),
+    (attn.rotary_emb, "rope_type", "linear"),
+    (attn, "rotary_emb", model.get_submodule("layers.0.temporal_block.rotary_emb")),
+  ):
+    prior = getattr(module, attr)
+    setattr(module, attr, value)
+    with pytest.raises(ValueError, match="layer 2"):
+      verify.compare_framework_fields(model, doc, "text")
+    setattr(module, attr, prior)
+    assert verify.compare_framework_fields(model, doc, "text")
+  pure = framework_model(dict(raw, block_types=["recurrent"]), "text")
+  assert not set(names).intersection(
+    r["field"] for r in verify.compare_framework_fields(pure, doc, "text")
+  )

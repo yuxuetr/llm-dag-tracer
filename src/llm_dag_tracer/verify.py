@@ -1960,6 +1960,69 @@ def _hybrid_expert_rows(doc, index, stack, cfg):
   return rows
 
 
+def _gemma_attention_fields(stack, cfg) -> dict:
+  """Each sliding block owns its projections and its own partial frequency grid."""
+  import torch
+
+  heads, kv, dim = cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
+  owners = set()
+  params = cfg.rope_parameters
+  for i, (kind, layer) in enumerate(zip(cfg.layer_types, stack.layers, strict=True)):
+    if framework_layer_type(layer, i) != kind:
+      raise ValueError(f"layer {i}: wrong RecurrentGemma temporal block")
+    if kind != "sliding_attention":
+      continue
+    attn = layer.temporal_block
+    rotary = getattr(attn, "rotary_emb", None)
+    width = int(dim * params.get("partial_rotary_factor", 1.0))
+    if (
+      not 0 < kv <= heads
+      or heads % kv
+      or dim != cfg.hidden_size // heads
+      or attn.layer_idx != i
+      or attn.num_attention_heads != heads
+      or attn.num_key_value_heads != kv
+      or attn.num_key_value_groups != heads // kv
+      or attn.head_dim != dim
+      or not 0 < width <= dim
+      or width % 2
+      or rotary is None
+      or rotary in owners
+      or type(rotary).__name__ != "RecurrentGemmaRotaryEmbedding"
+      or rotary.config.rope_parameters != params
+      or rotary.rope_type != "default"
+      or params["rope_type"] != "default"
+      or rotary.attention_scaling != 1.0
+      or any(
+        grid is None or grid.shape != (width // 2,) or grid.dtype != torch.float32
+        for grid in (getattr(rotary, "inv_freq", None), getattr(rotary, "original_inv_freq", None))
+      )
+    ):
+      raise ValueError(f"layer {i}: wrong RecurrentGemma heads or rotary grid")
+    owners.add(rotary)
+    for role, count in (("q_proj", heads), ("k_proj", kv), ("v_proj", kv), ("o_proj", heads)):
+      proj = getattr(attn, role, None)
+      shape = (count * dim, cfg.hidden_size)
+      if role == "o_proj":
+        shape = shape[::-1]
+      if (
+        type(proj) is not torch.nn.Linear
+        or tuple(proj.weight.shape) != shape
+        or (proj.out_features, proj.in_features) != shape
+        or proj.weight in owners
+      ):
+        raise ValueError(f"layer {i}: wrong RecurrentGemma {role}")
+      owners.add(proj.weight)
+  if not owners:
+    return {}
+  return {
+    "num_attention_heads": (heads, "heads"),
+    "num_key_value_heads": (kv, "heads"),
+    "head_dim": (dim, "channels"),
+    "rope_theta": (params["rope_theta"], "base"),
+  }
+
+
 def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   """Supplement raw declarations with an independent full Transformers meta backbone."""
   import transformers
@@ -2103,6 +2166,7 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     vocab, hidden = stack.embed_tokens.weight.shape
     if (vocab, hidden) != (cfg.vocab_size, cfg.hidden_size):
       raise ValueError("wrong RecurrentGemma embedding dimensions")
+    expected.update(_gemma_attention_fields(stack, cfg))
     expected.update(
       vocab_size=(vocab, "tokens"),
       hidden_size=(hidden, "channels"),

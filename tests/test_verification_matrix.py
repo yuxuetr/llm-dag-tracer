@@ -1772,3 +1772,61 @@ def test_drift_keeps_numerics_separate():
   assert not matrix_delta(data, other)["changes"]
   profiles.pop()
   assert matrix_delta(data, other)["changes"][0]["suite"] == "test"
+
+
+@pytest.mark.parametrize("kv,factor", [(None, 0.5), (1, 0.25), (2, 0.75)])
+def test_gemma_rotary_needs_all_native_owners_and_both_paths(kv, factor):
+  cfg = {
+    "model_type": "recurrent_gemma",
+    "architectures": ["RecurrentGemmaForCausalLM"],
+    "hidden_size": 64,
+    "num_hidden_layers": 4,
+    "intermediate_size": 128,
+    "num_attention_heads": 4,
+    "block_types": ["attention", "recurrent"],
+    "vocab_size": 128,
+    "tie_word_embeddings": False,
+  }
+  if kv:
+    cfg.update(num_key_value_heads=kv, partial_rotary_factor=factor)
+  _, doc, _, graphs = causal_capture(cfg)
+  item = doc["components"][0]
+  item["architecture"] = dict(
+    cfg,
+    head_dim=16,
+    num_key_value_heads=kv or 4,
+    rope_theta=10000.0,
+    rope_scaling={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": factor},
+  )
+  for i, layer in enumerate(item["layers"]):
+    layer["type"] = "sliding_attention" if i % 2 == 0 else "linear_attention"
+  runtime = list(matrix.runtime_cells(cfg, doc, graphs))
+
+  def scaling(rows):
+    return next(
+      c for c in matrix.architecture(cfg, doc, 0, runtime=rows) if c["field"] == "rope_scaling"
+    )
+
+  good = scaling(runtime)
+  assert good["status"] == "verified" and good["scope"] == "effective"
+  assert good["declaration"]["status"] == "unknown"
+  assert good["comparisons"][0]["observed"]["rotary_width"] == int(16 * factor)
+  assert good["layers"] == [0, 2]
+  altered = deepcopy(runtime)
+  proof = next(r for r in altered if r["field"] == "attention_geometry")
+  proof["comparisons"][0]["observed"] = "other"
+  assert scaling(altered)["status"] == "unknown"
+  proof["comparisons"].clear()
+  assert scaling(altered)["status"] == "unknown"
+  for mode in ("prefill", "decode"):
+    assert scaling([r for r in runtime if r["profile"]["mode"] != mode])["status"] == "unknown"
+  path = "/components/0/architecture/rope_scaling/partial_rotary_factor"
+  doc["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+  assert scaling(runtime)["status"] == "unknown"
+  del doc["evidence"][path]
+  item["architecture"]["rope_scaling"]["partial_rotary_factor"] += 0.25
+  assert scaling(runtime)["status"] == "mismatch"
+  item["architecture"]["rope_scaling"]["partial_rotary_factor"] = factor
+  cfg["rope_parameters"] = dict(item["architecture"]["rope_scaling"])
+  declared = scaling(runtime)
+  assert declared["status"] == "verified" and "scope" not in declared

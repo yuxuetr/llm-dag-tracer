@@ -86,7 +86,9 @@ def causal_capture(cfg, *, cache_len=5):
     "components": [item],
     "identity": identity,
     "provenance": dict(versions, graph_ir_version=1),
-    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+    "evidence": {
+      "/components/0": {"state": "known", "sources": [{"kind": "graph", "locator": "text"}]}
+    },
   }
   return raw, doc, lock, graphs
 

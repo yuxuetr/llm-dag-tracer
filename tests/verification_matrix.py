@@ -24,7 +24,7 @@ from generative_cohort import (
 )
 from huggingface_hub.constants import HF_HUB_CACHE
 from matrix_controls import numerical_controls, observation, release_controls
-from matrix_report import canonical, storage_widths
+from matrix_report import backed_match, canonical, storage_widths
 from operator_gaps import audit as operator_audit
 from operator_gaps import check_router_work, expanded_products, scalar_work, traced_products
 from test_sharded_headers import DEEPSEEK_FP8, PAIRED, SMOL
@@ -297,7 +297,11 @@ def effective_rotary(config, doc, model, runtime, fields):
     rows = [r for r in runtime if r["field"] == field and r["component"] == item["id"]]
     required = [p for p in profiles if not decode_only or p["mode"] == "decode"]
     return [r["profile"] for r in rows] == required and all(
-      r["status"] == "verified" and r["comparisons"][0]["source"] == source for r in rows
+      r["status"] == "verified"
+      and len(r.get("comparisons", [])) == 1
+      and r["comparisons"][0].get("source") == source
+      and backed_match(r, r["comparisons"][0])
+      for r in rows
     )
 
   cfg = model.config
@@ -360,6 +364,18 @@ def effective_rotary(config, doc, model, runtime, fields):
   elif set(params) != {"rope_type", "rope_theta"} or scaling is not None or key in config:
     return original
   rotary = getattr(model, "rotary_emb", None)
+  locator = "rotary_emb/inv_freq"
+  if family == "recurrent_gemma":
+    # compare_framework_fields checked every original owner. Both graph
+    # measurements also rebuilt each frequency grid independently on CPU.
+    active = [i for i, kind in enumerate(cfg.layer_types) if kind == "sliding_attention"]
+    if not active or any(
+      fields[key]["status"] != "verified" for key in ("num_attention_heads", "num_key_value_heads")
+    ):
+      return original
+    rotary = model.layers[active[0]].temporal_block.rotary_emb
+    locator = "layers/*/temporal_block/rotary_emb/inv_freq"
+    metadata["layers"] = active
   if cfg.model_type == "granitemoehybrid" and cfg.position_embedding_type == "nope":
     proof = fields["rope_theta"]
     if rotary is not None or proof["status"] != "not_applicable":
@@ -395,7 +411,7 @@ def effective_rotary(config, doc, model, runtime, fields):
       observed,
       "settings",
       "framework_model:" + type(rotary).__name__,
-      "rotary_emb/inv_freq",
+      locator,
     )
   return dict(result, **metadata)
 

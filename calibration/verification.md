@@ -26875,3 +26875,25 @@ MLPs own 767,037,440 elements. Seven of 18 architecture fields were
 verified and five inactive expert fields had matching positive dense
 and zero routing inventories. Six fields remained unknown before
 T846. The audit preserves missing raw declarations separately.
+
+### T846 results
+
+Both T843 builds passed 41 selected tests with
+`python tests/check_warnings.py -q tests/test_verify.py tests/test_verification_matrix.py tests/test_archive_graphs.py -k 'gemma_framework or gemma_rotary_needs or scaling or rotary or default or parallel'`.
+Four new checks failed before implementation. A second control
+showed that a verified label could hide a changed comparison.
+Paired path checks now revalidate the actual comparison and its
+source. A deleted or inconsistent observation leaves the effective
+setting unknown.
+
+The default full model and two reduced configurations each
+verified 12 of 18 architecture fields, with five inapplicable
+expert fields and one unknown maximum context. The default 26
+layers have eight local rotary owners. Each uses ten query and KV
+heads, head width 256 and 128 rotated channels. The reduced controls
+tested partial factors 0.25, 0.5 and 0.75 at head width 16 with one,
+four and two KV heads respectively. Seven independent owner edits
+were rejected at the second attention layer. Recurrent-only stacks
+provide no supplemental attention evidence. Explicit rotary settings
+remain declaration checks. The [T831](#t831-results) CPU grid
+checks run on both paths for the effective setting.

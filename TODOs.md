@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P626–P629](#p626p629-design-and-acceptance) — **2/4 tasks complete** (T877–T880).
+[P626–P629](#p626p629-design-and-acceptance) — **3/4 tasks complete** (T877–T880).
 
 [P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
@@ -5909,9 +5909,9 @@ release, fixtures and synthetic controls outside its denominator.
 
 ## P628 — Rebuild native evidence from the original graphs
 
-**Progress** — **0/1 engine tasks complete** (T879). **P0**
+**Progress** — **1/1 engine tasks complete** (T879). **P0**
 
-- [ ] **T879** *(TODO)* T873. Add unfiltered native replay to the matrix reader. Bind the pinned worklist, graph pair, versions, config bytes and independent archive inputs. Regenerate all native cells and compare by identity. Detect balanced parameter edits, coordinated trace and cache edits, missing rows, changed metadata and unknown promotions.
+- [x] **T879** *(DONE)* T873. Add unfiltered native replay to the matrix reader. Bind the pinned worklist, graph pair, versions, config bytes and independent archive inputs. Regenerate all native cells and compare by identity. Detect balanced parameter edits, coordinated trace and cache edits, missing rows, changed metadata and unknown promotions. — Both builds reproduced all 5,995 native cells in T873 and localized 832 changes. T773 retained the single T787 source difference. [T879](calibration/verification.md#t879-results).
 
 ## P629 — Reconcile replay and coverage
 

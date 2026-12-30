@@ -28063,3 +28063,24 @@ files with `shasum -a 256 --check SHA256SUMS` in the ignored
    storage of the growing ports separately from fixed states before
    using any precision rule. Retain original graph replay for
    coordinated edits.
+
+### T882 results
+
+At bd12731 change both comparison values in each verified cache
+cell of [T880](#t880-results) independently. Increment the first
+layer or the scalar by one. Swap hybrid and standard layouts or
+use hybrid for the other two layouts. A filtered query requiring
+that field accepted all 345 edits per build. Both builds also
+failed all five new tests selected by `-k cache_elements`.
+
+After binding depth, original layer indices and both element
+measurements the five tests pass. On T773, T867 and T880 run
+`--group cache --profile '{"mode":"decode"}'` with `--field` and
+`--require-field` for each element field separately. Each build
+and matrix preserved 138 clean results. Editing either element
+field, the depth or the owner list rejected 2,760 paired changes
+including booleans and length errors. Deleting the comparisons
+or adding an inapplicable duplicate for each of the three hidden
+fields rejected 414 cases each. Restoring the evidence reproduced
+every original result. Balanced substitutions still require
+comparison with the graph ports.

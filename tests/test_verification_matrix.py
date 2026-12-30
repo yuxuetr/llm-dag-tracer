@@ -1478,6 +1478,129 @@ def test_public_active_count(field, declared):
   assert view(data, **options) == clean
 
 
+def cache_matrix():
+  data = mixed_matrix()
+  case = data["cases"][0]
+  case["cohort"] = "public"
+  rows = case["cells"] = []
+  decode = dict(matrix.PUBLIC_REQUESTS[1], dtype="bfloat16")
+  trace = "/components/0/traces/0/"
+
+  def add(group, key, value, unit, path, source, *sources):
+    doc = {"evidence": {path: {"state": "known", "sources": list(sources)}}}
+    check = matrix._row(doc, key, path, value, value, source, unit)
+    profile = decode.copy() if group in ("cache", "trace") else {}
+    rows.append(matrix.cell(doc, "text", group, [check], profile=profile))
+
+  add(
+    "trace",
+    "dtype",
+    "bfloat16",
+    "dtype",
+    trace + "dtype",
+    "GraphIR",
+    {"component": "text", "kind": "config", "locator": "torch_dtype", "mode": "decode"},
+  )
+  depth = "num_hidden_layers"
+  add(
+    "architecture",
+    depth,
+    3,
+    "layers",
+    "/components/0/architecture/" + depth,
+    "/" + depth,
+    *(
+      {"component": "text", "kind": "config", "locator": depth, "mode": mode}
+      for mode in ("prefill", "decode")
+    ),
+  )
+  add(
+    "layers",
+    "representative",
+    [0, 1, 0],
+    "indices",
+    "/components/0/layers",
+    "framework:AutoModelForCausalLM",
+    {"kind": "graph", "locator": "layer_folding"},
+  )
+  for key, value, unit in (
+    ("per_layer_elems_per_token", [8, 0, 8], "elements"),
+    ("total_elems_per_token", 16, "elements"),
+  ):
+    add(
+      "cache",
+      key,
+      value,
+      unit,
+      trace + "cache/" + key,
+      "framework_model:check_cache_step",
+      {"kind": "derived", "locator": "summary.kv_cache"},
+    )
+  return data, {row["field"]: row for row in rows}
+
+
+@pytest.mark.parametrize("field", ["total_elems_per_token", "per_layer_elems_per_token"])
+def test_public_cache_elements(field):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  options: dict = {
+    "model": "org/a",
+    "field": field,
+    "group": "cache",
+    "require_field": ["cache." + field],
+  }
+  clean = view(data, **options)
+  assert not clean["failures"]
+  for key, edits in {
+    "num_hidden_layers": [True, 3.0, 4],
+    "representative": [[0, 1], [0, True, 0], [0, 2, 0], [1, 0, 1], [0, -1, 0]],
+    "per_layer_elems_per_token": [[8, 8], [8, False, 8], [8, 0.0, 8], [8, -1, 9], [8, 1, 8]],
+    "total_elems_per_token": [17, 16.0, False, -1, 2**64],
+  }.items():
+    row = cells[key]
+    check = row["comparisons"][0]
+    for value in edits:
+      row["comparisons"] = [dict(check, expected=value, observed=value)]
+      with pytest.raises(ValueError, match="evidence at /cases/0/cells/"):
+        view(data, **options)
+    row["comparisons"] = [check]
+  assert view(data, **options) == clean
+
+
+@pytest.mark.parametrize(
+  "key", ["num_hidden_layers", "representative", "per_layer_elems_per_token"]
+)
+def test_filtered_cache_elements_require_unique_evidence(key):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  case = data["cases"][0]
+  row = cells[key]
+  check = row["comparisons"][0]
+  others = [r for r in case["cells"] if r is not row]
+  clean = view(data, field="total_elems_per_token")
+  for hidden in (
+    [],
+    [row, dict(row, status="not_applicable")],
+    [dict(row, component="other")],
+    [dict(row, profile={"mode": "prefill"})],
+    [dict(row, status="unknown")],
+    [dict(row, comparisons=[check, check])],
+    [dict(row, unit="bytes", comparisons=[dict(check, unit="bytes")])],
+    [dict(row, comparisons=[dict(check, pointer="/other")])],
+    [dict(row, comparisons=[dict(check, source="GraphIR")])],
+    [dict(row, comparisons=[dict(check, evidence=cells["dtype"]["comparisons"][0]["evidence"])])],
+  ):
+    case["cells"] = [*others, *hidden]
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, field="total_elems_per_token")
+  case["cohort"] = "reference"
+  assert view(data, field="total_elems_per_token")["totals"] == clean["totals"]
+  case.update(cohort="public", cells=[*others, row])
+  assert view(data, field="total_elems_per_token") == clean
+
+
 def measured_compute(key, value, unit, kind, locator):
   pointer = "/components/0/traces/1/compute/" + key
   source = {"kind": kind, "locator": locator}

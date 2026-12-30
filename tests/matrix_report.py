@@ -396,6 +396,86 @@ def trace_dtype(case: dict, request: dict) -> str | None:
   return None
 
 
+def backed_cache(case: dict, row: dict) -> bool:
+  """Validate public decode counts against evidence outside the selected field."""
+  elements = ("per_layer_elems_per_token", "total_elems_per_token")
+  if case["cohort"] != "public" or row["field"] not in elements:
+    return True
+  request = PUBLIC_REQUESTS[1]
+  dtype = trace_dtype(case, request)
+  if not dtype:
+    return False
+  decode = dict(request, dtype=dtype)
+  trace = "/components/0/traces/0/"
+
+  def read(group, key, unit, path, source, *sources):
+    hits = [c for c in case["cells"] if c["group"] == group and c["field"] == key]
+    if len(hits) != 1:
+      return None
+    cell = hits[0]
+    checks = cell.get("comparisons")
+    if (
+      cell["component"] != "text"
+      or not _same_value(cell["profile"], decode if group == "cache" else {}, "")
+      or cell["status"] != "verified"
+      or cell.get("reason")
+      or cell.get("unit") != unit
+      or not isinstance(checks, list)
+      or len(checks) != 1
+      or not backed_match(cell, checks[0])
+      or checks[0]["pointer"] != path
+      or checks[0]["source"] != source
+      or any(s not in checks[0]["evidence"]["sources"] for s in sources)
+    ):
+      return None
+    return checks[0]["observed"]
+
+  key = "num_hidden_layers"
+  depth = read(
+    "architecture",
+    key,
+    "layers",
+    "/components/0/architecture/" + key,
+    "/" + key,
+    *(
+      {"component": "text", "kind": "config", "locator": key, "mode": p["mode"]}
+      for p in PUBLIC_REQUESTS
+    ),
+  )
+  owners = read(
+    "layers",
+    "representative",
+    "indices",
+    "/components/0/layers",
+    "framework:AutoModelForCausalLM",
+    {"kind": "graph", "locator": "layer_folding"},
+  )
+  rates, total = (
+    read(
+      "cache",
+      field,
+      "elements",
+      trace + "cache/" + field,
+      "framework_model:check_cache_step",
+      {"kind": "derived", "locator": "summary.kv_cache"},
+    )
+    for field in elements
+  )
+  return (
+    type(depth) is int
+    and depth > 0
+    and isinstance(owners, list)
+    and len(owners) == depth
+    and all(type(i) is int for i in owners)
+    and list(dict.fromkeys(owners)) == list(range(len(set(owners))))
+    and isinstance(rates, list)
+    and len(rates) == depth
+    and all(type(n) is int and 0 <= n < 2**64 for n in rates)
+    and type(total) is int
+    and total == sum(rates) < 2**64
+  )
+
+
 def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:
   if case["cohort"] != "public":
     return None
@@ -569,6 +649,7 @@ def view(
         or not all(backed_match(row, r) for r in row["comparisons"])
         or (row["group"] == "checkpoint" and not backed_checkpoint(case, row))
         or (row["group"] == "parameters" and not backed_parameters(case, row))
+        or (row["group"] == "cache" and not backed_cache(case, row))
         or (
           row["group"] == "runtime"
           and row["field"] == "logits_shape"

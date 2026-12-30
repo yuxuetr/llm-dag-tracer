@@ -28,7 +28,7 @@ def capture():
   return causal_capture(cfg)
 
 
-def causal_capture(cfg):
+def causal_capture(cfg, *, cache_len=5):
   raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
   lock: dict = {"model_id": "test/causal", "revision": "a" * 40, "raw_sha256": digest(raw)}
   identity = {
@@ -52,7 +52,7 @@ def causal_capture(cfg):
   }
   graphs = {}
   for mode in ("decode", "prefill"):
-    g = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+    g = trace_model(cfg, mode=mode, seq_len=4, cache_len=cache_len, enrich=False)
     g.model.model_id = lock["model_id"]
     g.model.source_revision = lock["revision"]
     g.model.config_sources["raw_config_sha256"] = digest(raw)

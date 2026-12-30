@@ -17,6 +17,7 @@ from evidence_mutations import (
 from generative_cohort import (
   PUBLIC_REQUESTS,
   RWKV_BATCHES,
+  GemmaColdStartError,
   check_cache_step,
   expert_activity,
   load_pins,
@@ -821,7 +822,30 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
             mode + "/nodes",
           )
     if mode == "decode":
-      check_cache_step(model, graph)
+      try:
+        check_cache_step(model, graph)
+        native = True
+      except GemmaColdStartError:
+        native = False
+      if config["model_type"] == "recurrent_gemma":
+        result = observation(
+          "runtime",
+          "native_cache_step",
+          scope,
+          True,
+          native,
+          "boolean",
+          "framework_model:check_cache_step",
+          "decode/cache",
+        )
+        if not native:
+          result.update(
+            status="unsupported",
+            reason="native_conv_state_width",
+            widths={"initial": model.config.hidden_size, "projected": model.config.lru_width},
+          )
+          result["comparisons"][0].update(status="unsupported", reason=result["reason"])
+        yield result
       cache = graph.summary.kv_cache
       if not cache:
         raise ValueError("missing decode cache")
@@ -839,9 +863,11 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
           path + "/cache/" + key,
           t["cache"].get(key),
           getattr(cache, key),
-          "framework_model:check_cache_step",
+          "framework_model:check_cache_step" if native else "GraphIR",
           unit,
         )
+        if not native and row["status"] == "match":
+          row.update(status="unknown", reason="native_cache_step_unavailable")
         if key == "per_layer_elems_per_token" and row["status"] == "match":
           missing = [
             j

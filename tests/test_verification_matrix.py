@@ -1049,6 +1049,55 @@ def test_gemma_runtime_matrix(blocks):
     assert row["status"] == "verified" and row["comparisons"][0]["observed"] == "mqa"
 
 
+@pytest.mark.parametrize("width,history", [(48, 1), (48, 2), (64, 1), (64, 2)])
+def test_gemma_native_cache_step(width, history, monkeypatch):
+  from recurrent_numerics import tiny_config
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = ["attention", "recurrent"]
+  cfg.lru_width, cfg.conv1d_width, cfg.attention_window_size = width, 2, 6
+  cfg.tie_word_embeddings = False
+  raw, doc, _, graphs = causal_capture(
+    dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]), cache_len=history
+  )
+
+  def rows():
+    return list(matrix.runtime_cells(json.loads(raw), doc, graphs))
+
+  result = rows()
+  blocked = width == 48 and history == 1
+  (native,) = [r for r in result if r["group"] == "runtime"]
+  assert native["field"] == "native_cache_step"
+  assert native["profile"]["cache_len"] == history
+  assert native["status"] == ("unsupported" if blocked else "verified")
+  assert native["comparisons"][0]["observed"] is not blocked
+  cache = [r for r in result if r["group"] == "cache"]
+  assert len(cache) == 5
+  assert {r["status"] for r in cache} == ({"unknown"} if blocked else {"verified"})
+  assert {r["status"] for r in result if r["field"] == "recurrent_gemma_state"} == {"verified"}
+  if blocked:
+    assert native["reason"] == "native_conv_state_width"
+    assert native["widths"] == {"initial": 64, "projected": 48}
+    assert all(r["comparisons"][0]["source"] == "GraphIR" for r in cache)
+    doc["components"][0]["traces"][0]["cache"]["fixed_state_bytes"] += 1
+    assert next(r for r in rows() if r["field"] == "fixed_state_bytes")["status"] == "mismatch"
+    del doc["components"][0]["traces"][0]["cache"]["fixed_state_bytes"]
+    missing = next(r for r in rows() if r["field"] == "fixed_state_bytes")
+    assert missing["status"] == "unknown"
+    assert missing["comparisons"][0]["reason"] == "missing_observation"
+
+    def unrelated(*args, **kwargs):
+      raise RuntimeError("different failure")
+
+    from transformers.models.recurrent_gemma.modeling_recurrent_gemma import (
+      RecurrentGemmaRecurrentBlock,
+    )
+
+    monkeypatch.setattr(RecurrentGemmaRecurrentBlock, "forward", unrelated)
+    with pytest.raises(RuntimeError, match="different failure"):
+      rows()
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 
@@ -1386,6 +1435,7 @@ def test_required_profiles_follow_the_public_requests():
   from matrix_report import required_profiles
 
   key = "paths.recurrent_gemma_state"
+  assert required_profiles(case, "runtime.native_cache_step", {}) == [decode["profile"]]
   assert required_profiles(case, key, {}) == [decode["profile"]]
   assert required_profiles(case, key, {"mode": "prefill"}) == []
   key = "paths.recurrent_gemma_prefill"

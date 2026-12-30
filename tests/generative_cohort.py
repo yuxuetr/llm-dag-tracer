@@ -433,6 +433,10 @@ def check_mtp_steps(model, ids, budget: int) -> dict:
   return report
 
 
+class GemmaColdStartError(RuntimeError):
+  """The native one-token convolution could not consume its own initial state."""
+
+
 @torch.no_grad()
 def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
   """Match each original layer to official prefill and one-step state, including folded owners."""
@@ -538,7 +542,24 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
       if "sliding_attention" not in model.config.layer_types:
         kwargs["attention_mask"] = {"sliding_attention": None}
         kwargs["position_ids"] = torch.arange(ids.size(1)).unsqueeze(0)
-    initial = model(input_ids=ids, use_cache=True, **kwargs)
+    try:
+      initial = model(input_ids=ids, use_cache=True, **kwargs)
+    except RuntimeError as exc:
+      # Only classify the observed native cat failure. A future corrected
+      # initializer must pass through the normal state comparisons.
+      if gemma_cache is not None and ids.size(1) == 1:
+        hidden, width = model.config.hidden_size, model.config.lru_width
+        if (
+          width != hidden
+          and f"Expected {hidden} in dimension 1 but got {width} for tensor number 1" in str(exc)
+          and any(
+            state.shape == (batch, hidden, model.config.conv1d_width - 1)
+            for layer in model.model.layers
+            if (state := getattr(layer.temporal_block, "conv1d_state", None)) is not None
+          )
+        ):
+          raise GemmaColdStartError(str(exc)) from exc
+      raise
     compare(initial, "past_", graph.inputs, gemma_cache)
     if gemma_cache is not None:
       kwargs["position_ids"] = torch.full_like(ids[:, :1], ids.size(1))

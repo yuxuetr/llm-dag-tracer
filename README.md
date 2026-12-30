@@ -414,6 +414,13 @@ Pass the original full-depth causal meta model to the `verify` functions.
 | [`verify.attention_geometry(model, graph)`](calibration/verification.md#t831-results) | `mha`, `gqa` or `mqa` after checking original modules, frequency grids, SDPA scale, sliding mask and the exact KV tails returned by decode |
 | [`verify.normalization_paths(model, graph)`](calibration/verification.md#t832-results) | Counts of original norm modules and traced calls after checking embedding scaling, offset RMSNorm, both residuals and the tanh GELU gated MLP through the final norm |
 
+The offline matrix reports [`runtime.native_cache_step`](calibration/verification.md#t843-results)
+for a fresh full model with an empty external cache and explicitly
+timed decode. With a single-token prefix, a native convolution can
+start at the wrong width. In that case the matrix reports
+`unsupported` and leaves unconfirmed cache counts unknown.
+The supplied-history graph remains independently checkable.
+
 For [recurrent-only decode](calibration/verification.md#t835-results),
 the wrapper still requires the full mask extent when a mask is
 provided. No attention layer consumes it. The attention checks

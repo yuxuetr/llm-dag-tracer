@@ -26801,3 +26801,22 @@ with the same macOS SDK discovery warnings.
    checks. Keep missing config and native runtime evidence visible.
 3. Retain the [T818 evidence requirements](#priorities-after-t818)
    for backend compute, input-dependent FP8, RWKV and topology.
+
+### T843 results
+
+Python 3.12.9 and PyTorch 2.15.0 with Transformers 5.26.0 and
+5.28.0.dev0 (source 810061e9e7a4f93ba6278e33b05e996a84d1a4e8)
+reproduced [T840](#t840-results) offline. Run
+`python tests/check_warnings.py -q tests/test_verification_matrix.py tests/test_cache_profiles.py -k 'gemma or required_profiles'`.
+Four controls failed first. All 21 selected tests passed per build.
+
+With a fresh full meta model, empty external cache, kernel two
+and attention first, the single-token 64/48 case reached the
+native convolution with a 64-channel initial state and failed
+concatenation with the 48-channel projection. The matrix retains
+the successful supplied-state path, reports the native step as
+unsupported and leaves five otherwise matching cache fields unknown.
+A changed byte count still mismatches. A missing count remains
+unknown. Unrelated exceptions propagate. With history two at
+width 48 or either history at width 64 the native step and cache
+fields passed. These observations cover shape and storage only.

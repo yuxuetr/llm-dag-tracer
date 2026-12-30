@@ -269,17 +269,21 @@ def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:
   if case["cohort"] != "public":
     return None
   group, _, field = key.partition(".")
-  if group in ("trace", "compute", "paths", "cache"):
-    decode_only = group == "cache" or (
-      group == "paths"
-      and field
-      in (
-        "short_conv",
-        "grouped_state",
-        "delta_state",
-        "rwkv_state",
-        "zamba_state",
-        "recurrent_gemma_state",
+  if group in ("trace", "compute", "paths", "cache") or key == "runtime.native_cache_step":
+    decode_only = (
+      group == "cache"
+      or key == "runtime.native_cache_step"
+      or (
+        group == "paths"
+        and field
+        in (
+          "short_conv",
+          "grouped_state",
+          "delta_state",
+          "rwkv_state",
+          "zamba_state",
+          "recurrent_gemma_state",
+        )
       )
     )
     # Dtype filters must not hide a deleted request or its missing dtype evidence.

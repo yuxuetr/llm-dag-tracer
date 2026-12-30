@@ -3,6 +3,12 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **0/1 tasks complete** (T812).
+
+[T811 results](calibration/verification.md#t811-results) — The 291-pointer review
+now has three quantized layout observations, one synthetic conversion
+and 14 unresolved parallelism declarations. See [the limits of the CPU experiment](calibration/verification.md#t810-results).
+
 [P556–P560](#p556p560-design-and-acceptance) — **5/5 tasks complete** (T807–T811).
 
 [P555](#p555--reject-inconsistent-in-place-clipping) — **1/1 tasks complete** (T806).
@@ -5083,6 +5089,22 @@ Use existing offline audits and leave GraphIR and Model Evidence unchanged.
 **Progress** — **1/1 engine tasks complete** (T811). **P1**
 
 - [x] **T811** *(DONE)* T808–T810. Replay original and fresh matrices in both builds. Challenge missing, mistyped and mismatched evidence, compare the 291 declarations and preserve prior scopes. Document commands, denominators and remaining gaps. — Four scoped observations, 14 unresolved declarations and 5,435 rejected edits per build. [T811](calibration/verification.md#t811-results).
+
+## P561 — Bind checkpoint matches to the archived inventory
+
+**Progress** — **0/1 engine tasks complete** (T812). **P0**
+
+On both regenerated matrices, changing a single comparison's header
+digest to another 64-digit hex value still passed 228 checkpoint
+requirements outside storage_bytes. Replacing the observed value and
+verdict in the three DeepSeek index conflicts and the SmolLM dtype
+mismatch also passed. The original archive still contradicted all
+four edits. Extend the existing reader check to the other four fields.
+Check local source and count consistency while keeping a real issue
+specific to its field. An independently trusted baseline remains
+necessary if an entire report and its archive are replaced together.
+
+- [ ] **T812** *(TODO)* T811. Reject stale digests, shard counts, wrong issue lists, totals and promoted contradictions in filtered queries. Preserve genuine single-file and sharded matches. Replay all 294 original matches and four disagreements per build.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

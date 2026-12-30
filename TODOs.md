@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P631–P634](#p631p634-design-and-acceptance) — **2/4 tasks complete** (T882–T885).
+[P631–P634](#p631p634-design-and-acceptance) — **3/4 tasks complete** (T882–T885).
 
 [P626–P629](#p626p629-design-and-acceptance) — **4/4 tasks complete** (T877–T880).
 
@@ -5969,9 +5969,9 @@ Retain native replay for substitutions across all sources.
 
 ## P633 — Verify fixed states and cache layout
 
-**Progress** — **0/1 engine tasks complete** (T884). **P0**
+**Progress** — **1/1 engine tasks complete** (T884). **P0**
 
-- [ ] **T884** *(TODO)* T883. Recompute fixed bytes from the individual state widths and infer the layout from the observed roles. Test mixed BF16 and FP32, numbered RWKV slots, pure and hybrid states and conflicting evidence. Document the public query scope.
+- [x] **T884** *(DONE)* T883. Recompute fixed bytes from the individual state widths and infer the layout from the observed roles. Test mixed BF16 and FP32, numbered RWKV slots, pure and hybrid states and conflicting evidence. Document the public query scope. — Both builds preserved 345 clean fields and rejected 3,456 value, provenance and precision edits per matrix. [T884](calibration/verification.md#t884-results).
 
 ## P634 — Reconcile cache evidence and native replay
 

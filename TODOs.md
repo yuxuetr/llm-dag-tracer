@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P562–P566](#p562p566-design-and-acceptance) — **0/5 tasks complete** (T813–T817).
+
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
 [T811 results](calibration/verification.md#t811-results) — The 291-pointer review
@@ -5105,6 +5107,59 @@ specific to its field. An independently trusted baseline remains
 necessary if an entire report and its archive are replaced together.
 
 - [x] **T812** *(DONE)* T811. Reject stale digests, shard counts, wrong issue lists, totals and promoted contradictions in filtered queries. Preserve genuine single-file and sharded matches. Replay all 294 original matches and four disagreements per build. — All 294 matches retained and 1,768 edits rejected per build. [T812](calibration/verification.md#t812-results).
+
+## P562–P566 design and acceptance
+
+On both T811 matrices, relabeling only the outcome made 276 product
+subtotals pass a filtered strict query. Require independent coverage
+for the same graph path. Leave partial arithmetic and opaque kernels
+open. Retain the graph replay for independent verification.
+
+On both installed Transformers builds the tiny four-layer RecurrentGemma
+decode exports three unused [B,64,4] histories and no RG-LRU inputs.
+The actual owners are the temporal blocks. They retain [B,64,3] samples
+and [B,64] FP32 state each. The FP32 byte totals coincide. On a reused
+model a fresh external KV cache alone changed single-token logits by
+0.12. With six cached tokens the first linear layer reported length
+zero. Two implicit-position decode steps diverged from full prefixes.
+
+Use the existing cache slots, bind block state only for this family
+and restore any previous attributes even after failure. Compare explicit
+positions with uncached prefixes, and keep upstream implicit timing
+and cross-request reuse separate. Reuse existing GraphIR names.
+Keep all synthetic measurements separate from public release credit.
+Leave parallel deployment and accelerated FP8 tests open until independent
+deployment evidence or an actual kernel is available.
+
+## P562 — Require graph coverage for complete FLOPs
+
+**Progress** — **0/1 engine tasks complete** (T813). **P0**
+
+- [ ] **T813** *(TODO)* T812. Reject promoted product, scalar and opaque results in filtered views. Exercise missing, duplicate, stale and valid complete coverage and all T811 partial products.
+
+## P563 — Bind RecurrentGemma state to its real owners
+
+**Progress** — **0/1 engine tasks complete** (T814). **P0**
+
+- [ ] **T814** *(TODO)* T813. Trace the convolution tail and FP32 state as distinct ports. Require actual updates and restore module state after successful and failed calls. Check prefill, mixed precision, batch and window boundaries.
+
+## P564 — Compare RecurrentGemma steps with independent prefixes
+
+**Progress** — **0/1 engine tasks complete** (T815). **P0**
+
+- [ ] **T815** *(TODO)* T814. Run seeded CPU prefill and two exported steps. Compare all returned states and logits with fresh full-prefix runs. Exercise reused instances, state corruption and implicit versus explicit positions.
+
+## P565 — Verify RecurrentGemma cache evidence from configuration
+
+**Progress** — **0/1 engine tasks complete** (T816). **P1**
+
+- [ ] **T816** *(TODO)* T814–T815. Reconstruct per-layer owners, window caps, widths, precision and storage from configuration. Reject substituted or missing ports even when the old FP32 sum is unchanged. Check the Rust exporter and Python reader together.
+
+## P566 — Replay the public matrix and warning checks
+
+**Progress** — **0/1 engine tasks complete** (T817). **P1**
+
+- [ ] **T817** *(TODO)* T813–T816. Compare both builds to T811 and the original public summaries, replay scoped work and run Python and Rust regressions. Document measured limits, denominators and reproducible next steps.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

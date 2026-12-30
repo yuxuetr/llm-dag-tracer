@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P551–P554](#p551p554-design-and-acceptance) — **0/4 tasks complete** (T802–T805).
+
 [P550](#p550--reject-reversed-olmo-qkv-limits) — **1/1 tasks complete** (T801).
 
 [P546–P549](#p546p549-design-and-acceptance) — **4/4 tasks complete** (T797–T800).
@@ -4968,6 +4970,48 @@ The current version still needs a separate live-path verification for
 non-null bounds before assigning credit to rows 1 and 5.
 
 - [x] **T801** *(DONE)* T800. Reject negative, non-finite and mistyped clip_qkv on OLMo and OLMoE. Exercise raw, nested, comparison, constructed and folding paths on both builds. Keep unrelated families unchanged and replay both pinned releases. — Both builds passed 924 tests. The T800 review is unchanged. [T801](calibration/verification.md#t801-results).
+
+## P551–P554 design and acceptance
+
+The [T800 controls](calibration/verification.md#priorities-after-t800)
+and [T801 limit checks](calibration/verification.md#t801-results)
+leave 30 inputs unresolved. In this version valid clipped OLMo graphs
+fail the projection check. A null Phi KV declaration becomes an integer.
+Nine other edits preserved both graph shapes and operators.
+
+Use the existing attention traversal and the offline decoder audit.
+Check OLMoE normalization before clipping. Preserve null in the raw
+record and report effective behavior separately. For Phi, compare
+omitted, null and explicit half-width KV heads, including live caches.
+For unchanged paths require an identifiable consumer and retain the
+narrow stored-only scope. Replay both Transformers builds with negative
+controls. No changes to the public schema or model completion criteria.
+Keep distributed settings and FP8 declarations open until a consumer
+can independently distinguish the inputs.
+
+## P551 — Check clipping on the live projection paths
+
+**Progress** — **0/1 engine tasks complete** (T802). **P0**
+
+- [ ] **T802** *(TODO)* T801. Bind all three OLMo and OLMoE clamps to the official config. Check limits, order and edges in prefill and decode. Reject stale, missing and bypassed operations. Retain zero, null and unrelated families.
+
+## P552 — Verify nullable decoder inputs
+
+**Progress** — **0/1 engine tasks complete** (T803). **P0**
+
+- [ ] **T803** *(TODO)* T802. Audit rows 1, 5 and 30 against the full official stack, both pinned paths, omission and changed controls. Check Phi KV owners and live cache extents. Reject missing null evidence and stale control values.
+
+## P553 — Locate consumers for retained decoder settings
+
+**Progress** — **0/1 engine tasks complete** (T804). **P1**
+
+- [ ] **T804** *(TODO)* T803. Test the nine single-field edits on rows 11, 18, 33, 39, 46 and 67. Check the actual rotary, mask, projection, head and MLP consumers. Keep inconclusive cases open and exercise adjacent releases.
+
+## P554 — Recount the frozen review inputs
+
+**Progress** — **0/1 engine tasks complete** (T805). **P1**
+
+- [ ] **T805** *(TODO)* T803–T804. Replay both the original and regenerated matrices. Challenge null, types, identities, graph profiles and evidence. Compare every pointer and unaffected release, publish counts and prioritize remaining gaps.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

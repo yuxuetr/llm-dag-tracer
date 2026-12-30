@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P579–P583](#p579p583-design-and-acceptance) — **4/5 tasks complete** (T830–T834).
+[P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
 [P584](#p584--restore-decode-for-recurrent-only-recurrentgemma) — **1/1 tasks complete** (T835).
 
@@ -5383,6 +5383,6 @@ Keep the tensor interface, mask shape guard and all mixed calls.
 
 ## P583 — Reconcile attention and residual evidence
 
-**Progress** — **0/1 engine tasks complete** (T834). **P1**
+**Progress** — **1/1 engine tasks complete** (T834). **P1**
 
-- [ ] **T834** *(TODO)* T830–T833. Recheck both framework builds, graph mutations, archived matrices, interoperability and adjacent families. Document commands, scope, remaining risks and next priorities.
+- [x] **T834** *(DONE)* T830–T833. Recheck both framework builds, graph mutations, archived matrices, interoperability and adjacent families. Document commands, scope, remaining risks and next priorities. — Each build passed 4,015 Python and 93 Rust tests. The T828 archived results are unchanged. [T834](calibration/verification.md#t834-results).

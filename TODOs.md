@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P626–P629](#p626p629-design-and-acceptance) — **0/4 tasks complete** (T877–T880).
+
 [P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
 [P623](#p623--recheck-compute-coverage-and-mac-evidence) — **1/1 tasks complete** (T874).
@@ -5872,3 +5874,47 @@ cohorts do not. Preserve their existing within-compute checks.
 **Progress** — **1/1 engine tasks complete** (T873). **P1**
 
 - [x] **T873** *(DONE)* T869–T872. Reproduce numerical and public matrices on locked and source builds. Check available pins, measured costs, prior report compatibility, CLI controls and complete regression membership. Retain unresolved cells without independent evidence. — Each build passed 4,269 distinct Python and 93 Rust tests. All 12 archived reports passed checksum verification. Native and field coverage were unchanged. [T873](calibration/verification.md#t873-results).
+
+
+## P626–P629 design and acceptance
+
+At 38fbb16 the two local caches supplied no missing pinned checkpoint
+or Mamba position evidence. A trusted whole-matrix comparison caught
+all 276 paired activation byte changes per build. A filtered required
+field still accepted a one-parameter increase on both sides of each
+of 69 unique totals and 138 active counts. The same experiment passed
+on 207 cache counts, 138 output widths and 69 layer maps.
+
+Use two levels of checks. For a public parameter query, recompute the
+sum of the nine unique roles and the routed slots per token. For a
+consistent substitution across all witnesses, regenerate native cases
+from trusted original graphs, local pins, the Rust exporter, full
+official meta models and paired archives. Reuse the matrix builder
+and drift comparison. This replay must work without a prior matrix,
+batch reports or a new public schema. It verifies reproducibility of
+each verdict, including unknowns. Keep the six native blockers, gated
+release, fixtures and synthetic controls outside its denominator.
+
+## P626 — Reconcile unique parameters with their owners
+
+**Progress** — **0/1 engine tasks complete** (T877). **P0**
+
+- [ ] **T877** *(TODO)* T873. Check public unique and role totals with the original text inventory even on a single-field query. Reject bad types, units, pointers, duplicates and missing support. Preserve reference and unrelated observations.
+
+## P627 — Recompute active parameter counts
+
+**Progress** — **0/1 engine tasks complete** (T878). **P0**
+
+- [ ] **T878** *(TODO)* T877. Subtract inactive routed slots using the two verified expert declarations and exact division. Account for the embedding once. Check dense, routed, shared and tied cases, all three expert count spellings and missing evidence.
+
+## P628 — Rebuild native evidence from the original graphs
+
+**Progress** — **0/1 engine tasks complete** (T879). **P0**
+
+- [ ] **T879** *(TODO)* T873. Add unfiltered native replay to the matrix reader. Bind the pinned worklist, graph pair, versions, config bytes and independent archive inputs. Regenerate all native cells and compare by identity. Detect balanced parameter edits, coordinated trace and cache edits, missing rows, changed metadata and unknown promotions.
+
+## P629 — Reconcile replay and coverage
+
+**Progress** — **0/1 engine tasks complete** (T880). **P1**
+
+- [ ] **T880** *(TODO)* T877–T879. Verify original, changed and restored public reports on locked and source builds. Check the older matrices and numerical controls, compare fresh exports and reconcile test IDs. Report remaining gaps separately from replay success.

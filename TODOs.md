@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P642–P645](#p642p645-design-and-acceptance) — **0/4 tasks complete** (T893–T896).
+[P642–P645](#p642p645-design-and-acceptance) — **1/4 tasks complete** (T893–T896).
 
 [P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
 
@@ -6106,9 +6106,9 @@ Use only the existing offline public pairs and synthetic controls.
 
 ## P642 — Verify functional bias calls
 
-**Progress** — **0/1 engine tasks complete** (T893). **P0**
+**Progress** — **1/1 engine tasks complete** (T893). **P0**
 
-- [ ] **T893** *(TODO)* T892. Reject skipped or extra bias calls and changed convolution geometry. Exercise folded and unfolded owners, keyword arguments, padded RecurrentGemma prefill, decode and shared weights. Reconcile bias counts on the pinned requests.
+- [x] **T893** *(DONE)* T892. Reject skipped or extra bias calls and changed convolution geometry. Exercise folded and unfolded owners, keyword arguments, padded RecurrentGemma prefill, decode and shared weights. Reconcile bias counts on the pinned requests. — Both builds matched 4,650 biased calls and all bias subtotals across 138 public paths. [T893](calibration/verification.md#t893-results).
 
 ## P643 — Verify remaining explicit scalar arithmetic
 

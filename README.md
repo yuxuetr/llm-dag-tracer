@@ -371,7 +371,11 @@ lacks `past_recurrent_i` or carries a full convolution kernel. The
 carry the previous K−1 projections and a separate FP32 accumulator.
 An old FP32 total can agree even when both ports are wrong. Use
 explicit positions and keep each sequence's state together. The
-uncached prefill graph returns logits only.
+uncached prefill graph returns logits only. The [CPU replay](calibration/verification.md#t815-results)
+found stale state on reused native models with a new external cache
+and incorrect implicit positions on both tested Transformers builds.
+The [configuration checks](calibration/verification.md#t816-results)
+cover both folded and unfolded temporal owners.
 
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).
@@ -1170,6 +1174,11 @@ Use `--cohort public` to count pinned releases separately from fixtures.
 Fractions apply only to selected cells. Empty scopes return null.
 The reader checks the values, types, units and source records behind
 each selected verified cell. A stale match fails with its matrix pointer.
+A [complete FLOPs claim](calibration/verification.md#t813-results)
+requires matching graph coverage for the same component, request and
+trace. This check still applies to queries that select only one FLOPs
+field. Use the graph replay below to recompute individual subtotals.
+
 For [checkpoint matches](calibration/verification.md#t812-results)
 the digest and shard count must agree with the embedded inventory.
 The reader also checks the relevant tensor issues, byte totals or

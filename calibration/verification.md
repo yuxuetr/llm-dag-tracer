@@ -25833,3 +25833,67 @@ As an extra CPU check, set the [T815](#t815-results) fixture's
 attention_window_size to six before model creation. Prefix lengths
 4, 5, 6 and 7 at batch two passed both explicit decode steps with
 a maximum absolute error below 1.20e-6 in each build.
+
+### T817 results
+
+Use the two [T811](#t811-results) offline environments with Torch
+2.15.0 and Transformers 5.26.0 or 5.28.0.dev0. The latter used clean
+source at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Rebuild each
+matrix with `--controls --patched-numerics` and compare it byte for
+byte to its T811 counterpart. The public summaries still match T773.
+
+```sh
+python tests/verification_matrix.py "$BIN" "$WORK/e" "$WORK/recovered" "$WORK/reports" \
+  "$EXPANSION_CACHE" --paired "$WORK/paired" --graphs "$GRAPHS" \
+  --controls --patched-numerics > matrix.json
+python tests/matrix_report.py matrix.json --cohort public > public.json
+python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" \
+  --compute "$BIN" > compute.json
+```
+
+[T770](#t770-results) agrees on all 69 cases after checking each
+input matrix digest separately. Across 138 requests the calculation
+replays 1,002 compute cells. There are 552 verified cells, 414 partial
+claims and 36 unknowns. The finer breakdown has its own denominator.
+It contains 604 verified observations, 126 references, 24 conditional
+bounds, 36 unknowns and 452 entries with no site.
+
+Neither the RecurrentGemma fixture nor a corrected reader creates
+new public coverage. The 69 native releases retain 5,197 verified
+of 5,673 applicable cells. Of the 476 open cells, 450 concern compute.
+Six further public releases remain blocked. No release out of 75 has
+passed every applicable check. The [14 parallel declarations](#t810-results)
+remain unresolved.
+
+**Migration control.** Extract only `src/llm_dag_tracer` with
+`git archive b514129 src/llm_dag_tracer` into a temporary directory.
+Use its src as PYTHONPATH to trace the first [T816](#t816-results)
+fixture and export with the same Rust executable. The old run
+reproduces the PyTorch attribute warnings. With the current reader,
+both FP32 and BF16 reports fail on past_conv_0 and present_conv_0.
+Only the BF16 report also fails cache_storage. Regenerate those
+graphs before relying on state totals. The strict check with both modes and
+fields layer_types, cache_input, cache_output and cache_storage
+passed the corrected BF16 report and rejected both legacy reports.
+
+**Regression runs.** Use `python tests/check_warnings.py -q` with
+test_warning_guard, test_semantics, test_exporter_cli,
+test_recurrent_fields, test_config_inventory, test_decoder_fields and
+test_upstream from tests. Select
+`-k 'not test_upstream or decode or recurrent or cache'`. In each
+build 655 passed, 129 were deselected and no warnings were reported.
+Together the five disjoint groups in T813–T817 covered 1,886
+Python tests per build. This was a targeted run. The complete Python
+suite was last run at T773. Ruff lint and format passed on 105 files.
+Pyright on src and tests passed in both environments. Each build
+passed all 93 offline Rust CLI and PyO3 tests using the T812 command.
+
+Local files under `out/verification-matrix/t817` contain the two
+matrices, both scoped compute replays and the two T815 CPU reports.
+Run `shasum -a 256 --check SHA256SUMS` in that directory. No learned
+weights or remote model code were used.
+
+A further challenge on the RWKV runtime cells copied the actual
+multi-token outputs to the expected side. Both T811 builds then
+accepted the relabeled matches despite the one-token profiles.
+The next priority is to check that request independently.

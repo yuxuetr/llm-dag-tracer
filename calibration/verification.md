@@ -28714,3 +28714,21 @@ code, public schemas and [open checks](#t891-results) are unchanged.
    evidence. New pinned headers or authoritative position limits
    warrant a fresh field comparison. Preserve the unresolved
    numerical and checkpoint differences until then.
+
+### T898 results
+
+At `f90b16c` all ten negative controls passed silently per build.
+A two-layer Qwen2 used the value weight for the last key projection,
+the up weight for the gate, the input table for an untied head or
+a detached operand for the tied head. A three-block RWKV used its
+last value weight for the rescaled output. Each substitution left
+the stored parameters, bias arguments and products unchanged.
+
+The functional observer now checks the actual Linear weight against
+the active module's registered parameter before filtering by bias.
+In the 69 pinned pairs per build all 31,526 such calls used direct
+identity, including 3,698 biased calls and 48 RWKV calls after
+in-place division. This establishes parameter selection on the
+meta path only. The two request modes now reject every substitution
+and agree again after restoration. Run the matrix tests with
+`-k 'full_linear or full_rwkv_setup or full_products_bind'`.

@@ -480,11 +480,15 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
 
   observed = Counter()
 
-  def record_bias(op, output, input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1):
-    if bias is None:
-      return
+  def record_projection(
+    op, output, input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1
+  ):
     owner = max(counter.mod_tracker.parents, key=len)
     module = model.get_submodule(owner.partition(".")[2])
+    if isinstance(module, torch.nn.Linear) and weight is not module._parameters.get("weight"):
+      raise ValueError(f"wrong projection weight at {owner} for {op}")
+    if bias is None:
+      return
     # Functional Mamba convolutions run on the parent and read a child's bias.
     path = next((name for name, p in module.named_parameters() if p is bias), None)
     if path is None:
@@ -514,9 +518,9 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
       try:
         result = func(*args, **(kwargs or {}))
         if func is torch.nn.functional.linear:
-          record_bias("aten.linear.default", result, *args, **(kwargs or {}))
+          record_projection("aten.linear.default", result, *args, **(kwargs or {}))
         elif func is torch.conv1d:
-          record_bias("aten.conv1d.default", result, *args, **(kwargs or {}))
+          record_projection("aten.conv1d.default", result, *args, **(kwargs or {}))
         return result
       finally:
         self.inside = False

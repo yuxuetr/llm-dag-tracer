@@ -3017,7 +3017,7 @@ def test_full_linear_bias(capture, mode):  # noqa: F811
   query = attn.q_proj
   assert query.bias is not None and attn.o_proj.bias is None
   # All parameters and MACs survive both edits. Only the functional calls differ.
-  query.forward = lambda x: torch.nn.functional.linear(x, query.weight, None)
+  query.forward = partial(torch.nn.functional.linear, weight=query.weight, bias=None)
   with pytest.raises(ValueError, match=r"layers\.1.*q_proj.*linear"):
     matrix.expanded_products(model, graph)
   # Partial keeps the references tied to the parameters when replay copies the model.
@@ -3153,4 +3153,49 @@ def test_full_conv_bias_owner(mode):
     with pytest.raises(ValueError, match="bias.*layers.0.*mamba"):
       matrix.expanded_products(model, graph)
   left.weight_id, right.weight_id = a, b
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["key", "gate", "untied", "tied", "rescaled"])
+def test_full_linear_weight(capture, mode, site):  # noqa: F811
+  from functools import partial
+
+  import torch
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  raw = json.loads(capture[0])
+  if site == "rescaled":
+    raw = dict(tiny_config("rwkv").to_dict(), architectures=["RwkvForCausalLM"])
+  elif site == "tied":
+    raw["tie_word_embeddings"] = True
+  model = matrix.full_model(raw)
+  graph = (
+    trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
+    if site in ("rescaled", "tied")
+    else matrix.GraphIR.model_validate_json(capture[3][mode])
+  )
+  clean = matrix.expanded_products(model, graph)
+  if site == "rescaled":
+    attn = model.rwkv.blocks[-1].attention
+    target, other = attn.output, attn.value.weight
+  elif site in ("untied", "tied"):
+    target, other = model.lm_head, model.get_input_embeddings().weight
+    assert (target.weight is other) == (site == "tied")
+    if site == "tied":
+      other = other.detach()
+  else:
+    block = model.model.layers[-1]
+    if site == "key":
+      target, other = block.self_attn.k_proj, block.self_attn.v_proj.weight
+    else:
+      target, other = block.mlp.gate_proj, block.mlp.up_proj.weight
+  assert target.weight is not other and target.weight.shape == other.shape
+  owner = next(name for name, module in model.named_modules() if module is target)
+  target.forward = partial(torch.nn.functional.linear, weight=other, bias=target.bias)
+  with pytest.raises(ValueError, match="weight.*" + owner):
+    matrix.expanded_products(model, graph)
+  del target.forward
   assert matrix.expanded_products(model, graph) == clean

@@ -26923,3 +26923,26 @@ pair export for the default and two reduced cases. All 21 inventory
 checks per case passed. On the earlier reports the temporal and other
 subtotals alone mismatched. Regenerate the graphs before exporting
 again. The document layout did not change.
+
+### T849 results
+
+At 9139c82 a relu edit to the observed default activation passed
+strict verification on both builds with and without the archived
+graphs. Check with
+`python tests/check_warnings.py -q tests/test_archive_graphs.py -k gemma_locked_defaults`.
+Three new tests failed first, then passed per build. Mixed, pure
+recurrent and pure attention cases cover altered and absent values,
+missing partial-factor evidence and an explicitly declared epsilon.
+The raw default remains unknown. Requiring a missing raw declaration
+still fails. Runtime proof of rotation remains separate from the
+module setting.
+
+Also export four pairs from locally constructed four-layer configs
+at the T845 request sizes. Use the default schedule or one of
+[R], [A] and [A,R]. Stamp synthetic identity test/gemma,
+revision b repeated 40 times, and the SHA-256 of compact sorted
+configuration bytes. Pass matching config and graph digests to
+`verify_sources`, then remove the graph inputs and graph digests
+together for the report-only control. Eight clean runs passed and
+all eight activation edits failed at effective.activation per build.
+No synthetic identity is a public pin.

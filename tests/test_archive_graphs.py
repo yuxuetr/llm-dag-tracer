@@ -422,3 +422,78 @@ def test_longt5_block_attention_contractions():
   node.outputs[0].shape[1] = 1
   with pytest.raises(ValueError, match="einsum"):
     arithmetic.graph_totals(graph)
+
+
+@pytest.mark.parametrize("blocks", [None, ["recurrent"], ["attention"]])
+def test_gemma_locked_defaults(blocks):
+  cfg = {
+    "model_type": "recurrent_gemma",
+    "architectures": ["RecurrentGemmaForCausalLM"],
+    "hidden_size": 64,
+    "num_hidden_layers": 4,
+    "intermediate_size": 128,
+    "num_attention_heads": 4,
+    "vocab_size": 128,
+    "tie_word_embeddings": False,
+  }
+  if blocks:
+    cfg.update(block_types=blocks, rms_norm_eps=1e-5)
+  raw, doc, lock, graphs = causal_capture(cfg)
+  item = doc["components"][0]
+  graph = json.loads(graphs["decode"])
+  for trace in item["traces"]:
+    trace["folded"] = graph["layer_folding"]["folded"]
+  for mapping in graph["layer_folding"]["mappings"]:
+    for index in mapping["original_layer_indices"]:
+      item["layers"][index].update(
+        type=graph["model"]["layer_types"][index], representative=mapping["traced_layer_idx"]
+      )
+      if not graph["layer_folding"]["folded"]:
+        del item["layers"][index]["representative"]
+  arch = item["architecture"]
+  for key in (
+    "activation",
+    "norm_eps",
+    "head_dim",
+    "num_key_value_heads",
+    "rope_theta",
+    "rope_scaling",
+  ):
+    arch[key] = graph["model"][key]
+  expected: dict = {"activation": "relu"}
+  if not blocks:
+    expected.update(norm_eps=0.01)
+  if blocks != ["recurrent"]:
+    expected.update(
+      num_key_value_heads=1,
+      rope_theta=20000,
+      rope_scaling=dict(arch["rope_scaling"], partial_rotary_factor=0.25),
+    )
+  for pair in (None, graphs):
+    bound = lock if pair else {k: v for k, v in lock.items() if k != "graph_sha256"}
+
+    def check(bound=bound, pair=pair):
+      result = verify.verify_sources(raw, doc, "text", bound, graphs=pair)
+      return verify.evaluate(result, strict=True, identity="captured")
+
+    clean = check()
+    assert clean["passed"], clean["failures"]
+    rows = {r["field"]: r for r in clean["rows"]}
+    keys = {"effective." + key for key in expected}
+    if not blocks:
+      keys.add("effective.layer_types")
+    assert {k for k in rows if k.startswith("effective.")} == keys
+    for key, changed in expected.items():
+      assert rows[key]["status"] == "unknown"
+      assert rows["effective." + key]["status"] == "match"
+      original = arch[key]
+      for edit in (changed, None):
+        arch[key] = edit
+        assert "field:effective." + key in check()["failures"]
+      arch[key] = original
+    if blocks != ["recurrent"]:
+      pointer = "/components/0/architecture/rope_scaling/partial_rotary_factor"
+      doc["evidence"][pointer] = {"state": "unknown", "reason": "missing"}
+      assert "field:effective.rope_scaling" in check()["failures"]
+      del doc["evidence"][pointer]
+    assert check()["passed"]

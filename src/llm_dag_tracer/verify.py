@@ -8907,6 +8907,20 @@ def _effective_causal_rows(model, doc: dict, declarations: list[dict]) -> list[d
     fields -= {"max_position_embeddings", "rope_theta"}
   if family == "bamba" and not any(hasattr(b, "self_attn") for b in model.base_model.layers):
     return []
+  if family == "recurrent_gemma":
+    fields = {
+      "hidden_size",
+      "intermediate_size",
+      "num_hidden_layers",
+      "vocab_size",
+      "activation",
+      "norm_eps",
+      "layer_types",
+    }
+    if "sliding_attention" in model.config.layer_types:
+      fields.update(
+        ("num_attention_heads", "num_key_value_heads", "head_dim", "rope_theta", "rope_scaling")
+      )
   gaps = [
     r
     for r in declarations
@@ -8925,6 +8939,20 @@ def _effective_causal_rows(model, doc: dict, declarations: list[dict]) -> list[d
   for gap in gaps:
     key = gap["field"]
     row = references.get(key)
+    if key == "rope_scaling" and "rope_theta" in references:
+      # This is a module setting. The matrix independently requires both
+      # measured graph paths before crediting the effective rotation.
+      pointer = gap["pointer"]
+      text = next(c for c in doc["components"] if c["id"] == "text")
+      observed = text.get("architecture", {}).get(key)
+      params = model.config.rope_parameters
+      row = _row(
+        doc, key, pointer, observed, params, references["rope_theta"]["source"], "settings"
+      )
+      if row["status"] == "match" and any(
+        not _known_field(doc, f"{pointer}/{k}", v) for k, v in params.items()
+      ):
+        row.update(status="unknown", reason="missing_rotary_evidence")
     if row is None:
       row = dict(gap, status="unsupported", reason=reason)
     rows.append(dict(row, field="effective." + key, resolution=origin))

@@ -994,6 +994,14 @@ activation or OLMo normalization epsilon. These rows require a matching
 Transformers version and a recorded observation in strict replay.
 They cannot satisfy a demand for a missing raw declaration.
 
+For [RecurrentGemma](../calibration/verification.md#t849-results),
+locked replay checks supported defaults for embedding and stack
+dimensions, activation, normalization and layer types. With active
+attention, it also checks head counts, head width and rotary settings.
+`effective.rope_scaling` describes the local modules. The offline
+matrix additionally requires both runtime paths before confirming
+the effective rotation. A window size supplies no maximum context.
+
 For Qwen2-Audio text, request `--require-field effective.hidden_size`
 and `--require-field effective.num_hidden_layers` when the nested Qwen2
 declaration omits both. The locked verifier reads width from the input

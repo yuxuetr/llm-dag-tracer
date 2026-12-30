@@ -776,6 +776,7 @@ _DENSE_PROJECTIONS = {
     ("gate_proj", "up_proj", "down_proj"),
   ),
   "phi3": ("gate_up_proj", "down_proj"),
+  "recurrent_gemma": ("gate_proj", "up_proj", "down_proj"),
   "phi": ("fc1", "fc2"),
   "nemotron": ("up_proj", "down_proj"),
   "starcoder2": ("c_fc", "c_proj"),
@@ -838,6 +839,10 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
     expected_width = cfg.ffn_hidden_size
   elif family == "bloom":
     expected_width = 4 * cfg.hidden_size
+  elif family == "recurrent_gemma":
+    # The declared width covers both branches, including odd values rounded down.
+    expected_width = cfg.intermediate_size // 2
+    biased = True
   elif family == "gpt2":
     from transformers.pytorch_utils import Conv1D
 
@@ -882,6 +887,10 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
       ):
         raise ValueError(f"wrong dense encoder layer {i}")
       block = layer
+    elif family == "recurrent_gemma":
+      block = getattr(layer, "mlp_block", None)
+      if block is None or type(block).__name__ != "RecurrentGemmaMlp":
+        raise ValueError(f"missing dense RecurrentGemma MLP at layer {i}")
     elif family in ("opt", "bart"):
       if type(layer).__name__ not in ("OPTDecoderLayer", "BartDecoderLayer", "BartEncoderLayer"):
         raise ValueError(f"wrong dense layer {i}")
@@ -909,10 +918,10 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
     up = 2 * width if family == "phi3" else width
     for name in projections:
       shape = (cfg.hidden_size, width) if name == projections[-1] else (up, cfg.hidden_size)
-      if (
-        family in _ENCODER_BLOCKS
-        and (modules[name].out_features, modules[name].in_features) != shape
-      ):
+      if (family in _ENCODER_BLOCKS or family == "recurrent_gemma") and (
+        modules[name].out_features,
+        modules[name].in_features,
+      ) != shape:
         raise ValueError(f"wrong dense width at layer {i} {name}")
       # Transformers Conv1D stores [in, out]. Its bias still uses the output width.
       shapes[f"{name}.weight"] = shape[::-1] if family == "gpt2" else shape
@@ -937,10 +946,11 @@ def _dense_ffn_elements(stack, cfg, depth: int, decoder: bool) -> int:
     if seen.intersection(params.values()) or len(set(params.values())) != len(params):
       raise ValueError(f"shared dense projection at layer {i}")
     seen.update(params.values())
-  if family in _ENCODER_BLOCKS and sum(
+  if (family in _ENCODER_BLOCKS or family == "recurrent_gemma") and sum(
     p in seen for _, p in stack.named_parameters(remove_duplicate=False)
   ) != len(seen):
-    raise ValueError("shared dense encoder parameters outside the FFN")
+    kind = "encoder" if family in _ENCODER_BLOCKS else "RecurrentGemma"
+    raise ValueError(f"shared dense {kind} parameters outside the FFN")
   return sum(p.numel() for p in seen)
 
 
@@ -963,6 +973,7 @@ _SCHEDULE_FAMILIES = (
     "deepseek_v2",
     "deepseek_v3",
     "deepseek_v32",
+    "recurrent_gemma",
     "mamba",
     "falcon_mamba",
     "rwkv",
@@ -1383,8 +1394,26 @@ def _ffn_activation(stack, cfg, depth: int | None) -> str:
   )
   if family == "falcon" and name not in ACT2FN:
     raise ValueError("unknown Falcon activation")
+  if family == "recurrent_gemma":
+    name = cfg.hidden_activation
   for i, block in enumerate(blocks):
-    if family in ("falcon", "bloom"):
+    if family == "recurrent_gemma":
+      reference = ACT2FN[name]
+      branches = [block.mlp_block]
+      if cfg.layer_types[i] == "linear_attention":
+        branches.append(block.temporal_block)
+      for branch in branches:
+        fn = getattr(branch, "act_fn", None)
+        if fn is None or type(fn) is not type(reference) or not torch.equal(fn(x), reference(x)):
+          raise ValueError(f"wrong RecurrentGemma activation at layer {i}")
+      weights = {
+        k: x.new_zeros(x.size(-1)) if k.endswith("bias") else eye
+        for k, _ in block.mlp_block.named_parameters()
+      }
+      weights["up_proj.weight"] = -eye
+      actual = torch.func.functional_call(block.mlp_block, weights, (x,), strict=True)
+      expected = -x * reference(x)
+    elif family in ("falcon", "bloom"):
       # Disable BLOOM's functional dropout without changing the reference model.
       mlp = copy(block.mlp)
       mlp.training = False
@@ -1464,13 +1493,24 @@ def _stack_norm_eps(stack, cfg, depth: int | None, decoder: bool) -> float:
   elif family == "olmo":
     roles = ["input_layernorm", "post_attention_layernorm"]
     sites.add("norm")
+  elif family == "recurrent_gemma":
+    roles = ["temporal_pre_norm", "channel_pre_norm"]
+    sites.add("final_norm")
   sites.update(f"{prefix}.{i}.{role}" for i in range(depth) for role in roles)
-  norms = {
-    name: mod for name, mod in stack.named_modules() if type(mod).__name__.endswith("LayerNorm")
-  }
+  suffix = "RMSNorm" if family == "recurrent_gemma" else "LayerNorm"
+  norms = {name: mod for name, mod in stack.named_modules() if type(mod).__name__.endswith(suffix)}
   if norms.keys() != sites:
     raise ValueError(f"incomplete {family} normalization sites")
   width = cfg.hidden_size
+  if family == "recurrent_gemma":
+    for path, norm in norms.items():
+      if (
+        type(norm).__name__ != "RecurrentGemmaRMSNorm"
+        or norm.eps != cfg.rms_norm_eps
+        or norm.weight.shape != (width,)
+      ):
+        raise ValueError(f"wrong normalization at {path}")
+    return cfg.rms_norm_eps
   if family == "olmo":
     # OLMo passes epsilon directly to functional layer_norm. Low variance exposes the difference.
     if width < 2:
@@ -2059,9 +2099,19 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     )
   if family == "gptj" and (base := _gptj_rotary_base(stack, cfg)):
     expected["rope_theta"] = (base, "base")
-  if family in ("bloom", "falcon", "lfm2", "lfm2_moe", "rwkv"):
+  if family == "recurrent_gemma":
+    vocab, hidden = stack.embed_tokens.weight.shape
+    if (vocab, hidden) != (cfg.vocab_size, cfg.hidden_size):
+      raise ValueError("wrong RecurrentGemma embedding dimensions")
+    expected.update(
+      vocab_size=(vocab, "tokens"),
+      hidden_size=(hidden, "channels"),
+      intermediate_size=(cfg.intermediate_size, "channels"),
+      num_hidden_layers=(len(stack.layers), "layers"),
+    )
+  if family in ("bloom", "falcon", "lfm2", "lfm2_moe", "rwkv", "recurrent_gemma"):
     expected["activation"] = (_ffn_activation(stack, cfg, depth), "function")
-  if family in ("bart", "distilbert", "olmo", "opt"):
+  if family in ("bart", "distilbert", "olmo", "opt", "recurrent_gemma"):
     expected["norm_eps"] = (_stack_norm_eps(stack, cfg, depth, component == "decoder"), "epsilon")
   rows = [
     _row(

@@ -26849,3 +26849,29 @@ real-token logit difference was 0.301667. Of 240 comparisons across
 timing choices, 168 exceeded tolerance. The observed-time replay
 isolates this from errors updating the cache. No wrapper or upstream
 model was changed.
+
+### T845 results
+
+On both T843 builds, inspect `generative_cohort.load_pins()`
+and `load_pins(expansion=True)` and scan the snapshot config files
+in the Hub cache and T773 expansion cache by family and task class.
+Neither the 20 original nor 56 expansion pins contained RecurrentGemma.
+None of 85 readable local Hub configs, 56 expansion configs per
+build or three fixture config.json files were candidates. One local
+HunyuanVideo config was not JSON. No public release was added.
+
+Run `python tests/check_warnings.py -q tests/test_verify.py -k 'gemma_framework or framework_schedule or framework_dense or dense_encoder'`.
+The two new tests failed first. Eight selected tests passed per build.
+A four-layer synthetic model with intermediate size 129 uses two
+64-wide input projections. Each biased MLP owns 3 × 64² + 3 × 64
+elements, or 49,920 across the stack. The 12 field checks each
+covered clean, altered and missing observations. Eight module faults
+failed individually and the restored owner passed after each change.
+
+For the original framework defaults supply only model_type
+`recurrent_gemma` and architectures [`RecurrentGemmaForCausalLM`].
+Export the two public requests via the Rust CLI. The 26 original
+MLPs own 767,037,440 elements. Seven of 18 architecture fields were
+verified and five inactive expert fields had matching positive dense
+and zero routing inventories. Six fields remained unknown before
+T846. The audit preserves missing raw declarations separately.

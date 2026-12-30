@@ -6583,3 +6583,106 @@ def test_causal_port_axes_must_be_integers(pair):
   trace["seq_len"] = 1
   trace["inputs"].pop(2)
   assert fields(pair)["decode_position"]["status"] == "unknown"
+
+
+@pytest.fixture
+def gemma_fields():
+  import transformers as tf
+  from evidence_mutations import framework_model
+
+  raw = {
+    "model_type": "recurrent_gemma",
+    "architectures": ["RecurrentGemmaForCausalLM"],
+    "hidden_size": 64,
+    "intermediate_size": 129,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "vocab_size": 128,
+  }
+  arch = dict(
+    raw,
+    activation="gelu_pytorch_tanh",
+    norm_eps=1e-6,
+    num_key_value_heads=4,
+    head_dim=16,
+    rope_theta=10000.0,
+    rope_scaling={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 0.5},
+  )
+  pattern = ["linear_attention", "linear_attention", "sliding_attention", "linear_attention"]
+  # Each gate/up projection actually has floor(129 / 2) rows. All three have biases.
+  counts = {"dense_ffn": 4 * (3 * 64**2 + 3 * 64), "moe_routed": 0, "router": 0, "moe_shared": 0}
+  item = {
+    "id": "text",
+    "model_type": raw["model_type"],
+    "architecture": arch,
+    "layers": [{"index": i, "type": kind, "stack": "layers"} for i, kind in enumerate(pattern)],
+    "parameters": {"breakdown": counts},
+  }
+  doc = {
+    "components": [item],
+    "provenance": {"transformers_version": tf.__version__},
+    "evidence": {
+      "/components/0": {
+        "state": "known",
+        "sources": [{"kind": "framework_model", "locator": "layers"}],
+      }
+    },
+  }
+  return raw, doc, framework_model(raw, "text")
+
+
+def test_gemma_framework_dense_fields(gemma_fields):
+  from evidence_mutations import measure_framework
+  from verification_matrix import architecture
+
+  raw, doc, _ = gemma_fields
+  active = [
+    "hidden_size",
+    "intermediate_size",
+    "vocab_size",
+    "num_hidden_layers",
+    "activation",
+    "norm_eps",
+    "layer_types",
+  ]
+  assert list(measure_framework(raw, doc, 0, active + list(verify._INACTIVE_EXPERT_FIELDS))) == [
+    (field, case, status)
+    for field in (*active, *verify._INACTIVE_EXPERT_FIELDS)
+    for case, status in (
+      ("unchanged", "match" if field in active else "not_applicable"),
+      ("changed", "mismatch"),
+      ("absent", "unknown"),
+    )
+  ]
+  cells = {c["field"]: c for c in architecture(raw, doc, 0)}
+  for field in ("activation", "norm_eps", "layer_types"):
+    assert (
+      cells[field]["status"] == "verified" and cells[field]["declaration"]["status"] == "unknown"
+    )
+  assert cells["max_position_embeddings"]["status"] == "unknown"
+  doc["components"][0]["parameters"]["breakdown"]["dense_ffn"] -= 1
+  cells = {c["field"]: c for c in architecture(raw, doc, 0)}
+  assert all(cells[field]["status"] == "mismatch" for field in verify._INACTIVE_EXPERT_FIELDS)
+
+
+def test_gemma_framework_owner_faults(gemma_fields):
+  import torch
+
+  _, doc, model = gemma_fields
+  last = model.layers[-1]
+  for owner, name, value in (
+    (last.mlp_block, "gate_proj", model.layers[0].mlp_block.gate_proj),
+    (last.mlp_block.down_proj, "bias", None),
+    (last.mlp_block, "up_proj", torch.nn.Linear(64, 65, device="meta")),
+    (last.mlp_block, "act_fn", torch.nn.ReLU()),
+    (last.temporal_block, "act_fn", torch.nn.ReLU()),
+    (last.temporal_pre_norm, "eps", 0.05),
+    (model.final_norm, "eps", 0.05),
+    (last, "channel_pre_norm", last.temporal_pre_norm),
+  ):
+    prior = getattr(owner, name)
+    setattr(owner, name, value)
+    with pytest.raises(ValueError, match="dense|activation|norm"):
+      verify.compare_framework_fields(model, doc, "text")
+    setattr(owner, name, prior)
+    assert verify.compare_framework_fields(model, doc, "text")

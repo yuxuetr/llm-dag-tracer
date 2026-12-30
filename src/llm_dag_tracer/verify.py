@@ -9,6 +9,7 @@ import math
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterable
 from functools import partial
 from itertools import pairwise, zip_longest
 from pathlib import Path
@@ -2291,6 +2292,8 @@ def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) ->
         row.update(status="unknown", reason="dynamic_axis")
       elif row["status"] == "match" and trace.get("seq_len") is None:
         row.update(status="unknown", reason="missing_step_length")
+      if tensor:
+        _check_port_sources(doc, row, [(names.index(name), tensor)])
       rows.append(row)
   return rows
 
@@ -2535,8 +2538,11 @@ def _cache_rows(
         ports.append((f"{prefix}indexer_{owner}", dtype, [batch, capacity, index_width]))
       for role, precision, axes in fixed_states.get(kind, []):
         ports.append((prefix + role.format(owner), precision, [batch, *axes]))
-    tensors = [t for t in trace.get(side) or [] if t["name"].startswith(prefix)]
+    # Evidence pointers index the full argument list, including logits and request ports.
+    indexed = [(j, t) for j, t in enumerate(trace.get(side) or []) if t["name"].startswith(prefix)]
+    tensors = [t for _, t in indexed]
     row = _ordered_ports(doc, "cache_" + side[:-1], f"{path}/{side}", tensors, ports, source)
+    _check_port_sources(doc, row, indexed)
     if invalid:
       row.update(status="mismatch", reason="invalid_cache_owner")
     elif missing and (row["status"] == "match" or not owners and row["status"] == "mismatch"):
@@ -2574,7 +2580,7 @@ def _cache_rows(
   }
   origin = f"derived:{family} per-layer growth and fixed states,dtype_bytes"
   row = _row(doc, "cache_storage", path + "/cache", trace.get("cache"), expected, origin, "cache")
-  rows.append(_cache_measurements(row))
+  rows.append(_cache_measurements(doc, row))
   return rows
 
 
@@ -2757,7 +2763,7 @@ def _seq2seq_cache_row(
       return dict(row, status="mismatch", reason="invalid_cache_owner", layer=i)
     if layer.get("type") is None or (folded and owner is None):
       missing = True
-  return _cache_measurements(row, missing)
+  return _cache_measurements(doc, row, missing)
 
 
 def _cache_value_matches(got, want) -> bool:
@@ -2769,7 +2775,7 @@ def _cache_value_matches(got, want) -> bool:
   )
 
 
-def _cache_measurements(row: dict, missing: bool = False) -> dict:
+def _cache_measurements(doc: dict, row: dict, missing: bool = False) -> dict:
   """Compare each measurement so a missing value cannot hide a contradiction."""
   if row["status"] not in ("match", "mismatch"):
     return row
@@ -2780,6 +2786,11 @@ def _cache_measurements(row: dict, missing: bool = False) -> dict:
       missing = True
     elif not _cache_value_matches(got, want):
       return dict(row, status="mismatch", reason="wrong_cache_storage", measurement=key)
+    else:
+      pointer = f"{row['pointer']}/{key}"
+      missing |= not _known_field(doc, pointer, got)
+      if isinstance(got, list):
+        missing |= any(not _known_field(doc, f"{pointer}/{i}", n) for i, n in enumerate(got))
   if missing:
     return dict(row, status="unknown", reason="incomplete_cache")
   return dict(row, status="match", reason="exact")
@@ -9174,13 +9185,18 @@ def _known_field(doc: dict, path: str, value: Any) -> bool:
   return value is not None and proof.get("state") == "known" and bool(proof.get("sources"))
 
 
-def _check_port_sources(doc: dict, row: dict) -> None:
-  if row["status"] == "match":
-    for j, port in enumerate(row["observed"]):
-      for key in ("name", "shape", "dtype"):
-        if not _known_field(doc, f"{row['pointer']}/{j}/{key}", port[key]):
-          row.update(status="unknown", reason="missing_port_evidence")
-          return
+def _check_port_sources(doc: dict, row: dict, ports: Iterable[tuple[int, dict]]) -> None:
+  if row["status"] != "match":
+    return
+  for j, port in ports:
+    pointer = f"{row['pointer']}/{j}"
+    if any(
+      not _known_field(doc, f"{pointer}/{key}", port[key]) for key in ("name", "shape", "dtype")
+    ) or any(
+      not _known_field(doc, f"{pointer}/shape/{i}", axis) for i, axis in enumerate(port["shape"])
+    ):
+      row.update(status="unknown", reason="missing_port_evidence", index=j)
+      return
 
 
 def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
@@ -9241,7 +9257,7 @@ def _graph_rows(doc: dict, item: dict, graph: GraphIR) -> list[dict]:
     )
     if row["status"] == "mismatch":
       row["indices"] = [j for j, (a, b) in enumerate(zip_longest(observed, expected)) if a != b]
-    _check_port_sources(doc, row)
+    _check_port_sources(doc, row, enumerate(observed))
     rows.append(row)
   return rows
 
@@ -9299,13 +9315,7 @@ def _ocr_replay_rows(doc: dict, cfg: dict, index: int) -> list[dict]:
       cache_row = _row(
         doc, "cache_storage", path + "/cache", cache or None, storage, source, "cache"
       )
-      missing = any(
-        not _known_field(doc, f"{path}/cache/{key}", cache.get(key)) for key in storage
-      ) or any(
-        not _known_field(doc, f"{path}/cache/per_layer_elems_per_token/{j}", value)
-        for j, value in enumerate(cache.get("per_layer_elems_per_token") or [])
-      )
-      rows.append(_cache_measurements(cache_row, missing))
+      rows.append(_cache_measurements(doc, cache_row))
     else:
       pixels, tiles = layouts.get(n, (None, 0))
       inputs.append(("global_image", dtype, [1, 3, pixels, pixels]))
@@ -9342,7 +9352,7 @@ def _ocr_replay_rows(doc: dict, cfg: dict, index: int) -> list[dict]:
           not _known_field(doc, f"{path}/{key}", trace.get(key)) for key in fields
         ):
           row.update(status="unknown", reason="missing_trace_evidence")
-      _check_port_sources(doc, row)
+      _check_port_sources(doc, row, enumerate(row["observed"]))
       rows.append(row)
   return rows
 

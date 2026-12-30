@@ -27023,3 +27023,17 @@ checks and formatting passed on 106 files.
 3. Repeat the offline pin check on new evidence. Keep the
    [T818](#priorities-after-t818) requirements for compute,
    input-dependent FP8, topology and RWKV.
+
+### T850 results
+
+On both [T847 builds](#t847-results), run
+`python tests/check_warnings.py -q tests/test_verify.py tests/test_archive_graphs.py -k 'causal_descendant_proof or graph_port_axis'`.
+All ten tests failed at 410896e. With the change, all ten passed
+within 57 targeted checks per build. The Qwen3 report exercises
+nine overrides of inherited evidence. Each unproved value loses
+strict credit, including cache ports after request arguments and
+the final original layer's rate. Restoring the parent source
+recovers the exact report. A separate changed value still fails.
+A pinned Qwen2 graph pair detects the same missing axis in both
+the raw cache check and the GraphIR port comparison. No evidence
+schema or exporter change was needed.

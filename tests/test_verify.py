@@ -3863,6 +3863,48 @@ def test_causal_prefill_distinguishes_gpt2_and_pooled_backbones(pair):
   assert "prefill_output" in fields(pair)
 
 
+@pytest.mark.parametrize(
+  "suffix,field",
+  [
+    ("1/outputs/0/shape/2", "prefill_output"),
+    ("1/inputs/1/name", "prefill_mask"),
+    ("0/inputs/2/dtype", "decode_position"),
+    ("0/outputs/0/shape", "decode_output"),
+    ("0/inputs/3/dtype", "cache_input"),
+    ("0/outputs/1/shape/3", "cache_output"),
+    ("0/outputs/2/name", "cache_output"),
+    ("0/cache/per_layer_elems_per_token/35", "cache_storage"),
+    ("0/cache/total_bytes_per_token", "cache_storage"),
+  ],
+)
+def test_causal_descendant_proof(pair, suffix, field):
+  cfg, doc = pair
+  add_causal_prompt(pair)
+  key = "/components/0/traces/" + suffix
+  raw = json.dumps(cfg).encode()
+
+  def check():
+    return verify.evaluate(verify.verify_sources(raw, doc, "text"), strict=True)
+
+  clean = check()
+  assert clean["passed"]
+  for evidence in ({"state": "unknown"}, {"state": "known", "sources": []}):
+    doc["evidence"][key] = evidence
+    assert check()["failures"] == ["field:" + field]
+    assert fields(pair)[field]["status"] == "unknown"
+  trace = doc["components"][0]["traces"][0]
+  if field == "cache_storage":
+    trace["cache"]["fixed_state_bytes"] += 1
+    assert fields(pair)[field]["status"] == "mismatch"
+    trace["cache"]["fixed_state_bytes"] -= 1
+  if field == "cache_output":
+    trace["outputs"][2]["shape"][0] += 1
+    assert fields(pair)[field]["status"] == "mismatch"
+    trace["outputs"][2]["shape"][0] -= 1
+  del doc["evidence"][key]
+  assert check() == clean
+
+
 def test_decode_output_requires_one_step_and_known_evidence(pair):
   cfg, doc = pair
   trace = doc["components"][0]["traces"][0]

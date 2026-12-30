@@ -1362,6 +1362,13 @@ Falcon's single-head multi-query mode. A missing tensor or dynamic axis
 leaves the comparison unknown. A duplicate, wrong role, wrong dtype or
 contradictory static axis fails even exploratory replay.
 
+For causal ports and cache measurements, a covering source applies to
+present descendants unless a more specific entry overrides it. Check
+names, dtypes, shapes and individual axes at their original argument
+indices, including the non-cache arguments. The same rule applies to
+individual growth rates at original layer indices. An explicit evidence
+gap prevents a match. A separate contradictory value still fails.
+
 Window selection follows the installed Transformers configuration for
 the selected family and layer. For a dynamic sliding window W greater
 than one, past and present physical lengths are min(H, W − 1) and

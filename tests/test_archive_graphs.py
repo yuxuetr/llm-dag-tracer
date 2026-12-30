@@ -173,6 +173,15 @@ def test_exact_port_replay(capture, mode, side):
   assert replay(capture) == clean
 
 
+def test_graph_port_axis_needs_evidence(capture):
+  _, doc, _, _ = capture
+  path = "/components/0/traces/0/outputs/1/shape/3"
+  doc["evidence"][path] = {"state": "unknown"}
+  assert replay(capture)["failures"] == ["field:cache_output", "field:graph_decode_outputs"]
+  del doc["evidence"][path]
+  assert replay(capture)["passed"]
+
+
 def test_graph_output_must_match_returned_tensor(capture):
   _, doc, lock, graphs = capture
   prompt = json.loads(graphs["prefill"])

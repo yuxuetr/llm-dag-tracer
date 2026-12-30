@@ -354,3 +354,62 @@ def test_gemma_recurrent_only_has_no_attention():
   model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
   graph = trace_model(cfg, mode="prefill", seq_len=4, enrich=False)
   assert verify.attention_geometry(model, graph) is None
+
+
+@pytest.mark.parametrize(
+  "pattern,kv,tied,bias",
+  [
+    (["recurrent"], 4, False, False),
+    (["attention"], 1, True, True),
+    (["recurrent", "attention"], 2, False, True),
+    (["recurrent", "recurrent", "attention"], 4, True, False),
+  ],
+)
+def test_gemma_parameter_roles(pattern, kv, tied, bias):
+  from torch import nn
+
+  from llm_dag_tracer.causal_inventory import (
+    active_inventory,
+    parameter_inventory,
+    parameter_ownership,
+  )
+  from llm_dag_tracer.meta_loader import compute_param_stats, prepare_meta_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types, cfg.num_key_value_heads = pattern, kv
+  cfg.tie_word_embeddings, cfg.attention_bias = tied, bias
+  cfg.lru_width, cfg.conv1d_width, cfg.intermediate_size = 48, 2, 129
+  raw = dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"])
+  model = full_model(raw)
+  # Three biased projections, depthwise filter and two grouped gates plus decay.
+  recurrent = 3 * 64 * 48 + 2 * 48 + 64 + 48 * (2 + 1) + 2 * 48 * (12 + 1) + 48
+  qkv = 64 + 2 * kv * 16
+  attention = qkv * (64 + int(bias)) + 64 * (64 + 1)
+  n = sum(pattern[i % len(pattern)] == "attention" for i in range(4))
+  temporal = n * attention + (4 - n) * recurrent
+  dense = 4 * (3 * 64**2 + 3 * 64)
+  total = temporal + dense + 9 * 64 + (1 if tied else 2) * 128 * 64
+  assert parameter_inventory(model)["unique"] == total
+  for fold in (False, True):
+    prepared = prepare_meta_model(raw, fold_layers=fold)
+    roles = prepared.param_breakdown
+    assert roles is not None
+    assert roles.total() == prepared.full_param_count == total
+    assert roles.attention_or_ssm == temporal and roles.other == 0
+    assert roles.dense_ffn == dense and roles.norm == 9 * 64
+    assert roles.embedding == 128 * 64 and roles.output_head == (0 if tied else 128 * 64)
+    assert parameter_ownership(model) == roles.model_dump()
+    active, geometry = active_inventory(model, roles.model_dump())
+    assert not geometry and active == {
+      "active_incl_embedding": total,
+      "active_excl_embedding": total - 128 * 64,
+    }
+    plain = nn.Module()
+    plain.temporal_block = nn.Module()
+    plain.temporal_block.linear_x = nn.Linear(64, 48)
+    plain.temporal_block.rg_lru = nn.Linear(48, 48)
+    unrelated = compute_param_stats(plain, prepared.folding)[-1]
+    assert unrelated.other == unrelated.total() and unrelated.attention_or_ssm == 0
+  model.model.layers[0].temporal_block.extra = model.model.layers[0].mlp_block.up_proj
+  with pytest.raises(ValueError, match="ambiguous parameter ownership"):
+    parameter_ownership(model)

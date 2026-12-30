@@ -108,9 +108,10 @@ def parameter_ownership(model) -> dict[str, int]:
       "GraniteMoeHybridMambaLayer",
       "NemotronHMamba2Mixer",
       "Qwen3NextGatedDeltaNet",
+      "RecurrentGemmaRecurrentBlock",
     ):
       groups["attention_or_ssm"].update(module.parameters())
-    elif kind.endswith("MLP") or kind == "RwkvFeedForward":
+    elif kind.endswith("MLP") or kind in ("RwkvFeedForward", "RecurrentGemmaMlp"):
       groups["dense_ffn"].update(module.parameters())
     elif kind == "NemotronHMoE":
       groups["dense_ffn"].update(module.fc1_latent_proj.parameters())

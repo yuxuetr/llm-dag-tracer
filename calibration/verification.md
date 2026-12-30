@@ -26897,3 +26897,29 @@ were rejected at the second attention layer. Recurrent-only stacks
 provide no supplemental attention evidence. Explicit rotary settings
 remain declaration checks. The [T831](#t831-results) CPU grid
 checks run on both paths for the effective setting.
+
+### T848 results
+
+Both T843 builds passed 18 selected tests with
+`python tests/check_warnings.py -q tests/test_recurrent_fields.py tests/test_meta_loader.py -k 'gemma or lfm2_shortconv'`.
+Four parameter tests failed first. Compare folded and original
+recurrent, attention and mixed stacks with tied and untied output
+weights. The full meta inventory follows module types and object
+identity. A shared projection across roles fails. Unrelated modules
+named temporal_block remain in other.
+
+For hidden width H, recurrent width W, kernel K and G groups the
+recurrent count is 3HW + 2W + H for three projections, W(K+1)
+for convolution and 2W(W/G+1) + W for the two gates and decay.
+For KV projection width V, sliding attention has (H+2V)(H+b)
+input parameters, with b equal to one for biased QKV and zero
+otherwise, plus H(H+1) for the output.
+
+The [T845 default](#t845-results) has 18 recurrent and eight attention
+layers. Of 2,010,263,040 unique elements, 587,729,920 moved from
+other to attention_or_ssm. Embedding (655,360,000), dense projections
+(767,037,440) and norms (135,680) stayed constant. Repeat the Rust
+pair export for the default and two reduced cases. All 21 inventory
+checks per case passed. On the earlier reports the temporal and other
+subtotals alone mismatched. Regenerate the graphs before exporting
+again. The document layout did not change.

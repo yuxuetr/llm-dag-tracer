@@ -383,6 +383,12 @@ the convolution retains its history. For comparisons with unpadded
 execution, run each prompt separately. Left padding can change
 real token outputs even with explicit positions.
 
+Re-trace both modes to refresh the [RecurrentGemma parameter breakdown](calibration/verification.md#t848-results).
+Earlier captures put the recurrent and sliding attention parameters
+under `other`. They now count toward `attention_or_ssm`. The unique
+total is unchanged. The full model verifier detects the two stale
+subtotals in old reports.
+
 For RecurrentGemma, `llm_dag_tracer.semantics.check_paths(graph)`
 checks the temporal connections in the observed tanh GELU lowering.
 Use the key for the request being verified.

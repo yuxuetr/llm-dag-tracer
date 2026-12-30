@@ -2381,6 +2381,13 @@ def compute_param_stats(
     for raw_fqn, param in mod.named_parameters(remove_duplicate=False):
       fqn = f"{fqn_prefix}.{raw_fqn}" if fqn_prefix else raw_fqn
       bucket = classify_param_bucket(fqn)
+      # Both RG-LRU and sliding attention live under a generic temporal_block.
+      if bucket == "other" and "temporal_block." in raw_fqn:
+        owner = raw_fqn.rsplit(".", 2)[0]
+        if owner.rpartition(".")[2] == "temporal_block" and type(
+          mod.get_submodule(owner)
+        ).__name__ in ("RecurrentGemmaAttention", "RecurrentGemmaRecurrentBlock"):
+          bucket = "attention_or_ssm"
       if bucket == "attention_or_ssm" and ".mixer." in raw_fqn:
         # Nemotron-H uses "mixer" for attention, SSM, dense and sparse blocks.
         # The latent projections run once per token, outside the top-k bank.

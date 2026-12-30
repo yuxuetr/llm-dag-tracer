@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P592–P596](#p592p596-design-and-acceptance) — **3/5 tasks complete** (T843–T847).
+[P592–P596](#p592p596-design-and-acceptance) — **4/5 tasks complete** (T843–T847).
 
 [P597](#p597--correct-recurrentgemma-parameter-roles) — **0/1 tasks complete** (T848).
 
@@ -5517,9 +5517,9 @@ RWKV on a new upstream version or a changed frozen replay.
 
 ## P595 — Bind KV and partial rotary defaults to active layers
 
-**Progress** — **0/1 engine tasks complete** (T846). **P1**
+**Progress** — **1/1 engine tasks complete** (T846). **P1**
 
-- [ ] **T846** *(TODO)* T845. Verify active attention dimensions and local frequency grids across original layers. Require both runtime paths for effective rotation. Exercise missing, altered, recurrent-only and explicitly declared controls.
+- [x] **T846** *(DONE)* T845. Verify active attention dimensions and local frequency grids across original layers. Require both runtime paths for effective rotation. Exercise missing, altered, recurrent-only and explicitly declared controls. — Both builds passed 41 controls. The default configuration has 12 verified fields, five inapplicable and one unknown. [T846](calibration/verification.md#t846-results).
 
 ## P597 — Correct RecurrentGemma parameter roles
 

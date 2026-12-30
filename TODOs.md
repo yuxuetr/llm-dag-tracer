@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P568–P572](#p568p572-design-and-acceptance) — **1/5 tasks complete** (T819–T823).
+[P568–P572](#p568p572-design-and-acceptance) — **2/5 tasks complete** (T819–T823).
 
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
@@ -5208,9 +5208,9 @@ until a changed implementation or independent observations are available.
 
 ## P569 — Require one decode position per row
 
-**Progress** — **0/1 engine tasks complete** (T820). **P0**
+**Progress** — **1/1 engine tasks complete** (T820). **P0**
 
-- [ ] **T820** *(TODO)* T819. Match RecurrentGemma position inputs to the declared integer tensor. Exercise broadcast, dtype, missing and distinct row values. Check the causal reader against edited axes and preserve dynamic evidence.
+- [x] **T820** *(DONE)* T819. Match RecurrentGemma position inputs to the declared integer tensor. Exercise broadcast, dtype, missing and distinct row values. Check the causal reader against edited axes and preserve dynamic evidence. — 916 tests passed per build and the reset affected only its own row. [T820](calibration/verification.md#t820-results).
 
 ## P570 — Recompute the recurrent block token by token
 

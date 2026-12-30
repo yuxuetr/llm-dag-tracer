@@ -5004,3 +5004,85 @@ def test_gemma_state_paths(dtype, kernel, fold, granularity):
   assert check_paths(graph)[path] == "match"
   graph.trace.mode = "prefill"
   assert check_paths(graph)[path] == "unsupported"
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "cap,tied,dtype,granularity",
+  [
+    (30.0, True, "bfloat16", "module"),
+    (7.5, False, "float32", "aten"),
+    (4.0, True, "float16", "module"),
+  ],
+)
+def test_recurrent_gemma_output_projection(mode, cap, tied, dtype, granularity):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.causal_inventory import full_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.tie_word_embeddings, cfg.logits_soft_cap = tied, cap
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(
+    cfg, mode=mode, seq_len=5, cache_len=3, dtype=dtype, granularity=granularity, enrich=False
+  )
+  assert verify.output_projection(model, graph) is tied
+
+  def reject():
+    with pytest.raises(ValueError, match=mode + " wrong output projection"):
+      verify.output_projection(model, graph)
+
+  logits = next(n for n in graph.nodes if n.label == "logits" and n.kind == "output")
+  scaled = parent(graph, logits)
+  tanh = parent(graph, scaled)
+  divided = parent(graph, tanh)
+  head = parent(graph, divided)
+  norm = parent(graph, head)
+  offset = parent(graph, parent(graph, norm), 1)
+  for node in (scaled, divided, offset):
+    original = node.attrs["arg_1"]
+    node.attrs["arg_1"] = "0.5"
+    reject()
+    node.attrs["arg_1"] = original
+  for node, substitute in ((logits, head), (scaled, divided), (tanh, head)):
+    original = parent(graph, node)
+    rewire(graph, node, 0, substitute)
+    reject()
+    rewire(graph, node, 0, original)
+  edge = next(e for e in graph.edges if e.dst_node == tanh.id)
+  graph.edges.remove(edge)
+  reject()
+  graph.edges.append(edge)
+  for bad in (0.0, -1.0, float("inf"), float("nan"), cap + 1):
+    model.config.logits_soft_cap = bad
+    reject()
+  model.config.logits_soft_cap = cap
+  original = model.model.final_norm.eps
+  model.model.final_norm.eps = 0.1
+  reject()
+  model.model.final_norm.eps = original
+  final = model.model.final_norm
+  model.model.final_norm = None
+  reject()
+  model.model.final_norm = final
+  scale = final.weight
+  final.weight = None
+  reject()
+  final.weight = scale
+  weight = next(w for w in graph.weights if w.id == head.inputs[1].weight_id)
+  aliases = weight.tied_aliases
+  weight.tied_aliases = [] if tied else ["model.embed_tokens.weight"]
+  reject()
+  weight.tied_aliases = aliases
+  if norm.op == "aten.type_as.default":
+    previous = parent(graph, norm, 1)
+    embedding = next(n for n in graph.nodes if n.op in ("aten.embedding.default", "nn.Embedding"))
+    rewire(graph, norm, 1, embedding)
+    reject()
+    rewire(graph, norm, 1, previous)
+  else:
+    norm.attrs["arg_1"] = "float64"
+    reject()
+    norm.attrs["arg_1"] = dtype
+  assert verify.output_projection(model, graph) is tied

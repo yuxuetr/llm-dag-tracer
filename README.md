@@ -392,8 +392,11 @@ original official meta model and the graph to
 `recurrent_gemma_state` on success and raises on incomplete or
 contradictory recurrent decode evidence. Prefill and attention-only
 stacks have no such result. This covers the observed tanh GELU
-lowering. Attention KV routing and the full residual chain still
-need separate verification.
+lowering. For both modes, `verify.output_projection(model, graph)`
+checks the [final RMSNorm and capped logits](calibration/verification.md#t829-results).
+It returns whether the embedding and head share weights and raises
+on disagreement. Attention KV routing and the full residual chain
+still need separate verification.
 
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).

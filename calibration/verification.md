@@ -26298,3 +26298,38 @@ as T823.
    prefill recurrence paths also remain open.
 3. Retain [T818](#priorities-after-t818) requirements for a new RWKV
    capture, operator costs, topology and input-dependent FP8 evidence.
+
+### T829 results
+
+Both T828 environments rejected all six new valid cases before the
+change. Reproduce with the following focused regression.
+
+```sh
+python tests/check_warnings.py -q tests/test_semantics.py tests/test_upstream.py \
+  tests/test_recurrent_fields.py tests/test_verify.py \
+  -k 'gemma or output_projection or projection_identity or normalization or norm_equations or recurrent_norm or token_lookup'
+```
+
+All 74 selected tests passed per build. Ruff lint and format and
+Pyright passed on src and tests. This was a targeted rerun after
+the full T828 regression. The six T824 decodes and folded alternating
+prefill and decode in FP32 and BF16 also passed the projection check.
+
+For the official causal model, follow the final FP32 RMS product
+and its learned scale plus one. Check the locked type-as conversion
+or the explicit dtype conversion on source. Match the vocabulary
+projection, division by the effective cap, tanh and multiplication
+by the same cap. The result of `verify.output_projection` reports
+weight sharing. False is correct for the untied case. The two
+installed configs require a float cap. Verification requires a
+positive finite value.
+
+Test both modes at 30.0 on BF16 and 4.0 on FP16 with tied module
+exports, plus 7.5 on FP32 with an untied ATen export. Check each
+scale, the RMS offset, three bypasses, a deleted edge, invalid and
+changed caps, missing final module or weight, epsilon, tied aliases
+and the final cast. The earlier output projection failure is resolved.
+The [remaining T828 checks](#priorities-after-t828) on sliding
+attention, residuals, prefill and external evidence stay open.
+The six same-shape KV substitutions per build still receive no
+attention verdict.

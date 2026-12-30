@@ -4494,7 +4494,7 @@ class _Paths:
         ):
           raise ValueError(site)
         left, right = product(scaled)
-        if self.family == "qwen3_next":
+        if self.family in ("qwen3_next", "recurrent_gemma"):
           if self.unary(right, "add.Tensor", 1.0) is not scale:
             raise ValueError(site)
           scaled = left

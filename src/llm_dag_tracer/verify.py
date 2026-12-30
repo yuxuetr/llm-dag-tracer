@@ -4018,6 +4018,7 @@ def _block_norm_widths(cfg, i: int) -> dict[str, int]:
 
 def _final_norm_site(family: str) -> str:
   return {
+    "recurrent_gemma": "model.final_norm",
     "rwkv": "rwkv.ln_out",
     "falcon": "transformer.ln_f",
     "nemotron_h": "model.norm_f",
@@ -4242,6 +4243,13 @@ def output_projection(model, graph: GraphIR) -> bool:
       head = paths.unary(head, "to.dtype", "float32")
     elif family in ("granite", "granitemoe", "granitemoehybrid"):
       head = paths.unary(head, "div.Tensor", cfg.logits_scaling)
+    elif family == "recurrent_gemma":
+      cap = cfg.logits_soft_cap
+      if type(cap) is not float or not 0 < cap < math.inf:
+        raise ValueError("invalid logits_soft_cap")
+      for op, args in (("mul.Tensor", (cap,)), ("tanh.default", ()), ("div.Tensor", (cap,))):
+        paths.require_activation(head, [*shape, cfg.vocab_size])
+        head = paths.unary(head, op, *args)
     (logits,) = (t for t in graph.outputs if t.name == "logits")
     if (
       len(output.inputs) != 1
@@ -4295,9 +4303,23 @@ def output_projection(model, graph: GraphIR) -> bool:
     if family == "olmo":
       if norm.op != "aten.layer_norm.default":
         raise ValueError(error)
-    elif family in ("qwen3_next", "nemotron_h"):
+    elif family in ("qwen3_next", "nemotron_h", "recurrent_gemma"):
       if norm is not paths.norm_result(site):
         raise ValueError(error)
+      if family == "recurrent_gemma":
+        eps = cfg.rms_norm_eps
+        final = getattr(model.model, "final_norm", None)
+        if (
+          type(eps) not in (float, int)
+          or not 0 < eps < math.inf
+          or graph.model.norm_eps != eps
+          or not type(final).__name__.endswith("RMSNorm")
+          or getattr(final, "eps", None) != eps
+          or (weight := getattr(final, "weight", None)) is None
+          or weight.shape != (cfg.hidden_size,)
+        ):
+          raise ValueError("invalid final RMSNorm")
+        paths.recurrent_norm(site, cfg.hidden_size, eps, cfg)
     elif norm is not paths.by_weight[site + (".bias" if family == "nemotron" else ".weight")]:
       raise ValueError(error)
   except (KeyError, ValueError) as exc:

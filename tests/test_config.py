@@ -1896,3 +1896,24 @@ def test_recurrent_gemma_state_is_restored_even_on_failure(mode):
     ):
       prep.wrapper(*inputs)
     assert block.conv1d_state is conv and lru.recurrent_states is state
+
+
+def test_recurrent_gemma_decode_positions_cannot_broadcast():
+  from recurrent_numerics import tiny_model
+
+  with torch.no_grad(), torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(820)
+    model = tiny_model("recurrent_gemma")
+    prep = prepare_meta_model(
+      model.config, mode="decode", batch_size=2, cache_len=4, fold_layers=False
+    )
+    prep.wrapper.m = model
+    ids, mask, _, *states = [torch.ones_like(t, device="cpu") for t in prep.example_inputs]
+    positions = torch.tensor([[4], [0]])
+    actual = prep.wrapper(ids, mask, positions, *states)
+    common = prep.wrapper(ids, mask, positions[:1].expand_as(positions), *states)
+    assert torch.equal(actual[2][0], common[2][0])
+    assert not torch.equal(actual[2][1], common[2][1])
+    for bad in (positions[:1], positions.T, positions.float(), positions.int(), None):
+      with pytest.raises(ValueError, match="position_ids"):
+        prep.wrapper(ids, mask, bad, *states)

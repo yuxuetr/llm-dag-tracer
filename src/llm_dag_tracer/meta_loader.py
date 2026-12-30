@@ -2986,6 +2986,13 @@ class DecodeWrapper(nn.Module):
   ) -> tuple[torch.Tensor, ...]:
     if input_ids.ndim != 2 or input_ids.shape[1] != 1:
       raise ValueError("Decode requires a single token per batch row.")
+    # Position zero resets the RG-LRU independently for each sequence.
+    if self.traced_cfg.model_type == "recurrent_gemma" and (
+      not isinstance(position_ids, torch.Tensor)
+      or position_ids.shape != input_ids.shape
+      or position_ids.dtype != torch.int64
+    ):
+      raise ValueError("RecurrentGemma decode requires int64 position_ids of shape [batch, 1].")
     if len(state_tensors) != self._state_count:
       raise ValueError(
         f"Expected {self._state_count} cache state tensors, got {len(state_tensors)}."

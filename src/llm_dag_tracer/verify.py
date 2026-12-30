@@ -2143,8 +2143,14 @@ def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) ->
         source,
         "shape",
       )
-      if decode and trace.get("seq_len") not in (1, None):
+      if (
+        decode
+        and trace.get("seq_len") is not None
+        and (type(trace["seq_len"]) is not int or trace["seq_len"] != 1)
+      ):
         row.update(status="mismatch", reason="not_single_token")
+      elif any(axis is not None and (type(axis) is not int or axis < 1) for axis in shape):
+        row.update(status="mismatch", reason="invalid_request_dimension")
       elif len(names) > len(order):
         row.update(status="mismatch", reason="unexpected_tensor")
       elif name in order and name not in names:
@@ -2156,7 +2162,7 @@ def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) ->
       elif observed is not None and (
         len(observed) != len(shape)
         or any(
-          want is not None and got not in (want, -1)
+          type(got) is not int or (want is not None and got not in (want, -1))
           for got, want in zip(observed, shape, strict=True)
         )
       ):

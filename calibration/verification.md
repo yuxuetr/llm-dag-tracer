@@ -25967,3 +25967,21 @@ rejects it too. Native CPU controls exercised a 48-channel mixed stack,
 two recurrent layers with inactive KV grouping, and a single attention
 layer with an unused 63-channel RG-LRU declaration. Ruff and Pyright
 passed on the changed files.
+
+### T820 results
+
+A zero position resets only that row's RG-LRU. On both T819 builds the
+decode wrapper previously accepted a single [1,1] position for two
+rows, or a floating position. The two-row test uses [4,0] against
+[4,4]. The first accumulator row stays equal and the second changes.
+Require the declared int64 [batch,1] input at the Python wrapper
+boundary. Export consumers should also validate input tensors before
+execution. Python checks can be specialized away in a static graph.
+
+The causal reader accepted a boolean batch size paired with a boolean
+tensor axis as an exact match. It also treated -1.0 as a dynamic axis.
+Malformed dimensions now fail. An integer -1 and missing position
+evidence remain unknown. The control uses the Qwen3 evidence example
+to exercise the shared reader. Both tests failed first, then
+`python -m pytest -q tests/test_verify.py tests/test_config.py` passed
+916 tests per build. Ruff and Pyright passed on the changed files.

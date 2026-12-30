@@ -6563,3 +6563,23 @@ def test_recurrent_gemma_groups_only_for_active_blocks():
         4,
         128,
       )
+
+
+def test_causal_port_axes_must_be_integers(pair):
+  trace = pair[1]["components"][0]["traces"][0]
+  position = trace["inputs"][2]
+  assert fields(pair)["decode_position"]["status"] == "match"
+  for bad in (True, 1.0, 0, -1):
+    trace["batch_size"] = position["shape"][0] = bad
+    assert fields(pair)["decode_position"]["status"] == "mismatch"
+  trace["batch_size"] = 1
+  position["shape"][0] = -1.0
+  assert fields(pair)["decode_position"]["status"] == "mismatch"
+  position["shape"][0] = -1
+  assert fields(pair)["decode_position"]["status"] == "unknown"
+  position["shape"][0] = 1
+  trace["seq_len"] = True
+  assert fields(pair)["decode_position"]["status"] == "mismatch"
+  trace["seq_len"] = 1
+  trace["inputs"].pop(2)
+  assert fields(pair)["decode_position"]["status"] == "unknown"

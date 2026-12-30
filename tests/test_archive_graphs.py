@@ -854,3 +854,58 @@ def test_gemma_rotary_tables(dim, denominator):
       for graph in graphs:
         assert verify.attention_geometry(model, graph) == "gqa"
   assert verify.compare_config(cfg, doc, "text") == declarations
+
+
+@pytest.mark.parametrize("tied", [True, False])
+def test_gemma_attention_owner_scope(tied):
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.schema import GraphIR
+
+  raw, doc, _, captures = gemma_capture(
+    drop="num_attention_heads",
+    lru_width=120,
+    num_key_value_heads=1,
+    head_dim=12,
+    vocab_size=120,
+    tie_word_embeddings=tied,
+    attention_window_size=6,
+  )
+  cfg = json.loads(raw)
+  model = full_model(cfg)
+  graph = GraphIR.model_validate_json(captures["decode"])
+  attn = model.model.layers[2].temporal_block
+  embedding = model.get_input_embeddings().weight
+  head = model.get_output_embeddings().weight
+  assert (embedding is head) == tied
+  assert attn.q_proj.weight.shape == embedding.shape
+  declarations = verify.compare_config(cfg, doc, "text")
+  assert next(r for r in declarations if r["field"] == "num_attention_heads")["status"] == "unknown"
+  clean = verify._effective_causal_rows(model, doc, declarations)
+  assert next(r for r in clean if r["field"] == "effective.cache_input")["status"] == "match"
+  assert verify.attention_geometry(model, graph) == "mqa"
+  for owner, key, bad in (
+    (attn.o_proj, "bias", model.model.layers[0].channel_pre_norm.weight),
+    (attn.q_proj, "weight", embedding),
+    (attn.q_proj, "weight", head),
+    (attn, "sliding_window", 6.0),
+    (attn, "num_key_value_heads", True),
+    (attn, "num_attention_heads", 10.0),
+    (attn, "num_key_value_groups", 10.0),
+    (attn, "head_dim", 12.0),
+    (attn, "hidden_size", 160.0),
+    (attn, "layer_idx", 2.0),
+  ):
+    saved = getattr(owner, key)
+    setattr(owner, key, bad)
+    with pytest.raises(ValueError, match="layer 2"):
+      verify.compare_framework_fields(model, doc, "text")
+    with pytest.raises(ValueError, match="layer 2"):
+      verify.attention_geometry(model, graph)
+    assert all(
+      r["field"] != "effective.cache_input"
+      for r in verify._effective_causal_rows(model, doc, declarations)
+    )
+    setattr(owner, key, saved)
+    assert verify._effective_causal_rows(model, doc, declarations) == clean
+    assert verify.attention_geometry(model, graph) == "mqa"
+  assert verify.compare_config(cfg, doc, "text") == declarations

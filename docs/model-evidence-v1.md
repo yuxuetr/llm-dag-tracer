@@ -1039,6 +1039,11 @@ with the configured window and hidden size. Query, key and value
 projections follow `attention_bias`. The output projection always
 has a hidden-size bias. The [sparse attention checks](../calibration/verification.md#t868-results)
 verify these parameters even without archived graphs.
+The [ownership checks](../calibration/verification.md#t870-results)
+include the full model. The input and output embeddings may share
+weights with each other. Neither can supply a query projection,
+even if the matrix dimensions agree. Window size, layer index, head
+counts, grouping and channel dimensions must be exact integers.
 
 For RecurrentGemma's default partial rotary embedding, let
 `d = int(head_dim * partial_rotary_factor)`. Frequencies use the

@@ -27696,3 +27696,22 @@ Each edit blocked the effective cache comparison and both captured
 modes. Restoring the tables restored the original results. The raw
 declaration remained unchanged. The T866 suites plus the four T861
 numerical and geometry cases passed all 95 focused tests per build.
+
+### T870 results
+
+On both T867 builds, `test_gemma_attention_owner_scope` in
+`tests/test_archive_graphs.py` initially accepted an output bias
+borrowed from a normalization layer. Count each temporal parameter
+across the whole model with duplicate names retained. Check the
+types as well as the values of the seven integer settings in the
+original sliding module. The graph and framework comparisons now
+share these checks.
+
+With ten heads of width 12, a 120-token vocabulary and hidden
+size 160, both the query projection and token table are 120 by 160.
+Test separately with tied and untied embeddings. All ten changes
+per setting blocked the sparse comparison and decode geometry.
+Every restoration preserved the original raw gap and effective
+match. The T869 selection plus both new cases passed 97 tests per
+build. Nine ownership and schedule checks were repeated after
+making the missing-block guard explicit for Pyright.

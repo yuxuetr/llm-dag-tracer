@@ -1986,20 +1986,16 @@ def _gemma_attention_fields(stack, cfg) -> dict:
     denominator = int(dim * factor)
     width = gemma_rotary_span(denominator, dim)
     if (
-      not 0 < kv <= heads
+      type(heads) is not int
+      or type(kv) is not int
+      or not 0 < kv <= heads
       or heads % kv
-      or attn.hidden_size != cfg.hidden_size
+      or type(cfg.hidden_size) is not int
       or attn.is_causal is not True
       or type(cfg.sliding_window) is not int
       or cfg.sliding_window <= 0
-      or attn.sliding_window != cfg.sliding_window
       or type(cfg.attention_bias) is not bool
       or attn.scaling != dim**-0.5
-      or attn.layer_idx != i
-      or attn.num_attention_heads != heads
-      or attn.num_key_value_heads != kv
-      or attn.num_key_value_groups != heads // kv
-      or attn.head_dim != dim
       or rotary is None
       or rotary in owners
       or type(rotary).__name__ != "RecurrentGemmaRotaryEmbedding"
@@ -2009,6 +2005,17 @@ def _gemma_attention_fields(stack, cfg) -> dict:
       or rotary.attention_scaling != 1.0
     ):
       raise ValueError(f"layer {i}: wrong RecurrentGemma heads or rotary grid")
+    for name, expected_value in (
+      ("hidden_size", cfg.hidden_size),
+      ("sliding_window", cfg.sliding_window),
+      ("layer_idx", i),
+      ("num_attention_heads", heads),
+      ("num_key_value_heads", kv),
+      ("num_key_value_groups", heads // kv),
+      ("head_dim", dim),
+    ):
+      if not _same_value(expected_value, getattr(attn, name, None), ""):
+        raise ValueError(f"layer {i}: wrong RecurrentGemma {name}")
     owners.add(rotary)
     error = f"layer {i}: wrong RecurrentGemma rotary"
     initial, _, _ = _rotary_grid(params, width, None, 0, error, denominator=denominator)
@@ -3825,12 +3832,15 @@ def _gemma_state_owners(model) -> bool:
   width, heads, kernel = cfg.lru_width, cfg.num_attention_heads, cfg.conv1d_width
   hidden = cfg.hidden_size
   owners = {}
-  for i, (layer, kind) in enumerate(zip(model.base_model.layers, cfg.layer_types, strict=True)):
+  schedule = cfg.layer_types
+  for i, (layer, kind) in enumerate(zip(model.base_model.layers, schedule, strict=True)):
     block = getattr(layer, "temporal_block", None)
     lru = getattr(block, "rg_lru", None)
     if kind == "sliding_attention":
-      if lru is not None or getattr(block, "layer_idx", None) != i:
+      if block is None or lru is not None or getattr(block, "layer_idx", None) != i:
         raise ValueError(f"layer {i}: wrong RecurrentGemma attention owner")
+      for name, param in block.named_parameters(remove_duplicate=False):
+        owners[param] = (i, name)
       continue
     conv = getattr(block, "conv_1d", None)
     if (
@@ -3876,14 +3886,14 @@ def _gemma_state_owners(model) -> bool:
       if param.shape != shapes[name]:
         raise ValueError(f"layer {i}: wrong RecurrentGemma {name}")
       owners[param] = (i, name)
-  # Recurrent parameters cannot alias another role, including a norm
-  # or projection outside the recurrent blocks. Tied embeddings are valid.
+  # Temporal parameters cannot alias another role, including a norm
+  # or the output head. Tied embeddings are valid.
   if owners:
     counts = Counter(p for _, p in model.named_parameters(remove_duplicate=False))
     for param, (i, name) in owners.items():
       if counts[param] != 1:
         raise ValueError(f"layer {i}: shared RecurrentGemma {name}")
-  return bool(owners)
+  return "linear_attention" in schedule
 
 
 def recurrent_geometry(model, graph: GraphIR) -> str | None:
@@ -4775,6 +4785,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     if active not in cfg.layer_types:
       return None
     _gemma_attention_fields(model.base_model, cfg)
+    if graph.trace.mode == "decode" and cfg.sliding_window < 2:
+      raise ValueError("wrong RecurrentGemma decode window")
     rotary = {
       m.traced_layer_idx: True
       for m in graph.layer_folding.mappings
@@ -4901,18 +4913,6 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       continue
     attn = layer.get_submodule(attention_module(family))
     if gemma:
-      if (
-        framework_layer_type(layer, i) != active
-        or type(cfg.sliding_window) is not int
-        or cfg.sliding_window < (2 if graph.trace.mode == "decode" else 1)
-        or getattr(attn, "sliding_window", None) != cfg.sliding_window
-        or getattr(attn, "is_causal", None) is not True
-        or getattr(attn, "num_attention_heads", None) != n
-        or getattr(attn, "num_key_value_heads", None) != kv
-        or getattr(attn, "scaling", None) != width**-0.5
-        or cfg.rope_parameters.get("rope_type") != "default"
-      ):
-        raise ValueError(f"layer {i}: wrong RecurrentGemma attention settings")
       _check_rotary_reference(model, graph, rotary_width, owner=attn)
     if clips and not _same_value(getattr(attn.config, "clip_qkv", ...), limit, ""):
       raise ValueError(f"layer {i}: wrong clip_qkv")

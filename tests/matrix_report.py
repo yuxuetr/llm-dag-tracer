@@ -525,11 +525,32 @@ def request_ports(field: str, tensors: list, request: dict, family: str, vocab: 
   return all(decode and t["name"].startswith(prefix) for t in tensors[len(expected) :])
 
 
-def backed_ports(case: dict, row: dict) -> bool:
-  """Bind public request tensors and cache measurements even on filtered queries."""
+def valid_layer_map(depth, owners: list, layers: list, folded) -> bool:
+  if not (
+    type(depth) is int
+    and depth > 0
+    and type(folded) is bool
+    and len(owners) == len(layers) == depth
+  ):
+    return False
+  # A new representative gets the next index in order of first appearance.
+  kinds = {}
+  for i, (owner, kind) in enumerate(zip(owners, layers, strict=True)):
+    if type(owner) is not int or not nonblank(kind) or (not folded and owner != i):
+      return False
+    if owner not in kinds and owner != len(kinds):
+      return False
+    if kinds.setdefault(owner, kind) != kind:
+      return False
+  return True
+
+
+def backed_geometry(case: dict, row: dict) -> bool:
+  """Bind public request tensors, layer ownership and cache measurements on filtered reads."""
   if case["cohort"] != "public":
     return True
-  mode = row["profile"].get("mode")
+  direct_map = row["group"] == "layers"
+  mode = "decode" if direct_map else row["profile"].get("mode")
   if mode not in ("prefill", "decode") or (row["group"] == "cache" and mode != "decode"):
     return False
   request = PUBLIC_REQUESTS[1 if mode == "decode" else 0]
@@ -539,13 +560,13 @@ def backed_ports(case: dict, row: dict) -> bool:
   scope = dict(request, dtype=dtype)
   trace = "/components/0/traces/0/" if mode == "decode" else "/components/0/traces/1/"
 
-  def read(group, key, unit, path, source, *sources):
+  def read(group, key, unit, path, source, *sources, profile=scope):
     hits = [
       c
       for c in case["cells"]
       if c["group"] == group
       and c["field"] == key
-      and (group != "trace" or c["profile"].get("mode") == mode)
+      and (group != "trace" or c["profile"].get("mode") == profile["mode"])
     ]
     if len(hits) != 1:
       return None
@@ -553,7 +574,7 @@ def backed_ports(case: dict, row: dict) -> bool:
     checks = cell.get("comparisons")
     if (
       cell["component"] != "text"
-      or not _same_value(cell["profile"], scope if group in ("cache", "trace") else {}, "")
+      or not _same_value(cell["profile"], profile if group in ("cache", "trace") else {}, "")
       or cell["status"] != "verified"
       or cell.get("reason")
       or cell.get("unit") != unit
@@ -572,7 +593,7 @@ def backed_ports(case: dict, row: dict) -> bool:
     ):
       return None
     if key == "dtype" and not any(
-      {"component": "text", "kind": kind, "locator": locator, "mode": mode}
+      {"component": "text", "kind": kind, "locator": locator, "mode": profile["mode"]}
       in checks[0]["evidence"]["sources"]
       for kind, locator in (("config", "dtype"), ("config", "torch_dtype"), ("fallback", "dtype"))
     ):
@@ -598,7 +619,7 @@ def backed_ports(case: dict, row: dict) -> bool:
   ports = {
     k: read("trace", k, "tensors", trace + k, "GraphIR", {"kind": "graph", "locator": k})
     for k in ("inputs", "outputs")
-    if mode == "decode" or k == field
+    if not direct_map and (mode == "decode" or k == field)
   }
   if row["group"] == "trace":
     tensors = ports[field]
@@ -638,27 +659,35 @@ def backed_ports(case: dict, row: dict) -> bool:
     None,
     {"kind": "graph", "locator": "layer_folding"},
   )
-  folded = read(
-    "trace",
-    "folded",
-    "boolean",
-    trace + "folded",
-    "/components/0/layers",
-    {"kind": "graph", "locator": "layer_folding.folded"},
-  )
-  if not (
-    type(depth) is int
-    and depth > 0
-    and isinstance(owners, list)
-    and len(owners) == depth
-    and all(type(i) is int for i in owners)
-    and list(dict.fromkeys(owners)) == list(range(len(set(owners))))
-    and type(folded) is bool
-    and (folded or owners == list(range(depth)))
-    and isinstance(layers, list)
-    and len(layers) == depth
+
+  def folding(path, profile):
+    return read(
+      "trace",
+      "folded",
+      "boolean",
+      path + "folded",
+      "/components/0/layers",
+      {"kind": "graph", "locator": "layer_folding.folded"},
+      profile=profile,
+    )
+
+  folded = folding(trace, scope)
+  if (
+    not isinstance(layers, list)
+    or not isinstance(owners, list)
+    or not valid_layer_map(depth, owners, layers, folded)
   ):
     return False
+  if direct_map:
+    prefill = PUBLIC_REQUESTS[0]
+    precision = trace_dtype(case, prefill)
+    prompt = dict(prefill, dtype=precision)
+    path = "/components/0/traces/1/"
+    return (
+      precision in _CACHE_BYTES
+      and read("trace", "dtype", "dtype", path + "dtype", "GraphIR", profile=prompt) == precision
+      and folding(path, prompt) is folded
+    )
   inputs, outputs = ports["inputs"], ports["outputs"]
   if not isinstance(inputs, list) or not isinstance(outputs, list):
     return False
@@ -856,9 +885,10 @@ def view(
         or (
           (
             row["group"] == "cache"
+            or (row["group"] == "layers" and row["field"] == "representative")
             or (row["group"] == "trace" and row["field"] in ("inputs", "outputs"))
           )
-          and not backed_ports(case, row)
+          and not backed_geometry(case, row)
         )
         or (
           row["group"] == "runtime"

@@ -1920,6 +1920,56 @@ def test_public_request_ports(mode, field):
   assert view(data, **opts) == clean
 
 
+@pytest.mark.parametrize("folded", [True, False])
+def test_public_layer_map(folded):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  case = data["cases"][0]
+  case["cells"] = [
+    r for r in case["cells"] if r["group"] != "cache" and r["field"] not in ("inputs", "outputs")
+  ]
+  owners = [0, 1, 0 if folded else 2]
+  replace_cache_value(cells, "representative", owners)
+  replace_cache_value(cells, "folded", folded)
+  for key in ("dtype", "folded"):
+    row = deepcopy(cells[key])
+    row["profile"] = dict(matrix.PUBLIC_REQUESTS[0], dtype="bfloat16")
+    check = row["comparisons"][0]
+    check["pointer"] = "/components/0/traces/1/" + key
+    if key == "dtype":
+      check["evidence"]["sources"][0]["mode"] = "prefill"
+    case["cells"].append(row)
+    cells["prefill_" + key] = row
+  opts: dict = {
+    "model": "org/a",
+    "field": "representative",
+    "require_field": ["layers.representative"],
+  }
+  clean = view(data, **opts)
+  assert not clean["failures"]
+  for key, value in (
+    ("representative", [1, 0, 1]),
+    ("representative", [0, 0, 1]),
+    ("representative", [0, True, 0]),
+    ("num_hidden_layers", 2),
+    ("folded", not folded),
+    ("prefill_folded", not folded),
+    ("prefill_folded", int(folded)),
+  ):
+    old = cells[key]["comparisons"][0]["observed"]
+    replace_cache_value(cells, key, value)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+    replace_cache_value(cells, key, old)
+  for key in ("prefill_folded", "folded", "num_hidden_layers", "layer_types"):
+    case["cells"].remove(cells[key])
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+    case["cells"].append(cells[key])
+  assert view(data, **opts) == clean
+
+
 def measured_compute(key, value, unit, kind, locator):
   pointer = "/components/0/traces/1/compute/" + key
   source = {"kind": kind, "locator": locator}

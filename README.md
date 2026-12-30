@@ -1294,6 +1294,12 @@ batch and token and match the verified vocabulary width. The reader
 allows floating logits even when a BF16 model returns FP32. Replay
 the original graphs to verify the exact output precision.
 
+For [public layer maps](calibration/verification.md#t887-results),
+`layers.representative` checks both folding flags, the declared depth
+and the layer schedule. Unfolded layers own their own state. Reused
+indices must map to the same layer type. Distinguishing representatives
+of the same type still needs the original graph and model.
+
 For [public cache fields](calibration/verification.md#t884-results), even a
 single-field query uses the verified depth, layer types, representative
 indices and paired decode tensors. For example, inspect the per-sequence

@@ -28214,3 +28214,43 @@ Repeating T884 and T885 kept all 345 cache fields and the same 333
 replay differences on edited copies. The latest 146 matrix tests
 replace the earlier entries in the T885 groups. All 4,310 collected
 Python IDs passed per build. Both Pyright runs and Ruff passed.
+
+### T887 results
+
+At febb201 a first owner of one instead of zero passed all 69
+direct public map queries per build. The same edit failed all 69
+cache layout queries. Both `test_public_layer_map` controls failed
+before sharing the layer checks. Direct reads now require agreement
+between the prefill and decode folding flags. A representative
+can recur only with the same layer type. No port or cache total
+is needed to verify these properties.
+
+On both builds of T773, T867, T880 and the T885 replay run
+`--group layers --field representative --require-field layers.representative`
+for each native pass separately. Each matrix retained all 67 folded
+and two unfolded results even after removing the tensor and cache
+cells. Changing the first index to one, a boolean or a negative
+number or truncating the list rejected 276 edits. Flipping each
+folding flag, substituting its integer value or removing the
+comparison rejected 414 more. Restored reports matched exactly.
+
+Both builds repeated the T884 and T886 queries and the comparison
+of original and edited native cells. The 148 final matrix tests
+replace the earlier matrix group. The combined T885 regression logs
+now cover all 4,312 collected IDs per build exactly once. The
+93 Rust tests were unchanged. Both Pyright runs and the Ruff checks
+passed. The [T885 coverage and limitations](#t885-results) remain.
+
+#### Priorities after T887
+
+1. Check for new independent evidence at the pinned revisions before
+   expanding the reader. The same 450 compute claims still need
+   measured operator work or a more complete independent count.
+   Keep the 26 other open fields separate. Recheck the T763 batched
+   profiles if the upstream RWKV implementation or meta counters
+   change.
+2. Preserve original graph replay for coordinated substitutions,
+   exact logits precision and distinctions between layers with
+   the same schedule label. The matrix can establish internal
+   consistency only. On a framework update rerun T879 and T885
+   within each matching build before comparing versions.

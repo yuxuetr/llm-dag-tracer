@@ -74,6 +74,14 @@ SEPARATE_QKV_FAMILIES = frozenset(
 ROTARY_GRIDS = ("default", "llama3", "dynamic", "yarn", "longrope")
 
 
+def gemma_rotary_span(denominator: int, head_dim: int) -> int:
+  """Each even index below the frequency denominator rotates two channels."""
+  span = denominator + denominator % 2
+  if not 0 < span <= head_dim:
+    raise ValueError("invalid RecurrentGemma rotary span")
+  return span
+
+
 def rotary_factors(params: dict, limit: int | None) -> tuple[float, float]:
   """Return the extension ratio and the multiplier applied to both trigonometric outputs."""
   kind = params.get("rope_type", "default")
@@ -711,6 +719,8 @@ class _Paths:
     if not width or factor is None or type(factor) not in (int, float) or not 0 < factor <= 1:
       raise ValueError("invalid partial rotary factor")
     size = int(width * factor)
+    if self.family == "recurrent_gemma":
+      size = gemma_rotary_span(size, width)
     if (
       not size
       or size % 2

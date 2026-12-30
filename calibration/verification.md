@@ -27346,3 +27346,26 @@ count. Increasing a past convolution width, a present value width
 or fixed bytes produced 30 failures, all restored exactly. When
 depth was missing the fixed-byte edit was detected by the full
 module comparison independently of the raw row.
+
+### T861 results
+
+On both [T854 builds](#t854-results), four new tests failed
+before implementation. Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k 'gemma_odd or gemma_attention'`.
+All 25 selected checks passed per build. Verify prefill and
+decode with head width 14, two KV heads and partial factor 0.5.
+The graph checks eight rotated channels and six unchanged channels.
+The CPU reference also checks the denominator seven. Replacing
+it with eight leaves the grid length unchanged but fails the
+frequency check. A changed source factor, a different physical
+span and an over-wide rotation each fail their respective checks.
+
+Repeat [T833](#t833-results) with
+`check_attention(kv, length, head_dim=width)` for widths 10 and 14,
+KV counts 1, 2, 4 and lengths 3, 5, 8. For an odd denominator d,
+the FP64 complex reference uses the equivalent base
+`theta ** ((d + 1) / d)` over d + 1 physical channels. Each width
+passed 135 checks per build including retained KV, masks and both
+residual paths through the first block. Maximum absolute errors
+were 1.108e-6 and 9.211e-7 respectively. Repeating the T859 Rust
+controls with width 14 also accepted ten clean comparisons and
+rejected 30 edits per build.

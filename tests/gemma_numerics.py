@@ -656,11 +656,15 @@ def attention_reference(model, ids: Tensor, positions: Tensor, mask: Tensor, sta
   hidden = model.model.embed_tokens.weight[ids] * cfg.hidden_size**0.5
   x = rms(hidden, cfg.rms_norm_eps) * (1 + layer.temporal_pre_norm.weight)
   width = cfg.head_dim
-  size = int(width * cfg.rope_parameters["partial_rotary_factor"])
+  denominator = int(width * cfg.rope_parameters["partial_rotary_factor"])
+  size = 2 * len(range(0, denominator, 2))
+  # The complex reference divides powers by the physical half-width.
+  # Convert the base so its exponents still use the unrounded denominator.
+  theta = cfg.rope_parameters["rope_theta"] ** (size / denominator)
 
   def head(projection):
     values = project(projection, x).unflatten(-1, (-1, width)).transpose(1, 2)
-    prefix = rotate(values[..., :size], positions, cfg.rope_parameters["rope_theta"])
+    prefix = rotate(values[..., :size], positions, theta)
     return torch.cat((prefix, values[..., size:]), -1)
 
   q, k = head(attn.q_proj), head(attn.k_proj)
@@ -685,12 +689,14 @@ def attention_reference(model, ids: Tensor, positions: Tensor, mask: Tensor, sta
   }
 
 
-def attention_inputs(kv: int, length: int):
+def attention_inputs(kv: int, length: int, head_dim: int | None = None):
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(833)
     cfg = tiny_config("recurrent_gemma")
     cfg.block_types, cfg.num_hidden_layers = ["attention", "recurrent"], 2
     cfg.num_key_value_heads, cfg.attention_window_size = kv, 6
+    if head_dim is not None:
+      cfg.head_dim = head_dim
     cfg.attention_bias = True
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="sdpa").eval()
     layer = model.model.layers[0]
@@ -707,9 +713,9 @@ def attention_inputs(kv: int, length: int):
 
 
 @torch.no_grad()
-def check_attention(kv: int, length: int) -> dict[str, float]:
+def check_attention(kv: int, length: int, *, head_dim: int | None = None) -> dict[str, float]:
   """Compare native SDPA and its persistent cache against full-prefix grouped attention."""
-  model, ids, mask, positions = attention_inputs(kv, length)
+  model, ids, mask, positions = attention_inputs(kv, length, head_dim)
   layer = model.model.layers[0]
   frozen = deepcopy(model).double()
   cache = DynamicCache(config=model.config)

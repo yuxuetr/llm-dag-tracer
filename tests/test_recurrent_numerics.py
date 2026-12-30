@@ -1113,3 +1113,50 @@ def test_gemma_greedy_window_shared_fault(monkeypatch):
   monkeypatch.setattr(n, "gemma_states", truncated)
   with pytest.raises(n.NumericalConflict, match="prefill.value_2"):
     n.check_greedy(64, 8, 77, window=6)
+
+
+@pytest.mark.parametrize("width", [10, 14])
+def test_gemma_odd_frequency_grid(width):
+  from gemma_numerics import check_attention
+
+  errors = check_attention(2, 8, head_dim=width)
+  assert len(errors) == 15 and max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_gemma_odd_rotary_span(mode):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.head_dim, cfg.num_key_value_heads = 14, 2
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(cfg, mode=mode, batch_size=2, seq_len=6, cache_len=7, enrich=False)
+  assert check_paths(graph)["qkv_rope"] == "match"
+  assert verify.attention_geometry(model, graph) == "gqa"
+  assert verify._gemma_attention_fields(model.model, model.config)["head_dim"][0] == 14
+  owner = model.model.layers[2].temporal_block
+  grid = owner.rotary_emb
+  bins = torch.tensor([0, 2, 4, 6], dtype=torch.float32)
+  grid.inv_freq = cfg.rope_parameters["rope_theta"] ** (-bins / 8)
+  with pytest.raises(ValueError, match="inverse frequencies"):
+    verify.attention_geometry(model, graph)
+  grid.inv_freq = cfg.rope_parameters["rope_theta"] ** (-bins / 7)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  # Same tensor span and a different denominator must fail the source check.
+  assert graph.model.rope_scaling is not None
+  graph.model.rope_scaling["partial_rotary_factor"] = 8 / 14
+  with pytest.raises(ValueError, match="rotary factor"):
+    verify.attention_geometry(model, graph)
+  graph.model.rope_scaling["partial_rotary_factor"] = 6 / 14
+  assert check_paths(graph)["qkv_rope"] == "mismatch"
+  cfg = model.config
+  cfg.head_dim = 13
+  cfg.rope_parameters["partial_rotary_factor"] = 1.0
+  owner.head_dim = 13
+  owner.scaling = 13**-0.5
+  with pytest.raises(ValueError, match="rotary span"):
+    verify._gemma_attention_fields(model.model, cfg)

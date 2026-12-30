@@ -1025,6 +1025,13 @@ override that value. The verifier checks it against the module's
 projections, scaling and KV history. Grouped recurrent gates use
 `lru_width / num_attention_heads` independently.
 
+For RecurrentGemma's default partial rotary embedding, let
+`d = int(head_dim * partial_rotary_factor)`. Frequencies use the
+even indices below `d` divided by `d`. The physical prefix spans
+`2 * ceil(d / 2)` channels and must fit the head. With head width 14
+and factor 0.5 the exponent denominator is seven, the rotated prefix
+has eight channels and the last six channels pass through.
+
 For Qwen2-Audio text, request `--require-field effective.hidden_size`
 and `--require-field effective.num_hidden_layers` when the nested Qwen2
 declaration omits both. The locked verifier reads width from the input

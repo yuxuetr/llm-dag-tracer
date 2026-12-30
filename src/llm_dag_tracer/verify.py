@@ -49,6 +49,7 @@ from llm_dag_tracer.semantics import (
   attention_module,
   attention_output_name,
   check_paths,
+  gemma_rotary_span,
   rotary_factors,
   weight_at_call,
 )
@@ -1979,20 +1980,19 @@ def _gemma_attention_fields(stack, cfg) -> dict:
       continue
     attn = layer.temporal_block
     rotary = getattr(attn, "rotary_emb", None)
-    width = int(dim * params.get("partial_rotary_factor", 1.0))
+    factor = params.get("partial_rotary_factor", 1.0)
+    if type(dim) is not int or type(factor) not in (int, float) or not 0 < factor <= 1:
+      raise ValueError(f"layer {i}: invalid RecurrentGemma rotary dimensions")
+    width = gemma_rotary_span(int(dim * factor), dim)
     if (
       not 0 < kv <= heads
       or heads % kv
-      or type(dim) is not int
-      or dim <= 0
       or attn.scaling != dim**-0.5
       or attn.layer_idx != i
       or attn.num_attention_heads != heads
       or attn.num_key_value_heads != kv
       or attn.num_key_value_groups != heads // kv
       or attn.head_dim != dim
-      or not 0 < width <= dim
-      or width % 2
       or rotary is None
       or rotary in owners
       or type(rotary).__name__ != "RecurrentGemmaRotaryEmbedding"
@@ -3993,13 +3993,23 @@ def _check_olmo3_rotary(model, graph: GraphIR) -> None:
         raise ValueError(error)
 
 
-def _rotary_grid(params: dict, width: int, limit: int | None, end: int, error: str):
+def _rotary_grid(
+  params: dict,
+  width: int,
+  limit: int | None,
+  end: int,
+  error: str,
+  *,
+  denominator: int | None = None,
+):
   """Compute the initial and effective grids independently of the framework buffers."""
   import torch
 
   kind = params["rope_type"]
   if kind not in ROTARY_GRIDS or width <= 0 or width % 2:
     raise ValueError(f"{error} grid")
+  if denominator is not None and (kind != "default" or denominator not in (width, width - 1)):
+    raise ValueError(f"{error} frequency denominator")
   ratio, scale = rotary_factors(params, limit)
 
   def number(key: str) -> float:
@@ -4011,7 +4021,7 @@ def _rotary_grid(params: dict, width: int, limit: int | None, end: int, error: s
   theta = number("rope_theta")
   with torch.device("cpu"):
     bins = torch.arange(width // 2, dtype=torch.float64)
-    frequencies = theta ** (-bins * (2 / width))
+    frequencies = theta ** (-bins * (2 / (denominator or width)))
     if kind == "llama3":
       low, high = number("low_freq_factor"), number("high_freq_factor")
       factor, context = number("factor"), params.get("original_max_position_embeddings")
@@ -4088,7 +4098,13 @@ def _check_rotary_reference(
       raise ValueError(f"{error} LongRoPE generation limit")
   length = graph.trace.seq_len
   end = graph.trace.cache_len + 1 if graph.trace.mode == "decode" else length
-  initial, frequencies, scale = _rotary_grid(params, width, limit, end, error)
+  denominator = None
+  if cfg.model_type == "recurrent_gemma":
+    denominator = width
+    width = gemma_rotary_span(denominator, cfg.head_dim)
+  initial, frequencies, scale = _rotary_grid(
+    params, width, limit, end, error, denominator=denominator
+  )
   scaling = {k: v for k, v in params.items() if v is not None}
   if not layer_type and kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
     scaling = None
@@ -4826,7 +4842,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     freq = getattr(getattr(model.model, "rotary_emb", None), "inv_freq", None)
     if (
       not rotary_width
-      or rotary_width % 2
+      or (not gemma and rotary_width % 2)
       or (not gemma and (freq is None or freq.shape != (rotary_width // 2,)))
     ):
       raise ValueError("wrong partial rotary width or frequency buffer")

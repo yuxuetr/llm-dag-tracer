@@ -124,6 +124,15 @@ def control_graphs(raw, graphs):
   ]
 
 
+def unchanged_graphs(key, graphs, pair):
+  for before, after in zip(graphs, pair, strict=True):
+    if before.edges != after.edges or any(
+      (a.op, a.namespace, a.attrs, a.outputs) != (b.op, b.namespace, b.attrs, b.outputs)
+      for a, b in zip(before.nodes, after.nodes, strict=True)
+    ):
+      raise ValueError(f"unexpected graph change for /{key}")
+
+
 def retained(raw, model, graphs, names, observe):
   original = observe(raw, model, graphs)
   rows = {}
@@ -141,12 +150,7 @@ def retained(raw, model, graphs, names, observe):
     compare = key in MIXER_EXTRAS or type(model).__name__ in ATTENTION_EXTRAS
     pair = control_graphs(changed, graphs) if key in MAMBA_EXTRAS or compare else graphs
     if compare:
-      for before, after in zip(graphs, pair, strict=True):
-        if before.edges != after.edges or any(
-          (a.op, a.namespace, a.attrs, a.outputs) != (b.op, b.namespace, b.attrs, b.outputs)
-          for a, b in zip(before.nodes, after.nodes, strict=True)
-        ):
-          raise ValueError(f"unexpected graph change for /{key}")
+      unchanged_graphs(key, graphs, pair)
     actual = observe(changed, alternate, pair)
     if not verify._same_value(original, actual, ""):
       raise ValueError(f"unexpected effect of /{key}")
@@ -1044,3 +1048,78 @@ def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
       "checks": {"layers": {"observed": len(model.model.layers), "status": "verified"}},
     }
   return {"checks": {}, "selectors": {}}
+
+
+def parallel_plans(model, key: str) -> tuple[dict, dict]:
+  from transformers.distributed.configuration_utils import DistributedConfig
+
+  def plans(tp, ep):
+    return model._resolve_parallel_plans(DistributedConfig(tp_size=tp, ep_size=ep))
+
+  if any(plans(1, 1)):
+    raise ValueError("unexpected single-rank sharding")
+  tp, ep, fsdp = plans(2, 1)
+  layers = model.model.layers
+  if ep or fsdp or not layers or len(layers) != model.config.num_hidden_layers:
+    raise ValueError("wrong TP model or plan")
+  for i, layer in enumerate(layers):
+    query = "q_proj" if getattr(layer.self_attn, "q_proj", None) is not None else "q_b_proj"
+    for name, style in ((query, "colwise"), ("o_proj", "rowwise")):
+      owner = f"model.layers.{i}.self_attn.{name}"
+      if tp.get(owner) != style or tp.get(owner + ".weight") != style:
+        raise ValueError(f"wrong tensor parallel plan for {owner}")
+  if key == "ep_size":
+    dense, ep, fsdp = plans(2, 2)
+    expected = {}
+    for i in range(model.config.first_k_dense_replace, len(layers)):
+      owner = f"model.layers.{i}.mlp.experts"
+      expected[owner] = "ep_dispatch_experts"
+      for proj in ("gate_up_proj", "down_proj"):
+        expected[f"{owner}.{proj}"] = "grouped_gemm"
+    if dense != tp or not expected or ep != expected or fsdp:
+      raise ValueError("incomplete expert parallel plan")
+  return tp, ep
+
+
+def parallel_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
+  """Compare two explicit planning inputs without inferring a historical world size."""
+  checks = {}
+  for key in ("pretraining_tp", "ep_size"):
+    if key not in raw:
+      continue
+    value = raw[key]
+    if (
+      type(value) is not int
+      or value not in (1, 2)
+      or not verify._same_value(value, getattr(model.config, key, None), "")
+    ):
+      raise ValueError(f"unexpected /{key} declaration")
+    if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
+      raise ValueError("missing parallel control graph")
+    control = 3 - value
+    edited = dict(raw, **{key: control})
+    alternate = full_model(edited).eval()
+    if not verify._same_value(control, getattr(alternate.config, key, None), ""):
+      raise ValueError(f"lost /{key} control")
+    tp, ep = parallel_plans(model, key)
+    if (tp, ep) != parallel_plans(alternate, key):
+      raise ValueError(f"parallel plan changed with /{key}")
+
+    def parameters(task):
+      return {k: (v.shape, v.dtype) for k, v in task.named_parameters()}
+
+    if parameters(model) != parameters(alternate):
+      raise ValueError(f"parameter layout changed with /{key}")
+    unchanged_graphs(key, graphs, control_graphs(edited, graphs))
+    checks[key] = {
+      "source": "/" + key,
+      "status": "unresolved",
+      "value": value,
+      "control": control,
+      "tp_rules": len(tp),
+      "ep_rules": len(ep),
+      "reason": "training_partition_unknown"
+      if key == "pretraining_tp"
+      else "deployment_topology_unknown",
+    }
+  return {"checks": checks}

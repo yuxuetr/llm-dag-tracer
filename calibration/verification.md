@@ -25554,3 +25554,46 @@ Changing a zero to false, removing the control, dropping the archived
 scale dtype or promoting the observation to storage or inference
 fails. All 45,932 archived V3.2 scale tensors have F32 headers.
 Their values and the original quantization procedure remain unknown.
+
+### T810 results
+
+Run `python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --parallel-plans > plans.json` and
+`python -m pytest -q tests/test_parallel_fields.py` on both
+[T807 builds](#t807-results). The diagnostic succeeds when all 14
+declarations are present and explicitly unresolved. The two new
+plan tests failed before implementation. Both builds then passed
+all three tests with Gloo on the loopback interface. In a sandbox
+that denies listener sockets, only the two-process test skips.
+
+Changing one declaration between 1 and 2 preserves the typed value
+on the constructed config and leaves parameter names, dtypes and
+shapes, paired paths and concrete plans unchanged. This holds for
+the 11 pretraining_tp and three ep_size rows in [T805](#priorities-after-t805).
+The single-rank plan is empty. Explicit DistributedConfig TP=2,
+EP=1 yields the following concrete module and parameter rule counts.
+
+| Rows | TP rules per release |
+| --- | ---: |
+| 1 | 228 |
+| 9, 14, 15 | 858 |
+| 10, 18 | 452 |
+| 12, 13 | 844, 382 |
+| 16, 17, 19 | 424, 340, 508 |
+| 59 | 1,120 |
+| 67, 68 | 256, 312 |
+
+Check the real query and output projections in every layer. The
+upstream TP template warns about an unused alternative q_proj or
+q_b_proj rule on some DeepSeek configurations. A field can exist
+with a null module. The checker requires the live projection.
+
+Holding TP at 2 and switching DistributedConfig EP from 1 to 2
+adds 58 dispatch and 116 grouped bank rules per DeepSeek decoder
+(rows 9, 14, 15). With a two-rank CPU mesh, use the installed
+apply_expert_parallelism on each of those three full models for
+each value of model.config.ep_size. Replace only the two routed
+expert banks per layer with synthetic [256, 1, 1] ID tensors. Each
+of 696 bank instances gave IDs 0–127 on rank 0 and 128–255 on rank 1
+after subtracting its bank offset. Removing one projection rule
+fails. No token dispatch, distributed forward, training partition
+or publisher serving setup is inferred from the assignment.

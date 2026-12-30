@@ -9,7 +9,7 @@ from pathlib import Path
 
 import transformers
 from config_inventory import pinned_cases, read_config
-from decoder_fields import decoder_fields
+from decoder_fields import decoder_fields, parallel_fields
 from generation_fields import generation_fields
 from generative_cohort import PUBLIC_REQUESTS
 from huggingface_hub.constants import HF_HUB_CACHE
@@ -343,6 +343,13 @@ if __name__ == "__main__":
     help="check decoder controls against the original modules and paired paths",
   )
   scope.add_argument(
+    "--parallel-plans",
+    dest="inspect",
+    action="store_const",
+    const=parallel_fields,
+    help="contrast release declarations with explicitly requested sharding plans",
+  )
+  scope.add_argument(
     "--requests",
     dest="inspect",
     action="store_const",
@@ -404,6 +411,9 @@ if __name__ == "__main__":
   print(json.dumps(result, allow_nan=False, sort_keys=True))
   if args.compute:
     raise SystemExit(0)  # Successful replay leaves the overall FLOP claims partial or unknown.
+  if args.inspect is parallel_fields:
+    # This diagnostic never establishes training or serving topology.
+    raise SystemExit(int(result["counts"] != {"unresolved": 14}))
   if args.inspect is request_profiles:
     raise SystemExit(int(result["counts"] != {"verified": 143}))
   if args.inspect is decoder_fields:

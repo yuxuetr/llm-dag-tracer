@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P612–P616](#p612p616-design-and-acceptance) — **1/5 tasks complete** (T863–T867).
+[P612–P616](#p612p616-design-and-acceptance) — **2/5 tasks complete** (T863–T867).
 
 [P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
@@ -5733,9 +5733,9 @@ independent and make no protocol or external model changes.
 
 ## P613 — Isolate prior convolution history
 
-**Progress** — **0/1 engine tasks complete** (T864). **P0**
+**Progress** — **1/1 engine tasks complete** (T864). **P0**
 
-- [ ] **T864** *(TODO)* T863. Repeat the five T860 interventions on reversed prompts. Compare all 27 state and logit tensors with fresh generation. Check decision and timing agreement independently. Reject missing or damaged controls.
+- [x] **T864** *(DONE)* T863. Repeat the five T860 interventions on reversed prompts. Compare all 27 state and logit tensors with fresh generation. Check decision and timing agreement independently. Reject missing or damaged controls. — Both builds reproduced all 270 T860 comparisons. All convolution tails cleared together restored exact generation. Nine faults were detected. [T864](calibration/verification.md#t864-results).
 
 ## P614 — Check batch transitions after long prompts
 

@@ -3,7 +3,10 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P546–P549](#p546p549-design-and-acceptance) — **3/4 tasks complete** (T797–T800).
+[P546–P549](#p546p549-design-and-acceptance) — **4/4 tasks complete** (T797–T800).
+[T800 results](calibration/verification.md#t800-results) — Six inputs classified on Falcon-40B
+and DeepSeek V2 Lite. 30 remain across 20 releases. See the
+[next priorities](calibration/verification.md#priorities-after-t800).
 
 [P541–P545](#p541p545-design-and-acceptance) — **5/5 tasks complete** (T792–T796).
 [T796 results](calibration/verification.md#t796-results) — 12 inputs classified on Bamba,
@@ -4945,9 +4948,9 @@ tests, offline regressions and replay with both Transformers builds.
 
 ## P549 — Reconcile the six reviewed declarations
 
-**Progress** — **0/1 engine tasks complete** (T800). **P1**
+**Progress** — **1/1 engine tasks complete** (T800). **P1**
 
-- [ ] **T800** *(TODO)* T798–T799. Replay the frozen and regenerated matrices on both builds. Challenge identities, requests, selectors and control details. Recount distinct pointers, compare unrelated releases and record remaining priorities.
+- [x] **T800** *(DONE)* T798–T799. Replay the frozen and regenerated matrices on both builds. Challenge identities, requests, selectors and control details. Recount distinct pointers, compare unrelated releases and record remaining priorities. — 291 observations agree. Both builds rejected 5,057 edits. 30 inputs remain across 20 releases. [T800](calibration/verification.md#t800-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

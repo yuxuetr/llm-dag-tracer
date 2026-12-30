@@ -7,6 +7,8 @@ generative model verification, then completeness and breadth.
 
 [P597](#p597--correct-recurrentgemma-parameter-roles) — **1/1 tasks complete** (T848).
 
+[P598](#p598--require-supported-defaults-in-locked-replay) — **0/1 tasks complete** (T849).
+
 [P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
 [P590](#p590--require-connected-bias-operands) — **1/1 tasks complete** (T841).
@@ -5532,6 +5534,19 @@ block and MLP classes. Check the actual owners without classifying
 an arbitrary temporal block as an attention module.
 
 - [x] **T848** *(DONE)* T845–T846. Bind temporal parameters to their owners and reconcile dense, attention, recurrent, norm, embedding and output subtotals against independent formulas. Preserve unique totals, tied weights and unrelated classes. Recheck old reports. — Both builds passed 18 controls. All three Rust export pairs kept their unique totals and matched the independent inventory. [T848](calibration/verification.md#t848-results).
+
+## P598 — Require supported defaults in locked replay
+
+**Progress** — **0/1 engine tasks complete** (T849). **P0**
+
+Run before T847. In both builds at 9139c82, changing the observed
+default activation to relu passed strict verification with and
+without the pinned graphs. The independent comparison exists in
+the matrix but the locked verifier does not request it. Reuse the
+existing effective rows. Avoid claiming inactive attention settings
+or replacing the missing declaration.
+
+- [ ] **T849** *(TODO)* T845–T848. Check module-backed RecurrentGemma defaults in locked replay. Reject changed and missing values with and without the graph pair. Preserve explicitly declared fields and inactive attention cases.
 
 ## P596 — Reconcile the native and architecture audit
 

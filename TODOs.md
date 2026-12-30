@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P618–P622](#p618p622-design-and-acceptance) — **2/5 tasks complete** (T869–T873).
+[P618–P622](#p618p622-design-and-acceptance) — **3/5 tasks complete** (T869–T873).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5807,9 +5807,9 @@ release credit for synthetic inputs.
 
 ## P620 — Replay odd grids in reduced precision
 
-**Progress** — **0/1 engine tasks complete** (T871). **P0**
+**Progress** — **1/1 engine tasks complete** (T871). **P0**
 
-- [ ] **T871** *(TODO)* T869. Extend T838 to the T861 grid in FP16 and BF16. Check frequency rounding, rotated prefix, untouched suffix, SDPA and retained KV. Report local and full-prefix drift separately and reject single faults.
+- [x] **T871** *(DONE)* T869. Extend T838 to the T861 grid in FP16 and BF16. Check frequency rounding, rotated prefix, untouched suffix, SDPA and retained KV. Report local and full-prefix drift separately and reject single faults. — Each build reproduced 864 same-dtype checks exactly. All 756 FP64 comparisons exceeded the unchanged FP32 tolerance. [T871](calibration/verification.md#t871-results).
 
 ## P621 — Check staggered EOS on successive calls
 

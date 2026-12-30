@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P592–P596](#p592p596-design-and-acceptance) — **2/5 tasks complete** (T843–T847).
+[P592–P596](#p592p596-design-and-acceptance) — **3/5 tasks complete** (T843–T847).
 
 [P597](#p597--correct-recurrentgemma-parameter-roles) — **0/1 tasks complete** (T848).
 
@@ -5511,9 +5511,9 @@ RWKV on a new upstream version or a changed frozen replay.
 
 ## P594 — Verify RecurrentGemma dense defaults and ownership
 
-**Progress** — **0/1 engine tasks complete** (T845). **P1**
+**Progress** — **1/1 engine tasks complete** (T845). **P1**
 
-- [ ] **T845** *(TODO)* T844. Audit offline pins. Check the official dense projection shapes, biases, distinct ownership, activation, RMS epsilon and schedule. Require inventory evidence for inactive experts. Keep raw and effective fields separate.
+- [x] **T845** *(DONE)* T844. Audit offline pins. Check the official dense projection shapes, biases, distinct ownership, activation, RMS epsilon and schedule. Require inventory evidence for inactive experts. Keep raw and effective fields separate. — Twelve fields and eight owner faults passed on both builds. No immutable public pin was found. [T845](calibration/verification.md#t845-results).
 
 ## P595 — Bind KV and partial rotary defaults to active layers
 

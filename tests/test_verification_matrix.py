@@ -1028,6 +1028,27 @@ def test_gemma_compute_replay(mode, kernel, fold, history):
   assert matrix.expanded_products(model, graph) == expanded
 
 
+@pytest.mark.parametrize("blocks", [["recurrent"], ["recurrent", "attention"]])
+def test_gemma_runtime_matrix(blocks):
+  from recurrent_numerics import tiny_config
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = blocks
+  cfg.num_key_value_heads = 1
+  cfg.tie_word_embeddings = False
+  raw, doc, _, graphs = causal_capture(
+    dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"])
+  )
+  rows = list(matrix.runtime_cells(json.loads(raw), doc, graphs))
+  paths = {(r["field"], r["profile"]["mode"]): r for r in rows if r["group"] == "paths"}
+  assert paths["recurrent_gemma_prefill", "prefill"]["status"] == "verified"
+  assert paths["recurrent_gemma_state", "decode"]["status"] == "verified"
+  attention = [row for (key, _), row in paths.items() if key == "attention_geometry"]
+  assert len(attention) == (2 if "attention" in blocks else 0)
+  for row in attention:
+    assert row["status"] == "verified" and row["comparisons"][0]["observed"] == "mqa"
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 

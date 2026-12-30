@@ -23,6 +23,62 @@ def tiny(family):
   }
 
 
+@pytest.mark.parametrize("fold", [False, True])
+@pytest.mark.parametrize("blocks", [["recurrent", "attention"], ["recurrent"], ["attention"]])
+def test_gemma_cache_owners(blocks, fold, monkeypatch):
+  from generative_cohort import check_cache_step
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = blocks
+  cfg.lru_width, cfg.conv1d_width, cfg.attention_window_size = 48, 2, 6
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(
+    cfg,
+    mode="decode",
+    batch_size=2,
+    cache_len=8 if fold else 3,
+    fold_layers=fold,
+    dtype="bfloat16",
+    enrich=False,
+  )
+  recurrent = cfg.layer_types.count("linear_attention")
+  clean = check_cache_step(model, graph)
+  assert clean == {
+    "layers": 4,
+    "fixed_state_bytes": recurrent * 48 * (2 + 4),
+    "total_bytes_per_token": (4 - recurrent) * 2 * 64 * 2,
+  }
+  if recurrent:
+    last = 2 if "attention" in blocks else 3
+    block = model.model.layers[last].temporal_block
+    assert block.conv1d_state is block.rg_lru.recurrent_states is None
+    native = type(block).forward
+    for fault in ("stale", "missing"):
+
+      def drop(self, x, *args, kind=fault, **kwargs):
+        before = self.conv1d_state
+        output = native(self, x, *args, **kwargs)
+        if x.size(1) == 1:
+          if kind == "missing":
+            self.rg_lru.recurrent_states = None
+          else:
+            self.conv1d_state = before
+        return output
+
+      with monkeypatch.context() as change:
+        change.setattr(type(block), "forward", drop)
+        with pytest.raises(ValueError, match="missing RecurrentGemma history|stale RecurrentGemma"):
+          check_cache_step(model, graph)
+  with monkeypatch.context() as change:
+    change.setattr(graph.summary.kv_cache, "fixed_state_bytes", clean["fixed_state_bytes"] + 1)
+    with pytest.raises(ValueError, match="fixed_state_bytes"):
+      check_cache_step(model, graph)
+  assert check_cache_step(model, graph) == clean
+
+
 def test_cache_default_and_both_overrides_use_the_same_mask():
   raw = tiny("smollm3")
   model = full_model(raw).eval()

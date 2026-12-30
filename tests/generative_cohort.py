@@ -449,19 +449,35 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
   )
   per_layer = [0] * len(owners)
   fixed = growing = 0
+  previous = {}
 
-  def compare(output, prefix, specs):
+  def compare(output, prefix, specs, gemma_cache):
     nonlocal fixed, growing
     expected = set()
     actual = {x.name: x for x in specs if x.name.startswith(prefix)}
     state = getattr(output, "state", None)
-    layers = output.cache.layers if state is None else [None] * state[0].shape[-1]
+    current = {}
+    if gemma_cache is not None:
+      from recurrent_numerics import gemma_states
+
+      # The native output carries no cache. Read each original owner before folding.
+      layers = gemma_cache.layers
+      current = gemma_states(model, gemma_cache)
+      for name, tensor in current.items():
+        if previous.get(name) is tensor:
+          raise ValueError(f"stale RecurrentGemma state {name}")
+      if prefix == "past_":
+        previous.update(current)
+    else:
+      layers = output.cache.layers if state is None else [None] * state[0].shape[-1]
     if len(layers) != len(owners):
       raise ValueError("wrong cache layer count")
     for i, layer in enumerate(layers):
       slots = {}
       if state is not None:
         slots = {f"recurrent_{owners[i]}_{j}": x[:, :, i] for j, x in enumerate(state)}
+      elif gemma_cache is not None and model.config.layer_types[i] == "linear_attention":
+        slots = {f"{kind}_{owners[i]}": current[f"{kind}_{i}"] for kind in ("conv", "recurrent")}
       else:
         if getattr(layer, "keys", None) is not None:
           for name, t in zip(names, (layer.keys, layer.values), strict=True):
@@ -512,9 +528,22 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
     # Casting also replaces floating buffers. Keep the reference inventory reusable.
     model = deepcopy(model).eval().to(dtype=getattr(torch, graph.model.dtype))
     ids = torch.ones((batch, graph.trace.cache_len), dtype=torch.long)
-    initial = model(input_ids=ids, use_cache=True)
-    compare(initial, "past_", graph.inputs)
-    kwargs = {"state": initial.state} if hasattr(initial, "state") else {"cache": initial.cache}
+    kwargs: dict = {}
+    gemma_cache = None
+    if model.config.model_type == "recurrent_gemma":
+      from transformers import DynamicCache
+
+      gemma_cache = DynamicCache(config=model.config)
+      kwargs["cache"] = gemma_cache
+      if "sliding_attention" not in model.config.layer_types:
+        kwargs["attention_mask"] = {"sliding_attention": None}
+        kwargs["position_ids"] = torch.arange(ids.size(1)).unsqueeze(0)
+    initial = model(input_ids=ids, use_cache=True, **kwargs)
+    compare(initial, "past_", graph.inputs, gemma_cache)
+    if gemma_cache is not None:
+      kwargs["position_ids"] = torch.full_like(ids[:, :1], ids.size(1))
+    else:
+      kwargs = {"state": initial.state} if hasattr(initial, "state") else {"cache": initial.cache}
     step = model(input_ids=ids[:, :1], use_cache=True, **kwargs)
     if graph.trace.seq_len != 1 or list(step.logits.shape[:2]) != [batch, 1]:
       raise ValueError("expected a single decode step")
@@ -529,7 +558,7 @@ def check_cache_step(model, graph: GraphIR) -> dict[str, int]:
         or specs[0].dtype != str(reference.dtype).split(".")[-1]
       ):
         raise ValueError(f"wrong decode {name}")
-    compare(step, "present_", graph.outputs)
+    compare(step, "present_", graph.outputs, gemma_cache)
   if fixed != summary.fixed_state_bytes:
     raise ValueError("wrong fixed_state_bytes")
   kind = (

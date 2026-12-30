@@ -762,14 +762,16 @@ def runtime_cells(config: dict, doc: dict, graphs: dict[str, bytes]):
     if config["model_type"] in _RECURRENT_FAMILIES | {"nemotron_h", "zamba"}:
       check_non_rotary(model, graph)
     arch = item["architecture"]
-    if arch.get("num_attention_heads"):
-      expected = (
-        "mla"
-        if config.get("kv_lora_rank")
-        else "mha"
-        if arch["num_attention_heads"] == arch["num_key_value_heads"]
-        else "gqa"
-      )
+    if arch.get("num_attention_heads") and not (
+      config["model_type"] == "recurrent_gemma"
+      and "sliding_attention" not in model.config.layer_types
+    ):
+      if config.get("kv_lora_rank"):
+        expected = "mla"
+      elif arch["num_attention_heads"] == arch["num_key_value_heads"]:
+        expected = "mha"
+      else:
+        expected = "mqa" if arch["num_key_value_heads"] == 1 else "gqa"
       yield observation(
         "paths",
         "attention_geometry",

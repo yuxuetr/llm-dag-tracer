@@ -26691,3 +26691,30 @@ FLOPs below are twice the independent MAC formulas.
 The conditional Softplus exponential and log1p counts each range
 from zero to W times the recurrent depth. Keep these bounds and
 the dense SDPA reference separate from the scalar subtotal.
+
+### T842 results
+
+Run `python tests/check_warnings.py -q tests/test_cache_profiles.py tests/test_verification_matrix.py -k 'gemma_cache_owners or gemma_runtime_matrix'`
+in each build. Six cache controls initially failed to access a
+returned cache or to construct an attention mask. Reuse the T822
+native state reader on a separate full-depth model. Pass an
+explicit DynamicCache, with explicit positions and an empty
+prepared sliding mask when the model has no attention. Check each
+original layer before comparing to the corresponding traced ports.
+Require replacement of all observed state objects on these builds.
+Missing state, stale convolution state and a changed fixed-byte
+total fail the checks. This is a geometry and ownership check.
+Object replacement alone cannot establish numerical freshness.
+
+The runtime matrix now leaves attention absent on purely recurrent
+stacks. A further mixed fixture with one KV head exposed an
+incorrect GQA expectation. Match MQA for multiple query heads and
+a single KV head. All eight controls passed. Both additional FP32
+MQA Rust export pairs (T834 mixed layouts) passed 42 runtime rows
+and replayed 28 compute cells per build. None of the 69 public
+captures has an MQA geometry verdict.
+
+This check runs a real native prefill before decode. The T819
+one-token cold start with unequal widths remains outside its
+verified scope. The one-token supplied history in T839 is a meta
+compute measurement with preconstructed histories.

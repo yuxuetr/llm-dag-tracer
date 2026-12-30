@@ -2982,3 +2982,68 @@ def test_full_binary_complex_rotation():
   site.namespace += "/missing"
   with pytest.raises(ValueError, match="mul.Tensor"):
     matrix.expanded_products(model, graph)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_linear_bias(capture, mode):  # noqa: F811
+  import torch
+
+  raw, _, _, graphs = capture
+  graph = matrix.GraphIR.model_validate_json(graphs[mode])
+  model = matrix.full_model(json.loads(raw))
+  clean = matrix.expanded_products(model, graph)
+  attn = model.model.layers[-1].self_attn
+  query = attn.q_proj
+  assert query.bias is not None and attn.o_proj.bias is None
+  # All parameters and MACs survive both edits. Only the functional calls differ.
+  query.forward = lambda x: torch.nn.functional.linear(x, query.weight, None)
+  with pytest.raises(ValueError, match=r"layers\.1.*q_proj.*linear"):
+    matrix.expanded_products(model, graph)
+  query.forward = lambda x: torch.nn.functional.linear(
+    input=x, weight=query.weight, bias=query.bias
+  )
+  assert matrix.expanded_products(model, graph) == clean
+  attn.o_proj.forward = lambda x: torch.nn.functional.linear(x, attn.o_proj.weight, query.bias)
+  with pytest.raises(ValueError, match=r"layers\.1.*o_proj.*linear"):
+    matrix.expanded_products(model, graph)
+  del attn.o_proj.forward, query.forward
+  site = next(n for n in graph.nodes if n.label == "q_proj")
+  shape = site.outputs[0].shape
+  shape[-2], shape[-1] = shape[-1], shape[-2]
+  with pytest.raises(ValueError, match="q_proj.*linear"):
+    matrix.expanded_products(model, graph)
+  shape[-2], shape[-1] = shape[-1], shape[-2]
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("fold", [False, True])
+def test_full_conv_bias(fold):
+  import torch
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types, cfg.conv1d_width = ["recurrent"], 3
+  model = matrix.full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(
+    cfg,
+    batch_size=2,
+    seq_len=4,
+    fold_layers=fold,
+    granularity="module" if fold else "aten",
+    enrich=False,
+  )
+  clean = matrix.expanded_products(model, graph)
+  conv = model.model.layers[-1].temporal_block.conv_1d
+  conv.forward = lambda x: torch.conv1d(x, conv.weight, padding=2, groups=conv.groups)
+  with pytest.raises(ValueError, match=r"layers\.3.*conv_1d.*conv1d"):
+    matrix.expanded_products(model, graph)
+  # Preserve the padded width of six, hence all products and bias additions.
+  conv.forward = lambda x: torch.conv1d(
+    x, conv.weight, conv.bias, padding=3, dilation=2, groups=conv.groups
+  )
+  with pytest.raises(ValueError, match=r"layers\.3.*conv_1d.*conv1d"):
+    matrix.expanded_products(model, graph)
+  del conv.forward
+  assert matrix.expanded_products(model, graph) == clean

@@ -28503,3 +28503,41 @@ The public results and [476 open checks](#t891-results) are unchanged.
 3. Rerun T891 against new pinned evidence or changed implementations.
    A reduction in the open public denominator requires evidence for
    the entire corresponding claim.
+
+### T893 results
+
+The T892 verifier accepted a two-layer Qwen2 model that kept
+the last query bias parameter but omitted the bias operand in
+functional linear. Both modes passed with identical MACs. The
+same omission passed on the last RecurrentGemma convolution at
+both granularities. All four new tests failed in both builds.
+
+Full replay now observes biased functional linear and Conv1d
+before the caller can crop the result. It matches the original
+module, three operands, output shape and dtype, stride, padding,
+dilation, groups and multiplicity. Module graphs include the leaf
+label in the owner. ATen graphs already include it in the path.
+The controls omit and add bias, transpose equal-volume outputs
+and change convolution dilation and padding together while keeping
+the padded width at six. Restored inputs and keyword calls pass.
+The tied head and noncontiguous RecurrentGemma cases still pass.
+
+Both builds ran with Python 3.12.9, PyTorch 2.15.0 and Diffusers
+0.43.0. Transformers was 5.26.0 in the locked build and 5.28.0.dev0
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8` in the source build.
+Use the [compute replay](#t770-results) on each T891 matrix.
+An independent observation of the original functional arguments
+gave the following counts per build across 69 pairs. Bias work
+appeared in 23 pairs. For linear, multiply input rows by output
+channels. For Conv1d, multiply batch and output channels by
+`floor((length + 2*padding - dilation*(kernel-1) - 1)/stride) + 1`.
+Compare per request with the bias entries of `explicit_flops`.
+
+| Observed biased calls | Calls per mode | Prefill additions | Decode additions |
+| --- | ---: | ---: | ---: |
+| Linear | 1,849 | 49,717,248 | 6,214,656 |
+| Conv1d | 476 | 29,829,888 | 5,423,616 |
+| Total | 2,325 | 79,547,136 | 11,638,272 |
+
+These counts attest to bias application and geometry. They cannot
+establish the numerical contents of the tensors.

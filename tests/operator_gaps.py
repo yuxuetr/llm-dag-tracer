@@ -356,7 +356,9 @@ _NONINTEGER = {
   "aten.max.dim",
   "aten.neg.default",
 }
+_BIAS_CALLS = {"nn.Linear": "aten.linear.default", "nn.Conv1d": "aten.conv1d.default"}
 _DISPATCH = {
+  **_BIAS_CALLS,
   "aten.layer_norm.default": "aten.native_layer_norm.default",
   "aten.softmax.int": "aten._softmax.default",
   "aten.square.default": "aten.pow.Tensor_Scalar",
@@ -393,6 +395,11 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
       continue
     if not node.inputs or not node.outputs:
       raise ValueError(f"missing operands for {node.op} at {node.id}")
+    if op in _BIAS_CALLS.values():
+      if len(node.inputs) == 2:
+        continue
+      if len(node.inputs) != 3 or len(node.outputs) != 1:
+        raise ValueError(f"wrong bias operands at {node.id}")
     if op in _NONINTEGER and not node.inputs[0].dtype.startswith(("float", "bfloat", "complex")):
       continue
     layer = match_folded_layer_namespace(node.namespace)
@@ -408,7 +415,17 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
       raise ValueError(f"wrong repeat or owner for {node.op} at {node.id}")
     inputs = [(tuple(t.shape), t.dtype) for t in node.inputs]
     attrs = node.attrs.copy()
-    if node.op == "aten.layer_norm.default":
+    if op in _BIAS_CALLS.values():
+      if node.op in _BIAS_CALLS:
+        if attrs.pop("aten_op", None) != op:
+          raise ValueError(f"wrong bias operator at {node.id}")
+        owners = [f"{owner}/{node.label}" if owner else node.label for owner in owners]
+      # The entire convolution result receives bias, even if the caller crops it.
+      inputs.extend((tuple(t.shape), t.dtype) for t in node.outputs)
+      if op == "aten.conv1d.default":
+        for i, default in enumerate(("[1]", "[0]", "[1]", "1"), 3):
+          attrs.setdefault(f"arg_{i}", default)
+    elif node.op == "aten.layer_norm.default":
       # The native operator has no cuDNN switch and keeps absent affine arguments.
       attrs.pop("arg_5", None)
       if len(inputs) == 1:
@@ -443,16 +460,39 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
 
   observed = Counter()
 
+  def record_bias(op, output, input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    if bias is None:
+      return
+    owner = max(counter.mod_tracker.parents, key=len)
+    tensors = tuple(
+      (tuple(t.shape), str(t.dtype).removeprefix("torch.")) for t in (input, weight, bias, output)
+    )
+    attrs = {}
+    if op == "aten.conv1d.default":
+      for i, value in enumerate((stride, padding, dilation), 3):
+        attrs[f"arg_{i}"] = str([value] if isinstance(value, int) else list(value))
+      attrs["arg_6"] = str(groups)
+    observed[owner, op, tensors, tuple(sorted(attrs.items()))] += 1
+
   class FusedScope(TorchFunctionMode):
     inside = False
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
       # Meta can lower an SDPA mask or a linear bias to an ordinary ATen add.
-      if func not in (torch.nn.functional.scaled_dot_product_attention, torch.nn.functional.linear):
+      if func not in (
+        torch.nn.functional.scaled_dot_product_attention,
+        torch.nn.functional.linear,
+        torch.conv1d,
+      ):
         return func(*args, **(kwargs or {}))
       self.inside = True
       try:
-        return func(*args, **(kwargs or {}))
+        result = func(*args, **(kwargs or {}))
+        if func is torch.nn.functional.linear:
+          record_bias("aten.linear.default", result, *args, **(kwargs or {}))
+        elif func is torch.conv1d:
+          record_bias("aten.conv1d.default", result, *args, **(kwargs or {}))
+        return result
       finally:
         self.inside = False
 

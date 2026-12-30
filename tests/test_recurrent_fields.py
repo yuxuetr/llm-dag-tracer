@@ -198,6 +198,10 @@ def test_gemma_temporal_owners(mode, fold, monkeypatch):
   layer = model.model.layers[3]
   owner = layer.temporal_block
   for obj, key, bad in (
+    (owner.linear_x, "out_features", 64),
+    (owner.linear_y, "bias", owner.linear_x.bias),
+    (owner.linear_out, "in_features", 64),
+    (owner.conv_1d, "bias", None),
     (owner.conv_1d, "groups", 1),
     (owner.conv_1d, "stride", (2,)),
     (owner.conv_1d, "padding", (0,)),
@@ -211,10 +215,12 @@ def test_gemma_temporal_owners(mode, fold, monkeypatch):
     (model.config, "block_types", ["recurrent", "attention"]),
     (graph.model, "num_attention_heads", 2),
   ):
-    with monkeypatch.context() as change:
-      change.setattr(obj, key, bad)
-      with pytest.raises(ValueError, match="layer|Gemma"):
-        verify.recurrent_geometry(model, graph)
+    saved = getattr(obj, key)
+    setattr(obj, key, bad)
+    with pytest.raises(ValueError, match="layer|Gemma"):
+      verify.recurrent_geometry(model, graph)
+    setattr(obj, key, saved)
+    assert verify.recurrent_geometry(model, graph) == path
   for other in model.model.layers[:2]:
     with monkeypatch.context() as change:
       change.setitem(layer._modules, "temporal_block", other.temporal_block)

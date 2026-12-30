@@ -698,3 +698,61 @@ def test_gemma_grouped_sparse_owners():
     assert status()["effective.num_attention_heads"] == "unsupported"
     setattr(module, key, original)
     assert status() == clean
+
+
+def test_gemma_grouped_projection_owners():
+  from torch import nn
+
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.schema import GraphIR
+
+  raw, doc, _, graphs = gemma_capture(
+    drop="num_attention_heads", lru_width=120, conv1d_width=2, num_key_value_heads=2
+  )
+  cfg = json.loads(raw)
+  model = full_model(cfg)
+  declarations = verify.compare_config(cfg, doc, "text")
+  assert next(r for r in declarations if r["field"] == "num_attention_heads")["status"] == "unknown"
+  original = model.model.layers[0].temporal_block
+  block = model.model.layers[3].temporal_block
+  graph = GraphIR.model_validate_json(graphs["decode"])
+  clean = verify._effective_causal_rows(model, doc, declarations)
+  assert verify.recurrent_geometry(model, graph) == "recurrent_gemma_state"
+  # Three biased projections, depthwise kernel, diagonal and two grouped gates.
+  assert (
+    sum(p.numel() for p in block.parameters())
+    == 3 * 160 * 120 + 2 * 120 + 160 + 120 * 3 + 120 + 2 * 120 * 13
+  )
+  for owner, key, bad in (
+    (block, "hidden_size", 120),
+    (block, "linear_x", None),
+    (block, "linear_y", block.linear_x),
+    (block, "linear_out", original.linear_out),
+    (block.linear_x, "in_features", 120),
+    (block.linear_y, "out_features", 160),
+    (block.linear_out, "weight", block.linear_x.weight),
+    (block.linear_x, "bias", None),
+    (block.linear_y, "bias", None),
+    (block.linear_out, "bias", None),
+    (block.conv_1d, "bias", None),
+    (block.conv_1d, "bias", block.linear_out.bias),
+    (block.conv_1d, "weight", original.conv_1d.weight),
+    (block.rg_lru, "recurrent_param", None),
+    (block.rg_lru, "recurrent_gate_weight", block.rg_lru.input_gate_weight),
+    (block.rg_lru, "input_gate_bias", original.rg_lru.input_gate_bias),
+    (block.linear_out, "bias", model.model.final_norm.weight),
+    (block, "linear_y", nn.Linear(160, 128, device="meta")),
+  ):
+    # PyTorch registers parameters and children outside the instance __dict__.
+    saved = getattr(owner, key)
+    setattr(owner, key, bad)
+    with pytest.raises(ValueError, match="layer 3"):
+      verify.recurrent_geometry(model, graph)
+    with pytest.raises(ValueError, match="layer 3"):
+      verify.compare_framework_fields(model, doc, "text")
+    rows = {r["field"]: r for r in verify._effective_causal_rows(model, doc, declarations)}
+    assert rows["effective.num_attention_heads"]["status"] == "unsupported"
+    assert "effective.cache_input" not in rows
+    setattr(owner, key, saved)
+    assert verify._effective_causal_rows(model, doc, declarations) == clean
+    assert verify.recurrent_geometry(model, graph) == "recurrent_gemma_state"

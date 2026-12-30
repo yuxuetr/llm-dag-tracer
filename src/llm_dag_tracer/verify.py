@@ -2173,6 +2173,7 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     vocab, hidden = stack.embed_tokens.weight.shape
     if (vocab, hidden) != (cfg.vocab_size, cfg.hidden_size):
       raise ValueError("wrong RecurrentGemma embedding dimensions")
+    _gemma_state_owners(model)
     expected.update(_gemma_attention_fields(stack, cfg))
     expected.update(
       vocab_size=(vocab, "tokens"),
@@ -3798,8 +3799,9 @@ def _gemma_state_owners(model) -> bool:
 
   cfg = model.config
   width, heads, kernel = cfg.lru_width, cfg.num_attention_heads, cfg.conv1d_width
-  owners = set()
-  for i, (layer, kind) in enumerate(zip(model.model.layers, cfg.layer_types, strict=True)):
+  hidden = cfg.hidden_size
+  owners = {}
+  for i, (layer, kind) in enumerate(zip(model.base_model.layers, cfg.layer_types, strict=True)):
     block = getattr(layer, "temporal_block", None)
     lru = getattr(block, "rg_lru", None)
     if kind == "sliding_attention":
@@ -3808,10 +3810,10 @@ def _gemma_state_owners(model) -> bool:
       continue
     conv = getattr(block, "conv_1d", None)
     if (
-      lru is None
+      block is None
+      or lru is None
       or type(conv) is not nn.Conv1d
-      or lru in owners
-      or conv in owners
+      or getattr(block, "hidden_size", None) != hidden
       or getattr(block, "lru_width", None) != width
       or getattr(block, "conv1d_width", None) != kernel
       or conv.groups != width
@@ -3822,18 +3824,41 @@ def _gemma_state_owners(model) -> bool:
       or conv.dilation != (1,)
       or conv.padding != (kernel - 1,)
       or conv.padding_mode != "zeros"
-      or list(conv.weight.shape) != [width, 1, kernel]
       or lru.num_attention_heads != heads
       or lru.block_width * heads != width
-      or list(lru.recurrent_param.shape) != [width]
-      or any(
-        getattr(lru, gate + "_weight").shape != (heads, lru.block_width, lru.block_width)
-        or getattr(lru, gate + "_bias").shape != (heads, lru.block_width)
-        for gate in ("input_gate", "recurrent_gate")
-      )
     ):
       raise ValueError(f"layer {i}: wrong RecurrentGemma convolution or RG-LRU owner")
-    owners.update((lru, conv))
+    shapes = {
+      "conv_1d.weight": (width, 1, kernel),
+      "conv_1d.bias": (width,),
+      "rg_lru.recurrent_param": (width,),
+    }
+    for gate in ("input_gate", "recurrent_gate"):
+      shapes[f"rg_lru.{gate}_weight"] = (heads, lru.block_width, lru.block_width)
+      shapes[f"rg_lru.{gate}_bias"] = (heads, lru.block_width)
+    for role in ("linear_x", "linear_y", "linear_out"):
+      proj = getattr(block, role, None)
+      shape = (hidden, width) if role == "linear_out" else (width, hidden)
+      if type(proj) is not nn.Linear or (proj.out_features, proj.in_features) != shape:
+        raise ValueError(f"layer {i}: wrong RecurrentGemma {role}")
+      shapes[role + ".weight"] = shape
+      shapes[role + ".bias"] = shape[:1]
+    params = dict(block.named_parameters(remove_duplicate=False))
+    if params.keys() != shapes.keys():
+      raise ValueError(
+        f"layer {i}: unexpected RecurrentGemma parameters {sorted(params.keys() ^ shapes.keys())}"
+      )
+    for name, param in params.items():
+      if param.shape != shapes[name]:
+        raise ValueError(f"layer {i}: wrong RecurrentGemma {name}")
+      owners[param] = (i, name)
+  # Recurrent parameters cannot alias another role, including a norm
+  # or projection outside the recurrent blocks. Tied embeddings are valid.
+  if owners:
+    counts = Counter(p for _, p in model.named_parameters(remove_duplicate=False))
+    for param, (i, name) in owners.items():
+      if counts[param] != 1:
+        raise ValueError(f"layer {i}: shared RecurrentGemma {name}")
   return bool(owners)
 
 
@@ -8976,8 +9001,6 @@ def _gemma_trace_defaults(model, doc: dict, gaps: set[str], references: dict) ->
     dims["hidden_size"],
   ):
     raise ValueError("wrong RecurrentGemma output head")
-  if cache:
-    _gemma_state_owners(model)
   cfg = model.config.to_dict()
   index, item = next((i, c) for i, c in enumerate(doc["components"]) if c["id"] == "text")
   rows = []

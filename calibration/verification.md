@@ -27565,3 +27565,24 @@ reinitialized a tail of hidden width 64 and reproduced the native
 concatenation failure. Only this error with the observed wrong
 shape is classified. The other failures propagate. Both builds
 passed 89 focused tests, including 16 transitions and three faults.
+
+### T866 results
+
+The T863 builds accepted an invalid original recurrent module in
+the T859 grouped sparse fixture at 2b3cd45. For example, removing
+the final recurrent block's input bias still yielded a matching
+effective cache input. The framework and geometry checks now compare
+every original block against all 13 named parameters. They also
+check each linear module's declared axes and count references with
+deduplication disabled across the model. Tied embeddings are allowed.
+
+For hidden size H, LRU width W, kernel K and group width B, the
+independent element count is `3HW + 2W + H + W(K+1) + W + 2W(B+1)`.
+At H=160, W=120, K=2 and B=12 this is 61,600 elements per recurrent
+block. In `test_gemma_grouped_projection_owners` all 18 changes
+to layer 3 blocked the effective reference and the independent
+geometry check. Restoring each object restored the original rows.
+The missing raw query count stayed unknown. The complete captures
+also detected four additional edits in both modes with and without
+folding. Both builds passed 87 focused checks across the archive,
+recurrent, verifier, matrix and cache profile tests.

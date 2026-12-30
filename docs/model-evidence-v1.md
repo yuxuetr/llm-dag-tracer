@@ -1025,6 +1025,15 @@ override that value. The verifier checks it against the module's
 projections, scaling and KV history. Grouped recurrent gates use
 `lru_width / num_attention_heads` independently.
 
+For each original recurrent layer the verifier checks both biased
+input projections from hidden size to LRU width, the reverse output
+projection, depthwise convolution and bias, recurrence vector and
+both grouped gate pairs. Each parameter must have its own owner
+in the reference model. An invalid or shared tensor blocks the
+framework comparison, including cache dimensions that depend on
+framework defaults. The raw declaration remains independently
+testable. See the [projection controls](../calibration/verification.md#t866-results).
+
 For RecurrentGemma's default partial rotary embedding, let
 `d = int(head_dim * partial_rotary_factor)`. Frequencies use the
 even indices below `d` divided by `d`. The physical prefix spans

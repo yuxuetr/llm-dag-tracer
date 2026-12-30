@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P599–P603](#p599p603-design-and-acceptance) — **1/5 tasks complete** (T850–T854).
+[P599–P603](#p599p603-design-and-acceptance) — **2/5 tasks complete** (T850–T854).
 
 [P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
@@ -5580,9 +5580,9 @@ limits and cold-start controls. No new wire format or upstream edits.
 
 ## P600 — Preserve partial cache comparisons
 
-**Progress** — **0/1 engine tasks complete** (T851). **P0**
+**Progress** — **1/1 engine tasks complete** (T851). **P0**
 
-- [ ] **T851** *(TODO)* T850. Drop each of the four T847 dimensions independently. Check known port axes and individual layer rates even with incomplete totals. Keep unknown axes, absent depth and zero growth distinct. Cover mixed and homogeneous schedules.
+- [x] **T851** *(DONE)* T850. Drop each of the four T847 dimensions independently. Check known port axes and individual layer rates even with incomplete totals. Keep unknown axes, absent depth and zero growth distinct. Cover mixed and homogeneous schedules. — Both builds passed 73 checks, including six sparse rate controls. [T851](calibration/verification.md#t851-results).
 
 ## P601 — Reconcile sparse captures with framework dimensions
 

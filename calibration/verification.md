@@ -27605,3 +27605,76 @@ parameters. All nine edits in each mode blocked the effective
 cache comparison. Restoring each module restored the comparison.
 Raw declarations stayed unchanged. Both T863 builds passed all
 89 focused Gemma checks across the five [T866](#t866-results) files.
+
+### T867 results
+
+**Builds.** Use the [T856 command](#t856-results) twice under
+Python 3.12.9, Torch 2.15.0, Diffusers 0.43.0 and either Transformers
+5.26.0 or the clean 5.28.0.dev0 source at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+All numbers below are per environment. The runs were offline with
+no downloaded weights or remote model code. The T845 discovery
+check found no RecurrentGemma entry in 20 original and 56 expansion
+pins, 85 readable Hub configs, 56 mirrored configs or three fixtures.
+These inventories overlap and one Hub config remained unreadable.
+
+**Numerical scope.** The repeated CPU reports matched byte for byte.
+Excluding the three new sections under `greedy` reproduced T860.
+The 42 original requests still include 12 stale steps. The new
+[T863 stopping cases](#t863-results) cover ten requests with 26
+calls. [T864](#t864-results) reproduced every error and mismatch
+from T860 in ten isolation controls. [T865](#t865-results) checked
+16 transitions, including two failed initializations and 12 stale
+steps among the 42 measured. Never combine these counts into
+a release score. The independent meta check still classified the
+width-48 single-token failure as `GemmaColdStartError`. With two
+tokens it observed 768 fixed bytes per sequence for the alternating
+schedule and kernel two. All 114 original exports remained exact.
+Of the scan checks, 54 FP32 comparisons met the FP32 tolerance and
+108 reduced-precision comparisons exceeded it.
+
+**Evidence and CLI.** The T852 sparse reports, T859 grouped reports
+and T861 odd-grid reports matched T860 byte for byte after the
+[T866](#t866-results) and [T868](#t868-results) reference changes.
+The 20 grouped comparisons detected all 60 edits. The 12 T847 export
+pairs passed 256 runtime checks. The controls detected 448 port edits,
+112 missing states, 50 storage edits and 60 changed or missing positions.
+
+**Public coverage.** Replaying the [T817 commands](#t817-results)
+against the frozen T773 inputs reproduced both T860 matrices and
+compute reports exactly. The public summaries matched T773. Exclude
+the gated release. The [six native blockers](#t854-results) remain.
+Among all 75 public releases 5,300 of 6,296 applicable cells are
+verified and no release has every applicable field verified. Among
+the 69 native passes, 5,197 of 5,673 fields are verified. Of the 476
+remaining, 414 are partial compute results, 36 lack kernel costs,
+19 concern checkpoints, five lack context bounds and two disagree
+on RWKV logits. All 36 opaque cases include topk, two also include
+searchsorted and one includes index_put_. None has measured FLOPs.
+
+**Regression.** The [T823 groups](#t823-results) and separate
+two-rank Gloo run covered 4,226 unique passing IDs, exactly the
+collected set. The final 1,065-case verification group passed in
+full after restoring PyTorch parameters explicitly in the mutation
+tests. The warning guard accepted 18 reviewed warnings. Ruff lint
+and format passed for 106 files and Pyright passed for src and tests.
+All 93 offline Rust CLI and PyO3 tests passed with existing macOS
+SDK warnings. Run `shasum -a 256 --check SHA256SUMS` in the ignored
+local directory `out/verification-matrix/t867` to verify 12 reports.
+
+#### Priorities after T867
+
+1. Extend reduced-precision replay to the T861 odd grids. With
+   `attention_inputs(2, 8, width)`, widths 10 and 14 produced finite
+   FP16 and BF16 logits at prefill and two decode steps in each build.
+   The first cache slot retained [2,2,5,width]. Check the rounded
+   frequency buffer, physical rotation span and untouched suffix
+   against independent references before claiming numerical agreement.
+2. Exercise staggered completion on successive calls. In the
+   attention-first T863 fixture, set the last prompt ID of row two
+   to 116. With EOS IDs 87 and 83 and no minimum both builds emitted
+   [87,0] and [116,83] in two calls. This exploratory observation
+   does not yet compare histories at the second stop.
+3. Reopen public cells with new pinned references or measured backend
+   evidence. Retain kernel, version, dtype, request and shape requirements
+   and the [T818 limits](#priorities-after-t818).

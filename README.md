@@ -1187,7 +1187,7 @@ are relative to the matching case in the input matrix. Unmapped entries
 produce exit 1. A link to a derived width or an effective setting
 does not verify the underlying raw inputs individually.
 
-Replay the [291 declarations from the T773 review](calibration/verification.md#t796-results)
+Replay the [291 declarations from the T773 review](calibration/verification.md#t800-results)
 with the pinned configurations, graph directory and checked-in header archives.
 
 ```sh
@@ -1221,14 +1221,16 @@ activation scaling. Filter the remaining inputs with
 To inspect the [LFM2](calibration/verification.md#t785-results),
 [StarCoder2](calibration/verification.md#t786-results),
 [Mamba](calibration/verification.md#t789-results),
-[Granite Hybrid](calibration/verification.md#t790-results) and
-[Bamba, Nemotron H and Zamba](calibration/verification.md#t795-results) controls, run
+[Granite Hybrid](calibration/verification.md#t790-results),
+[Bamba, Nemotron H and Zamba](calibration/verification.md#t795-results)
+and [Falcon-40B](calibration/verification.md#t798-results) controls, run
 
 ```sh
 python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --decoders > decoders.json
 jq '.cases[] | select(.row==27) | .selectors | {intermediate_size,block_auto_adjust_ff_dim,tie_embedding}' decoders.json
 jq '.cases[] | select(.row==24 or .row==61) | {repo,selectors}' decoders.json
 jq '.cases[] | select(.selectors.num_logits_to_keep) | {repo,counts:.selectors.num_logits_to_keep}' decoders.json
+jq '.cases[] | select(.repo=="tiiuae/falcon-40b") | .selectors' decoders.json
 ```
 
 Each selector pairs the declared value and its observed effect
@@ -1264,6 +1266,15 @@ list overrides the attention period and offset. On Nemotron H, check
 `num_key_value_heads` for attention and `n_groups` for the mixer.
 Neither the legacy group count nor `use_mamba_kernels` establishes
 which kernels run on an accelerator.
+
+Falcon-40B requires parallel attention in the tested Transformers
+builds. The [layout check](calibration/verification.md#t797-results)
+rejects incompatible configurations before tracing. In the decoder
+report, `parallel_attn.control_effective` describes the norms created
+by the alternative constructor. The working serial forward in
+`legacy` uses the old architecture. The `alibi` control follows the
+additive position bias into SDPA. The residual flag leaves the skip
+connection unchanged on both measured paths.
 
 Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
 on the full-depth official meta models.
@@ -1320,6 +1331,7 @@ same inputs with `--routers`.
 
 ```sh
 python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --routers > routers.json
+jq '.cases[] | select(.repo=="deepseek-ai/DeepSeek-V2-Lite") | .selectors | {n_group,topk_group}' routers.json
 ```
 
 `checks.sparse_layers` lists the original zero-based router positions.
@@ -1334,6 +1346,13 @@ Look up a field such as `checks["3/topk_group"]` and the matching
 `stored_only` count identifies settings retained by the module with
 no corresponding group selection. Expert IDs and distinct experts
 visited stay null on meta inputs.
+
+On [DeepSeek V2 Lite](calibration/verification.md#t799-results), each
+`pairs` entry gives the number of groups and how many to keep. The
+`synthetic` lists record CPU expert selections in the same order.
+The declared greedy method ignores both settings. Group-limited
+selection changes under the same edits. The review counts the two
+declarations once each as inactive.
 
 For [recurrent and hybrid settings](calibration/verification.md#t766-results)
 use the same pinned graphs with `--recurrent`.

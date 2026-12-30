@@ -25139,3 +25139,93 @@ reshape, boolean conversion and inversion to the mask. The tests also
 reject a mislabeled representative, a stale last gate and swapped IDs.
 Run `python -m pytest -q tests/test_router_fields.py tests/test_config_inventory.py tests/test_generative_cohort.py -k 'not test_generative_cohort or expert or router or grouped_arithmetic or deepseek'`.
 Both builds passed 56 tests with 222 deselected. Ruff and Pyright passed.
+
+### T800 results
+
+Use the [T796 replay](#t796-results) with the same two Transformers
+builds, graph directories, controls and patched numerics. In the
+comparison script use 30 pending declarations and 20 distinct
+repositories. Run the [review](../README.md#per-release-field-verification)
+on the original T773 and regenerated matrices. Exit 1 is expected
+while any declaration remains unresolved. Check the embedded digest
+against the input bytes before comparing the two reports.
+
+Both regenerated matrices match T796 byte for byte. Public summaries
+match T773. Within each build the reviews agree apart from the input
+digest. Both builds give the same 291 distinct typed observations.
+Compared with T796, only four pointers in row 65 and two in row 13
+changed. SHA-256 of the review against T773 is
+`fc70beaf3862939d671fc19aac51ecf38c04556c3933c36809e60eb0beb75c3a`
+on locked and
+`9c73dd151496aa664678cb0814588c14125e53676b51fb6e9ab1fd6c0654bd64`
+on source.
+
+| Scope | T796 | Change | T800 |
+| --- | ---: | ---: | ---: |
+| Inference | 89 | +3 | 92 |
+| Prefill only | 4 | 0 | 4 |
+| Prepared generation | 3 | 0 | 3 |
+| Storage | 15 | 0 | 15 |
+| Synthetic initialization | 21 | 0 | 21 |
+| Inactive | 30 | +2 | 32 |
+| Stored only | 84 | +1 | 85 |
+| Overridden | 9 | 0 | 9 |
+| Unresolved | 36 | −6 | 30 |
+
+Using the original definition, 1,939 baseline links plus 92 inference
+and four prefill links give **2,035/2,234 (91.09%)**. Including
+prepared generation gives **2,038/2,234 (91.23%)**. Including storage
+as well gives **2,053/2,234 (91.90%)**. The denominator covers
+non-excluded declarations across 69 native releases. The 476 open
+native cells, six blocked releases and gated exclusion are unchanged.
+The synthetic gate probe provides no evidence about trained expert use.
+
+Each build rejected 5,057 edits. Repeat the [T796 mutations](#t796-results)
+with the T798 decoder and T799 router reports. Include legacy layout
+evidence, group pairs and synthetic selections among missing details.
+After every series restore the original and require the same review.
+
+| Edited evidence | Rejected |
+| --- | ---: |
+| Six selector changes per classified declaration | 1,566 |
+| Missing details or foreign identities | 504 |
+| Type-preserving decoder control and observation changes | 261 |
+| Graph digests, components and request profiles | 2,484 |
+| Missing per-layer gate checks, five per routed block | 130 |
+| Wrong gate owner in either mode | 52 |
+| Individual synthetic IDs and group pair entries | 56 |
+| QKV rows or cached heads under either architecture | 4 |
+
+Repeat the T796 regression selection adding falcon, deepseek, router
+and expert. Both builds passed 1,679 tests with 239 deselected.
+Ruff passed on 103 files and Pyright passed on src and tests in both
+environments. Full Python and Rust suites were last run at
+[T773](#t773-results). No model weights were downloaded and no remote
+code ran.
+
+#### Priorities after T800
+
+These exploratory controls have no classification credit. Use the
+original graph pair and `decoder_fields.control_graphs` with one edit
+at a time at the pinned precision. Both environments agreed.
+
+1. OLMo and OLMoE (rows 1 and 5). Changing clip_qkv from null to
+   1.0 added three clamps with limits −1 and 1 in each graph.
+   The geometry check rejected the positive control on qkv_rope.
+   A negative bound of −1.0 passed loading and exported reversed
+   limits. On CPU, clamping [−3, 0, 3] with those limits gave three
+   copies of −1. Reject reversed limits and verify all three live
+   paths, including the position of Q/K normalization on OLMoE.
+   Treat zero separately from null.
+2. Phi-1.5 (30). Null num_key_value_heads resolved to 32. Setting 16
+   changed the first K projection from [2048, 2048] to [1024, 2048]
+   and prefill cache heads from 32 to 16. Check every K and V owner,
+   explicit versus omitted defaults and the cached step.
+3. Nine edits preserved operators, namespaces, attributes, output
+   shapes, dtypes and edges on both paths. Flip use_mrope (11, 46),
+   is_llama_config and rope_interleaved (18), double full_attn_mod and
+   interpolate_factor and enable lm_head_bias (33), halve kv_channels
+   (39), and set activation to relu (67). Establish the actual rotary,
+   projection, bias or activation consumer before assigning a scope.
+4. Keep 11 pretraining_tp, three ep_size and four FP8 declarations
+   open until an independent consumer can establish their effects.

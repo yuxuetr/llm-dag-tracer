@@ -193,7 +193,8 @@ def backed_checkpoint(case: dict, row: dict) -> bool:
 def backed_compute(case: dict, row: dict) -> bool:
   """Recheck the v1 counting conventions even on a single-field query."""
   field = row["field"]
-  if field not in ("coverage", "flops_per_mac", "traced_flops", "full_flops"):
+  byte_fields = ("traced_activation_bytes", "full_activation_bytes")
+  if field not in (*byte_fields, "coverage", "flops_per_mac", "traced_flops", "full_flops"):
     # Scalar subtotals and opaque sites have no complete v1 counter.
     return not field.endswith("_flops")
   pointer = row["comparisons"][0]["pointer"]
@@ -221,35 +222,42 @@ def backed_compute(case: dict, row: dict) -> bool:
     )
 
   # A filter must not hide an opaque site, a duplicate or a partial total.
+  activation = field in byte_fields
+  fields = byte_fields if activation else ("coverage", "traced_flops", "full_flops", "opaque_flops")
   peers = {}
   for cell in case["cells"]:
     key = cell["field"]
     if (
       cell["group"] == "compute"
-      and key in ("coverage", "traced_flops", "full_flops", "opaque_flops")
+      and key in fields
       and cell["component"] == row["component"]
       and canonical(cell["profile"]) == canonical(row["profile"])
     ):
       if key in peers:
         return False
       peers[key] = cell
-  label = peers.pop("coverage", None)
-  if not label or not backed(label, "coverage", "derived", "nodes.flops"):
-    return False
-  coverage = label["comparisons"][0]["observed"]
-  if coverage in ("partial", "unknown"):
-    return field == "coverage" and all(c["status"] != "verified" for c in peers.values())
-  if coverage != "complete" or peers.keys() != {"traced_flops", "full_flops"}:
-    return False
+  if activation:
+    # A missing repeat count leaves the traced activation bytes independent.
+    peers = {k: c for k, c in peers.items() if c["status"] == "verified"}
+  else:
+    label = peers.pop("coverage", None)
+    if not label or not backed(label, "coverage", "derived", "nodes.flops"):
+      return False
+    coverage = label["comparisons"][0]["observed"]
+    if coverage in ("partial", "unknown"):
+      return field == "coverage" and all(c["status"] != "verified" for c in peers.values())
+    if coverage != "complete" or peers.keys() != {"traced_flops", "full_flops"}:
+      return False
   totals = {}
   for key, cell in peers.items():
-    if not backed(cell, "FLOPs", "graph", "summary"):
+    if not backed(cell, "bytes" if activation else "FLOPs", "graph", "summary"):
       return False
     value = cell["comparisons"][0]["observed"]
     if type(value) is not int or not 0 <= value < 2**64:
       return False
     totals[key] = value
-  return totals["full_flops"] >= totals["traced_flops"]
+  traced, full = byte_fields if activation else ("traced_flops", "full_flops")
+  return len(totals) == 1 or totals[full] >= totals[traced]
 
 
 def matches(scope: dict, profile: dict) -> bool:

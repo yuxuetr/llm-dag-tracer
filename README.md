@@ -1242,6 +1242,12 @@ FLOPs claim. A single-field query still checks that evidence. For
 `compute.flops_per_mac` the verified convention is two FLOPs per MAC.
 Use the graph replay below to recompute individual subtotals.
 
+The [activation byte checks](calibration/verification.md#t875-results)
+use unsigned 64-bit counts from the same graph summary. When both
+counts are verified, expanded bytes must be at least the traced
+bytes. A missing layer repeat count can leave the expanded value
+unknown while the traced value is still verifiable.
+
 For [checkpoint matches](calibration/verification.md#t812-results)
 the digest and shard count must agree with the embedded inventory.
 The reader also checks the relevant tensor issues, byte totals or

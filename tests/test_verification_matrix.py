@@ -1301,6 +1301,40 @@ def test_filtered_compute_conventions(field, value, unit, locator, bad):
     assert not view(data, **options)["failures"]
 
 
+@pytest.mark.parametrize("field", ["traced_activation_bytes", "full_activation_bytes"])
+def test_filtered_activation_bytes(field):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  traced = measured_compute("traced_activation_bytes", 64, "bytes", "graph", "summary")
+  full = measured_compute("full_activation_bytes", 128, "bytes", "graph", "summary")
+  selected, peer = (traced, full) if field == traced["field"] else (full, traced)
+  options: dict = {"model": case["repo"], "field": field, "require_field": ["compute." + field]}
+  proof = selected["comparisons"][0]
+  # Traced bytes can be known before a repeat count has been measured.
+  for neighbors in ([], [dict(peer, status="unknown", comparisons=[])], [peer]):
+    case["cells"] = [selected, *neighbors]
+    assert not view(data, **options)["failures"]
+  for value in (-1, True, 64.0, 2**64, 129 if selected is traced else 63):
+    selected["comparisons"] = [dict(proof, observed=value, expected=value)]
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **options)
+  selected["comparisons"] = [proof]
+  other = peer["comparisons"][0]
+  for change in ({"pointer": other["pointer"].replace("/1/", "/0/")}, {"source": "config"}):
+    peer["comparisons"] = [dict(other, **change)]
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **options)
+  peer["comparisons"] = [other]
+  case["cells"].append(dict(peer, profile={"mode": "decode"}, comparisons=[]))
+  assert not view(data, **options)["failures"]
+  for value in (0, 2**64 - 1):
+    for row in (traced, full):
+      row["comparisons"][0].update(observed=value, expected=value)
+    assert not view(data, **options)["failures"]
+
+
 @pytest.mark.parametrize("field", ["coverage", "traced_flops", "full_flops"])
 def test_filtered_complete_compute_needs_both_totals(field):
   from matrix_report import view

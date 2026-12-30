@@ -27794,3 +27794,24 @@ reasons and promote both totals. All 108 filtered queries for the
 label and either total failed. Restoring the inputs reproduced every
 original view on both builds. Fully consistent substitutions still
 need trusted inputs or graph replay for detection.
+
+### T875 results
+
+At eab30ca both builds accepted negative bytes, a boolean, 2^64
+and an inverted traced/expanded pair. Run `test_filtered_activation_bytes`
+in `tests/test_verification_matrix.py`. Both parameterizations failed
+first. The entire 101-test file then passed per build. The new
+controls include equal counts at zero and 2^64 minus one, invalid
+types, absent or unknown neighbors, a wrong source, a substituted
+trace pointer and a separate request.
+
+Recheck the GraphIR summary evidence and unsigned count for each
+verified measurement. When both are present, the expanded value
+must cover at least one instance of each traced output. Missing
+repeat information can leave only the traced count verified. This
+check is independent of operator cost coverage.
+
+For each [T874](#t874-results) matrix and build, repeat all four
+edits for both activation counters in all 138 public requests. The
+276 clean queries passed and all 1,104 edits failed. Every restored
+query returned its original result. All T874 controls also passed.

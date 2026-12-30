@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P562–P566](#p562p566-design-and-acceptance) — **2/5 tasks complete** (T813–T817).
+[P562–P566](#p562p566-design-and-acceptance) — **3/5 tasks complete** (T813–T817).
 
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
@@ -5145,9 +5145,9 @@ deployment evidence or an actual kernel is available.
 
 ## P564 — Compare RecurrentGemma steps with independent prefixes
 
-**Progress** — **0/1 engine tasks complete** (T815). **P0**
+**Progress** — **1/1 engine tasks complete** (T815). **P0**
 
-- [ ] **T815** *(TODO)* T814. Run seeded CPU prefill and two exported steps. Compare all returned states and logits with fresh full-prefix runs. Exercise reused instances, state corruption and implicit versus explicit positions.
+- [x] **T815** *(DONE)* T814. Run seeded CPU prefill and two exported steps. Compare all returned states and logits with fresh full-prefix runs. Exercise reused instances, state corruption and implicit versus explicit positions. — 69 comparisons passed with explicit state and nine separate native conflicts per build. [T815](calibration/verification.md#t815-results).
 
 ## P565 — Verify RecurrentGemma cache evidence from configuration
 

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P585–P589](#p585p589-design-and-acceptance) — **0/5 tasks complete** (T836–T840).
+
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
 [P584](#p584--restore-decode-for-recurrent-only-recurrentgemma) — **1/1 tasks complete** (T835).
@@ -5386,3 +5388,53 @@ Keep the tensor interface, mask shape guard and all mixed calls.
 **Progress** — **1/1 engine tasks complete** (T834). **P1**
 
 - [x] **T834** *(DONE)* T830–T833. Recheck both framework builds, graph mutations, archived matrices, interoperability and adjacent families. Document commands, scope, remaining risks and next priorities. — Each build passed 4,015 Python and 93 Rust tests. The T828 archived results are unchanged. [T834](calibration/verification.md#t834-results).
+
+
+## P585–P589 design and acceptance
+
+At T834 both Transformers builds accept the two [prefill edits](calibration/verification.md#priorities-after-t834)
+in the available checks. A six-token prefix needs six distinct
+RG-LRU writes. The graph represents each write through a selected
+view of a zero buffer, without a direct edge to its later read.
+Require the matching destination, token and previous FP32 sum before
+the temporal output. In a one-token uncached prefix the normalized
+drive is read directly. Kernel one also elides the convolution crop.
+Reuse the existing decode projection and gate checks. Expose a
+separate prefill verdict without awarding any decode state credit.
+
+Keep the T833 mask and tolerance for numerical comparisons. Separate
+same-precision replay from errors against independent FP64 inputs.
+Check arithmetic only for observed sites with independent formulas.
+Neither these fixtures nor an opaque selection kernel can close a
+public compute cell without the [T818 evidence](calibration/verification.md#priorities-after-t818).
+No new GraphIR fields, loaders or changes to downstream cards.
+
+## P585 — Trace the uncached RecurrentGemma scan
+
+**Progress** — **0/1 engine tasks complete** (T836). **P0**
+
+- [ ] **T836** *(TODO)* T834. Check X/Y, depthwise padding and crop, grouped gates, implicit reset, tokenwise decay, FP32 carry and readout in prefill. Test length one, missing writes, swapped sites, folded and unfolded graphs and unchanged decode.
+
+## P586 — Bind prefill to the full model and request
+
+**Progress** — **0/1 engine tasks complete** (T837). **P0**
+
+- [ ] **T837** *(TODO)* T836. Check every original convolution and RG-LRU owner, including nonrepresentative layers. Require the prefill result only on matching requests and leave attention-only stacks unscored. Document the two modes.
+
+## P587 — Locate reduced precision attention error
+
+**Progress** — **0/1 engine tasks complete** (T838). **P1**
+
+- [ ] **T838** *(TODO)* T833. Compare FP16 and BF16 rotation, sliding histories and grouped attention on padded CPU profiles. Check native replay and independent local FP64 references separately with single-fault controls. Preserve the FP32 threshold.
+
+## P588 — Check temporal compute against independent counts
+
+**Progress** — **0/1 engine tasks complete** (T839). **P1**
+
+- [ ] **T839** *(TODO)* T836–T837. Cross-check the recorded projection, padded convolution and grouped gate MACs against full-depth configuration formulas. Separate decode arithmetic from prefill MACs and preserve conditional or unknown costs. Exercise wrong counts and missing evidence.
+
+## P589 — Reconcile prefill and precision evidence
+
+**Progress** — **0/1 engine tasks complete** (T840). **P1**
+
+- [ ] **T840** *(TODO)* T836–T839. Recheck both framework builds, T834 edits, Python and Rust interoperability and archived public matrix and compute reports. Record reproducible scope, outstanding evidence and next priorities.

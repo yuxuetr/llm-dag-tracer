@@ -427,3 +427,65 @@ def test_recurrent_gemma_cannot_drop_history(monkeypatch, name):
   monkeypatch.setattr(n, "replay_program", drop)
   with pytest.raises(n.NumericalConflict, match=r"decode\.1\."):
     n.check_gemma_state(2, 6)
+
+
+@pytest.mark.parametrize(
+  "length,width,kernel", [(1, 64, 4), (2, 48, 4), (4, 48, 2), (6, 64, 4), (7, 64, 1)]
+)
+def test_gemma_independent_scan(length, width, kernel):
+  from gemma_numerics import check_block
+
+  before = torch.get_rng_state()
+  errors = check_block(length, width, kernel)
+  assert torch.equal(before, torch.get_rng_state())
+  assert set(errors) == {
+    f"{stage}.{role}"
+    for stage in ("prefill", "decode.1", "decode.2")
+    for role in ("conv", "state", "reads", "output")
+    if kernel > 1 or role != "conv"
+  }
+  assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize("fault", ["conv", "state", "reads", "output", "reset", "missing"])
+def test_gemma_scan_detects_local_corruption(monkeypatch, fault):
+  from gemma_numerics import check_block
+  from recurrent_numerics import NumericalConflict
+  from transformers.models.recurrent_gemma.modeling_recurrent_gemma import (
+    RecurrentGemmaRecurrentBlock,
+    RecurrentGemmaRglru,
+  )
+
+  original = RecurrentGemmaRecurrentBlock.forward
+  gate = RecurrentGemmaRglru.forward
+
+  def corrupt_gate(self, x, positions):
+    result = gate(self, x, positions)
+    if fault == "reads" and x.size(1) > 1:
+      assert isinstance(result, torch.Tensor)
+      result[:, 0] = 0
+    return result
+
+  def change(self, x, position_ids, **kwargs):
+    if fault == "reset" and x.size(1) == 1:
+      position_ids = position_ids.clamp_min(1)
+    y, _ = original(self, x, position_ids=position_ids, **kwargs)
+    if x.size(1) == 1:
+      if fault == "conv":
+        self.conv1d_state = self.conv1d_state.flip(-1)
+      if fault in ("state", "missing"):
+        self.rg_lru.recurrent_states = (
+          None if fault == "missing" else self.rg_lru.recurrent_states.flip(0)
+        )
+      if fault == "output":
+        y = y + 1
+    return y, None
+
+  monkeypatch.setattr(RecurrentGemmaRecurrentBlock, "forward", change)
+  monkeypatch.setattr(RecurrentGemmaRglru, "forward", corrupt_gate)
+  role = {"reset": "state", "missing": "state"}.get(fault, fault)
+  stage = "prefill" if fault == "reads" else "decode.1"
+  with pytest.raises(
+    ValueError if fault == "missing" else NumericalConflict, match=f"{stage}.{role}"
+  ):
+    check_block(6, 48, 4)

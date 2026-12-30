@@ -25985,3 +25985,27 @@ evidence remain unknown. The control uses the Qwen3 evidence example
 to exercise the shared reader. Both tests failed first, then
 `python -m pytest -q tests/test_verify.py tests/test_config.py` passed
 916 tests per build. Ruff and Pyright passed on the changed files.
+
+### T821 results
+
+Run `python -m pytest -q tests/test_recurrent_numerics.py -k 'gemma_scan or gemma_independent'`.
+Both T819 builds passed 11 cases. The CPU test uses seed 821, two rows,
+four heads and 64 hidden channels. It changes synthetic biases before
+freezing the weights. The [FP64 calculation](../tests/gemma_numerics.py)
+uses depthwise windows, grouped einsum gates and tanh GELU. For a gate
+with log decay d, multiply the previous state by exp(d) and the gated
+input by sqrt(−expm1(2d)). At position zero use just the gated input.
+The convolution still sees the preceding samples. The two rows reset
+at different times, including one reset on the first cached token.
+
+Call `check_block(length, width, kernel)` for (1,64,4), (2,48,4),
+(4,48,2), (6,64,4) and (7,64,1). Compare each FP32 prefill and two
+single-token updates with a fresh calculation on the complete prefix.
+Check every read, the final accumulator, the block output and the tail.
+At K=1 the empty tail has three geometry and dtype checks only.
+Of 57 numeric comparisons the largest absolute difference was 5.70e−7.
+The original pointwise gate of 2e−6 plus 2e−5 times reference magnitude
+is unchanged. Reversing a tail, exchanging accumulator rows, deleting
+a read, changing the output, suppressing a reset and removing a state
+all failed at the targeted stage. These are local operator tests.
+Ruff and Pyright passed on the changed files.

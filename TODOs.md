@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P562–P566](#p562p566-design-and-acceptance) — **0/5 tasks complete** (T813–T817).
+[P562–P566](#p562p566-design-and-acceptance) — **1/5 tasks complete** (T813–T817).
 
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
@@ -5133,9 +5133,9 @@ deployment evidence or an actual kernel is available.
 
 ## P562 — Require graph coverage for complete FLOPs
 
-**Progress** — **0/1 engine tasks complete** (T813). **P0**
+**Progress** — **1/1 engine tasks complete** (T813). **P0**
 
-- [ ] **T813** *(TODO)* T812. Reject promoted product, scalar and opaque results in filtered views. Exercise missing, duplicate, stale and valid complete coverage and all T811 partial products.
+- [x] **T813** *(DONE)* T812. Reject promoted product, scalar and opaque results in filtered views. Exercise missing, duplicate, stale and valid complete coverage and all T811 partial products. — Rejected 552 promotions per build and retained partial results. [T813](calibration/verification.md#t813-results).
 
 ## P563 — Bind RecurrentGemma state to its real owners
 

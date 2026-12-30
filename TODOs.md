@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P573–P577](#p573p577-design-and-acceptance) — **3/5 tasks complete** (T824–T828).
+[P573–P577](#p573p577-design-and-acceptance) — **4/5 tasks complete** (T824–T828).
 
 [P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
@@ -5270,9 +5270,9 @@ per comparison. Leave the T818 external evidence requirements intact.
 
 ## P576 — Isolate the effect of masked history
 
-**Progress** — **0/1 engine tasks complete** (T827). **P1**
+**Progress** — **1/1 engine tasks complete** (T827). **P1**
 
-- [ ] **T827** *(TODO)* T826. Isolate the zero-pad projection bias with fresh unpadded rows and a convolution-tail control. Check unaffected rows and repeated requests. Keep the masked-ID and explicit-position counterexamples.
+- [x] **T827** *(DONE)* T826. Isolate the zero-pad projection bias with fresh unpadded rows and a convolution-tail control. Check unaffected rows and repeated requests. Keep the masked-ID and explicit-position counterexamples. — Bias raised peak error to 0.003987. Clearing only the three masked projections restored agreement within 6.56e−7. [T827](calibration/verification.md#t827-results).
 
 ## P577 — Reconcile graph and numerical verification
 

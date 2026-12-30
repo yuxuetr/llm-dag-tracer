@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P618–P622](#p618p622-design-and-acceptance) — **4/5 tasks complete** (T869–T873).
 
-[P623](#p623--recheck-compute-coverage-and-mac-evidence) — **0/1 tasks complete** (T874).
+[P623](#p623--recheck-compute-coverage-and-mac-evidence) — **1/1 tasks complete** (T874).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5821,7 +5821,7 @@ release credit for synthetic inputs.
 
 ## P623 — Recheck compute coverage and MAC evidence
 
-**Progress** — **0/1 engine tasks complete** (T874). **P0**
+**Progress** — **1/1 engine tasks complete** (T874). **P0**
 
 Run before T873. At 146f1a6, changing both sides of a coverage
 comparison from partial to complete or an arbitrary label passes
@@ -5833,7 +5833,7 @@ and request before accepting complete coverage, even on a filtered
 read. Preserve partial and unknown classifications, legacy reports
 and the distinction between a correct label and complete work.
 
-- [ ] **T874** *(TODO)* T872. Challenge filtered coverage, MAC and product queries with matching but contradictory values, changed provenance and missing evidence. Check original and restored reports on both builds.
+- [x] **T874** *(DONE)* T872. Challenge filtered coverage, MAC and product queries with matching but contradictory values, changed provenance and missing evidence. Check original and restored reports on both builds. — Each tested matrix retained 276 valid queries and rejected 1,380 edited conventions and 108 opaque-site promotions. [T874](calibration/verification.md#t874-results).
 
 ## P622 — Reconcile offline evidence and release coverage
 

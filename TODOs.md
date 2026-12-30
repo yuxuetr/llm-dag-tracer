@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P592–P596](#p592p596-design-and-acceptance) — **4/5 tasks complete** (T843–T847).
+[P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
 [P597](#p597--correct-recurrentgemma-parameter-roles) — **1/1 tasks complete** (T848).
 
@@ -5550,6 +5550,6 @@ or replacing the missing declaration.
 
 ## P596 — Reconcile the native and architecture audit
 
-**Progress** — **0/1 engine tasks complete** (T847). **P1**
+**Progress** — **1/1 engine tasks complete** (T847). **P1**
 
-- [ ] **T847** *(TODO)* T843–T846. Replay both builds, the official default and reduced synthetic controls, Rust exports, frozen public matrices, numerical checks and regressions. Record scope, remaining gaps and priorities.
+- [x] **T847** *(DONE)* T843–T846. Replay both builds, the official default and reduced synthetic controls, Rust exports, frozen public matrices, numerical checks and regressions. Record scope, remaining gaps and priorities. — Each build passed 4,078 Python and 93 Rust tests. Frozen public and compute results matched T840. [T847](calibration/verification.md#t847-results).

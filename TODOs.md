@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P647–P651](#p647p651-design-and-acceptance) — **1/5 tasks complete** (T898–T902).
+[P647–P651](#p647p651-design-and-acceptance) — **2/5 tasks complete** (T898–T902).
 
 [P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
 
@@ -6175,9 +6175,9 @@ the unresolved fields against the pinned offline inputs only.
 
 ## P648 — Verify functional router weights
 
-**Progress** — **0/1 engine tasks complete** (T899). **P0**
+**Progress** — **1/1 engine tasks complete** (T899). **P0**
 
-- [ ] **T899** *(TODO)* T898. Trace direct and converted router operands to their registered owner. Match effective shapes, dtypes and multiplicity even without bias. Reject a replaced cast source and broken graph conversion.
+- [x] **T899** *(DONE)* T898. Trace direct and converted router operands to their registered owner. Match effective shapes, dtypes and multiplicity even without bias. Reject a replaced cast source and broken graph conversion. — Both builds rejected direct and cast router substitutions and passed 27 focused cases. [T899](calibration/verification.md#t899-results).
 
 ## P649 — Check convolution weight views
 

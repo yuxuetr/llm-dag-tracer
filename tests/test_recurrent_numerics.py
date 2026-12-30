@@ -671,3 +671,59 @@ def test_gemma_interleaved_decode_requests():
     restored = tuple(gemma_states(fresh, cache).values())
     for value, original, target in zip(restored, originals, requests[77][1][1:], strict=True):
       assert value is original and torch.equal(value, target)
+
+
+@pytest.mark.parametrize("kv", [1, 2, 4])
+@pytest.mark.parametrize("length", [3, 5, 8])
+def test_gemma_attention_cpu(kv, length):
+  from gemma_numerics import check_attention
+
+  errors = check_attention(kv, length)
+  assert set(errors) == {
+    f"{stage}.{role}"
+    for stage in ("prefill", "decode.1", "decode.2")
+    for role in ("mask", "key", "value", "attention", "residual")
+  }
+  assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize("fault", ["position", "mask", "value", "attention", "missing", "residual"])
+def test_gemma_attention_cpu_faults(monkeypatch, fault):
+  from gemma_numerics import check_attention
+  from recurrent_numerics import NumericalConflict
+  from transformers.models.recurrent_gemma.modeling_recurrent_gemma import (
+    RecurrentGemmaAttention,
+    RecurrentGemmaMlp,
+  )
+
+  attention = RecurrentGemmaAttention.forward
+  mlp = RecurrentGemmaMlp.forward
+
+  def change(self, hidden, **kwargs):
+    if hidden.size(1) == 1:
+      if fault == "position":
+        kwargs["position_ids"] = kwargs["position_ids"].flip(0)
+      if fault == "mask":
+        kwargs["attention_mask"][1, :, :, 1].logical_not_()
+    output, weights = attention(self, hidden, **kwargs)
+    if hidden.size(1) == 1:
+      slot = kwargs["cache"].layers[self.layer_idx]
+      if fault == "value":
+        slot.values = slot.values.flip(2)
+      if fault == "missing":
+        slot.keys = None
+      if fault == "attention":
+        output = output + 0.01
+    return output, weights
+
+  def corrupt_mlp(self, x):
+    y = mlp(self, x)
+    return y + 0.01 if fault == "residual" and x.size(1) == 1 else y
+
+  monkeypatch.setattr(RecurrentGemmaAttention, "forward", change)
+  monkeypatch.setattr(RecurrentGemmaMlp, "forward", corrupt_mlp)
+  role = {"position": "key", "missing": "key"}.get(fault, fault)
+  with pytest.raises(
+    ValueError if fault == "missing" else NumericalConflict, match=f"decode.1.{role}"
+  ):
+    check_attention(2, 8)

@@ -26407,3 +26407,33 @@ the embedding scale with the BF16 square root of the hidden width
 only if the buffer has real values. Meta evidence covers its
 metadata and connections. Use T830–T831 and T824–T825 separately
 for temporal internals. Prefill recurrence is still unverified.
+
+### T833 results
+
+Run `python tests/gemma_numerics.py` and inspect `sliding_attention`.
+Use `python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k gemma`
+in both T828 environments. All 15 new tests first failed without
+the calculation. Removing this report group reproduced the T828
+numerical fields.
+
+Seed 833 uses synthetic FP32 inputs and a two-block attention then
+recurrent model. Check the first block only. Use four query heads,
+one, two or four KV heads, hidden size 64, window six, lengths
+three, five or eight and two single-token decodes. Exercise nonzero
+biases and norm offsets. Mask the first two keys of row two and
+also its fifth key for lengths five and eight. Set rotary positions
+from per-row cumulative valid tokens. Compute mask bounds separately
+from physical indices. From the complete token prefix recompute
+offset norms, the rotated half of Q and K by complex multiplication,
+grouped scores without expanding KV, the output projection, both
+residual additions and the gated MLP in FP64. Compare each returned
+cache with the final five available KV entries. Check fully masked
+rows as well. No measured state feeds the reference.
+
+All 135 comparisons per build passed at the original pointwise
+threshold of 2e−6 plus 2e−5 times the absolute reference. The 27
+boolean masks matched exactly. Peak absolute errors were 1.061e−6
+for keys, 1.233e−6 for values, 7.928e−7 for attention and 8.070e−7
+for the block output. Six single changes to position, mask, cache
+order, missing keys, attention output and MLP result were detected
+on the first decode. No low-precision or checkpoint claim follows.

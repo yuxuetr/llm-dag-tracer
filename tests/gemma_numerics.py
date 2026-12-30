@@ -6,6 +6,7 @@ from copy import deepcopy
 
 import torch
 import transformers
+from attention_numerics import attend, rotate
 from recurrent_numerics import (
   NumericalConflict,
   compare,
@@ -13,12 +14,14 @@ from recurrent_numerics import (
   measure,
   project,
   replay_program,
+  rms,
   tiny_config,
   tiny_model,
 )
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import AutoModelForCausalLM, DynamicCache
+from transformers.cache_utils import DynamicSlidingWindowLayer
 
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
@@ -362,6 +365,107 @@ def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
   }
 
 
+def attention_reference(model, ids: Tensor, positions: Tensor, mask: Tensor, start: int) -> dict:
+  """Recompute the first block in FP64 from tokens alone, before any eviction."""
+  cfg = model.config
+  layer = model.model.layers[0]
+  attn, mlp = layer.temporal_block, layer.mlp_block
+  hidden = model.model.embed_tokens.weight[ids] * cfg.hidden_size**0.5
+  x = rms(hidden, cfg.rms_norm_eps) * (1 + layer.temporal_pre_norm.weight)
+  width = cfg.head_dim
+  size = int(width * cfg.rope_parameters["partial_rotary_factor"])
+
+  def head(projection):
+    values = project(projection, x).unflatten(-1, (-1, width)).transpose(1, 2)
+    prefix = rotate(values[..., :size], positions, cfg.rope_parameters["rope_theta"])
+    return torch.cat((prefix, values[..., size:]), -1)
+
+  q, k = head(attn.q_proj), head(attn.k_proj)
+  v = project(attn.v_proj, x).unflatten(-1, (-1, width)).transpose(1, 2)
+  # The mask uses physical indices, even when padded rows use different rotary positions.
+  index = torch.arange(ids.size(1))
+  age = index[:, None] - index
+  window = cfg.attention_window_size
+  allowed = (age >= 0) & (age < window) & mask[:, None, None, :].bool()
+  context, _ = attend(q, k, v, allowed.unsqueeze(1))
+  output = project(attn.o_proj, context)
+  post = hidden + output
+  y = rms(post, cfg.rms_norm_eps) * (1 + layer.channel_pre_norm.weight)
+  gate = F.gelu(project(mlp.gate_proj, y), approximate="tanh")
+  result = post + project(mlp.down_proj, gate * project(mlp.up_proj, y))
+  return {
+    "mask": allowed[:, :, start:, max(0, start + 1 - window) :],
+    "key": k[:, :, 1 - window :],
+    "value": v[:, :, 1 - window :],
+    "attention": output[:, start:],
+    "residual": result[:, start:],
+  }
+
+
+@torch.no_grad()
+def check_attention(kv: int, length: int) -> dict[str, float]:
+  """Compare native SDPA and its persistent cache against full-prefix grouped attention."""
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(833)
+    cfg = tiny_config("recurrent_gemma")
+    cfg.block_types, cfg.num_hidden_layers = ["attention", "recurrent"], 2
+    cfg.num_key_value_heads, cfg.attention_window_size = kv, 6
+    cfg.attention_bias = True
+    model = AutoModelForCausalLM.from_config(cfg, attn_implementation="sdpa").eval()
+    layer = model.model.layers[0]
+    for name, param in layer.named_parameters():
+      if name.endswith("bias") or "pre_norm" in name:
+        param.uniform_(-0.05, 0.05)
+    ids = torch.randint(1, cfg.vocab_size, (2, length + 2))
+  mask = torch.ones_like(ids)
+  mask[1, :2] = 0
+  if length > 4:
+    mask[1, 4] = 0
+  positions = (mask.cumsum(-1) - 1).clamp_min(0)
+  frozen = deepcopy(model).double()
+  cache = DynamicCache(config=cfg)
+  errors = {}
+
+  def capture(module, args, kwargs, output):
+    calls.append((kwargs["attention_mask"], output[0]))
+
+  for step, stage in enumerate(("prefill", "decode.1", "decode.2")):
+    calls, results = [], []
+    end = length + step
+    start = end - 1 if step else 0
+    expected = attention_reference(frozen, ids[:, :end], positions[:, :end], mask[:, :end], start)
+    with (
+      layer.temporal_block.register_forward_hook(capture, with_kwargs=True),
+      layer.register_forward_hook(lambda m, args, output, seen=results: seen.append(output)),
+    ):
+      model(
+        ids[:, start:end],
+        attention_mask=mask[:, :end],
+        position_ids=positions[:, start:end],
+        cache=cache,
+        use_cache=True,
+      )
+    if len(calls) != 1 or len(results) != 1:
+      raise ValueError(f"{stage}: missing or duplicate attention measurement")
+    observed, output = calls[0]
+    slot = cache.layers[0]
+    if not isinstance(slot, DynamicSlidingWindowLayer):
+      raise TypeError(f"{stage}: missing sliding KV cache")
+    actual = {
+      "mask": observed,
+      "key": slot.keys,
+      "value": slot.values,
+      "attention": output,
+      "residual": results[0],
+    }
+    for role, target in expected.items():
+      key = f"{stage}.{role}"
+      errors[key] = compare(
+        key, actual[role], target, torch.bool if role == "mask" else torch.float32
+      )
+  return errors
+
+
 if __name__ == "__main__":
   report = {
     "scope": "synthetic_cpu",
@@ -370,6 +474,16 @@ if __name__ == "__main__":
     "seed": 813,
     "prefix_lengths": [6, 3],
     "decode_steps": 2,
+    "sliding_attention": {
+      "seed": 833,
+      "window": 6,
+      "dtype": "torch.float32",
+      "profiles": [
+        {"kv_heads": kv, "length": length, "errors": check_attention(kv, length)}
+        for kv in (1, 2, 4)
+        for length in (3, 5, 8)
+      ],
+    },
     "padding_bias": {
       "dtype": "torch.float32",
       "linear_x_bias": 0.05,

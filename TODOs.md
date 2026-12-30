@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P585–P589](#p585p589-design-and-acceptance) — **0/5 tasks complete** (T836–T840).
+[P585–P589](#p585p589-design-and-acceptance) — **1/5 tasks complete** (T836–T840).
 
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
@@ -5411,9 +5411,9 @@ No new GraphIR fields, loaders or changes to downstream cards.
 
 ## P585 — Trace the uncached RecurrentGemma scan
 
-**Progress** — **0/1 engine tasks complete** (T836). **P0**
+**Progress** — **1/1 engine tasks complete** (T836). **P0**
 
-- [ ] **T836** *(TODO)* T834. Check X/Y, depthwise padding and crop, grouped gates, implicit reset, tokenwise decay, FP32 carry and readout in prefill. Test length one, missing writes, swapped sites, folded and unfolded graphs and unchanged decode.
+- [x] **T836** *(DONE)* T834. Check X/Y, depthwise padding and crop, grouped gates, implicit reset, tokenwise decay, FP32 carry and readout in prefill. Test length one, missing writes, swapped sites, folded and unfolded graphs and unchanged decode. — Both builds detected 976 missing edges and 920 changed inputs. The other 12 substitutions were equivalent ranges. [T836](calibration/verification.md#t836-results).
 
 ## P586 — Bind prefill to the full model and request
 

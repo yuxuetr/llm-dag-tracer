@@ -26437,3 +26437,31 @@ for keys, 1.233e−6 for values, 7.928e−7 for attention and 8.070e−7
 for the block output. Six single changes to position, mask, cache
 order, missing keys, attention output and MLP result were detected
 on the first decode. No low-precision or checkpoint claim follows.
+
+### T835 results
+
+Both [T828 builds](#t828-results) reproduced the T831 mask-size
+failure in all three new tests. Run the following offline.
+
+```sh
+python tests/check_warnings.py -q tests/test_recurrent_numerics.py tests/test_recurrent_fields.py \
+  -k 'gemma_recurrent_only or gemma_interleaved or gemma_sliding_attention or gemma_temporal_owners or gemma_attention_only'
+```
+
+All 14 tests passed per build. When every actual temporal block
+owns an RG-LRU, the decode wrapper supplies the official prepared
+mask dictionary with an empty sliding entry. There is no attention
+call to read it. Keep explicit positions, external state and the
+full-length mask shape check. No mask change for prefill or mixed
+models. An all-recurrent graph gets no attention verdict.
+
+Export four recurrent layers with width 48 and hidden width 64,
+both unfolded and folded to one representative. For a separate
+two-layer FP32 CPU control use seed 835, batch two and six initial
+tokens. Compare two successive exported calls to fresh uncached
+native prefixes of seven and eight tokens. The logits, last three
+X projections per layer and both native accumulators passed the
+T833 tolerance. The second step uses histories returned by the
+first. This corrects the tracer wrapper only. Direct framework
+calls constructing an attention mask on a linear-only cache can
+still raise the original error.

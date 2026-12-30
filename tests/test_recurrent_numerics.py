@@ -727,3 +727,83 @@ def test_gemma_attention_cpu_faults(monkeypatch, fault):
     ValueError if fault == "missing" else NumericalConflict, match=f"decode.1.{role}"
   ):
     check_attention(2, 8)
+
+
+@pytest.mark.parametrize("fold", [True, False])
+def test_gemma_recurrent_only_graph(fold):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.semantics import check_paths
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = ["recurrent"]
+  cfg.lru_width = 48
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(cfg, mode="decode", batch_size=2, cache_len=6, fold_layers=fold, enrich=False)
+  assert verify.recurrent_geometry(model, graph) == "recurrent_gemma_state"
+  assert verify.attention_geometry(model, graph) is None
+  assert check_paths(graph)["qkv_rope"] == "unsupported"
+  assert verify.normalization_paths(model, graph) == {"modules": 9, "calls": 3 if fold else 9}
+  assert len(graph.outputs) == (3 if fold else 9)
+  assert not any("scaled_dot_product" in n.op for n in graph.nodes)
+
+
+@torch.no_grad()
+def test_gemma_recurrent_only_cpu():
+  from copy import deepcopy
+
+  from recurrent_numerics import compare, replay_program, tiny_config
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(835)
+    cfg = tiny_config("recurrent_gemma")
+    cfg.num_hidden_layers, cfg.block_types = 2, ["recurrent"]
+    model = AutoModelForCausalLM.from_config(cfg).eval()
+    tokens = torch.randint(1, 128, (2, 8))
+  history = {}
+  for end in (6, 7, 8):
+    # The uncached model never constructs a DynamicCache. Read each FIR input directly.
+    fresh = deepcopy(model)
+    projected = []
+    for layer in fresh.model.layers:
+      layer.temporal_block.linear_x.register_forward_hook(
+        lambda m, args, result, seen=projected: seen.append(result)
+      )
+    logits = fresh(tokens[:, :end], use_cache=False).logits[:, -1:]
+    target = {}
+    for i, x in enumerate(projected):
+      target[f"conv_{i}"] = x.transpose(1, 2)[:, :, 1 - cfg.conv1d_width :]
+      target[f"recurrent_{i}"] = fresh.model.layers[i].temporal_block.rg_lru.recurrent_states
+    assert len(target) == 4
+    if end == 6:
+      history = target
+      continue
+    prep = prepare_meta_model(
+      deepcopy(cfg),
+      mode="decode",
+      batch_size=2,
+      cache_len=end - 1,
+      fold_layers=False,
+      dtype_override="float32",
+    )
+    prep.wrapper.m = model
+    token = tokens[:, end - 1 : end]
+    inputs = {
+      "input_ids": token,
+      "position_ids": torch.full_like(token, end - 1),
+      "attention_mask": torch.ones_like(tokens[:, :end]),
+      **{"past_" + k: v for k, v in history.items()},
+    }
+    with pytest.raises(ValueError, match="attention mask"):
+      prep.wrapper(token, torch.ones_like(token), inputs["position_ids"], *history.values())
+    output = replay_program(prep, inputs, f"decode.{end - 6}", cfg.vocab_size)
+    actual = dict(zip(prep.output_names, output, strict=True))
+    compare("logits", actual["logits"], logits)
+    history = {k: actual["present_" + k] for k in target}
+    for name, tensor in target.items():
+      compare(name, history[name], tensor)

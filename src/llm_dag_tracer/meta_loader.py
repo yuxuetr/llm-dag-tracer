@@ -2882,6 +2882,9 @@ def _recurrent_gemma_forward(model: Any, kwargs: dict, cache=None):
         slot = cache.layers[i]
         block.conv1d_state = slot.conv_states[0]
         block.rg_lru.recurrent_states = slot.recurrent_states[0]
+    if cache is not None and saved and len(saved) == len(model.base_model.layers):
+      # No block consumes a mask and a purely linear cache cannot supply KV mask sizes.
+      kwargs = dict(kwargs, attention_mask={"sliding_attention": None})
     result = model(**kwargs)
     if cache is not None:
       for i, block, _, _ in saved:

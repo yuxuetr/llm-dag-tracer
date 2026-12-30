@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P573–P577](#p573p577-design-and-acceptance) — **4/5 tasks complete** (T824–T828).
+[P573–P577](#p573p577-design-and-acceptance) — **5/5 tasks complete** (T824–T828).
 
 [P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
@@ -5276,9 +5276,9 @@ per comparison. Leave the T818 external evidence requirements intact.
 
 ## P577 — Reconcile graph and numerical verification
 
-**Progress** — **0/1 engine tasks complete** (T828). **P1**
+**Progress** — **1/1 engine tasks complete** (T828). **P1**
 
-- [ ] **T828** *(TODO)* T824–T827. Recheck both framework builds, archived matrix and compute reports, Rust interoperability and warning guard. Document commands, scope limits, outstanding evidence and next priorities.
+- [x] **T828** *(DONE)* T824–T827. Recheck both framework builds, archived matrix and compute reports, Rust interoperability and warning guard. Document commands, scope limits, outstanding evidence and next priorities. — 3,974 Python and 93 Rust tests passed per build. Matrix and compute reports matched T823. [T828](calibration/verification.md#t828-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

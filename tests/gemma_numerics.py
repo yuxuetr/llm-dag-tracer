@@ -291,7 +291,6 @@ def generate_steps(
   return output, calls
 
 
-@torch.no_grad()
 def check_greedy(
   width: int,
   length: int,
@@ -304,16 +303,59 @@ def check_greedy(
   min_new_tokens: int = 3,
 ) -> dict:
   model, ids, mask = timing_inputs(width, length, masked_id, attention_first, window)
-  ids, mask = ids[:, :length], mask[:, :length]
+  return _replay_greedy(
+    model,
+    ids[:, :length],
+    mask[:, :length] if masked_id is not None else None,
+    eos_ids,
+    min_new_tokens,
+    reuse=reuse,
+  )
+
+
+def check_staggered(attention_first: bool, reverse: bool) -> dict:
+  """Two rows reach different stop tokens on consecutive calls."""
+  model, ids, mask = timing_inputs(64, 6, 77, attention_first, 6)
+  ids, mask = ids[:, :6], mask[:, :6]
+  # Fixed prompts keep the stopping rule independent of the observed predictions.
+  suffix, eos = ((44, 114, 116), 83) if attention_first else ((113, 23, 68), 11)
+  ids[1, 3:] = torch.tensor(suffix)
+  if reverse:
+    ids, mask = ids.flip(0), mask.flip(0)
+  row = _replay_greedy(model, ids, mask, (87, eos), 0)
+  expected = [[87, model.config.pad_token_id], [suffix[-1], eos]]
+  if row["continuation"] != (expected[::-1] if reverse else expected):
+    raise NumericalConflict("expected staggered EOS on calls one and two")
+  return row
+
+
+@torch.no_grad()
+def _replay_greedy(
+  model,
+  ids: Tensor,
+  attention_mask: Tensor | None,
+  eos_ids: tuple[int, ...] | None,
+  min_new_tokens: int,
+  *,
+  reuse: bool = False,
+) -> dict:
+  length = ids.size(1)
   cfg = model.config
   native = deepcopy(model)
   if reuse:
     # Change the preceding request without changing batch size. Only the
     # tested instance receives it, never the full-prefix reference.
-    generate_steps(native, ids.flip(0), mask.flip(0) if masked_id is not None else None)
+    generate_steps(
+      native, ids.flip(0), attention_mask.flip(0) if attention_mask is not None else None
+    )
   output, calls = generate_steps(
-    native, ids.clone(), mask.clone() if masked_id is not None else None, eos_ids, min_new_tokens
+    native,
+    ids.clone(),
+    attention_mask.clone() if attention_mask is not None else None,
+    eos_ids,
+    min_new_tokens,
   )
+  mask = attention_mask if attention_mask is not None else torch.ones_like(ids)
   stages = ("prefill", "decode.1", "decode.2")
   count = len(calls)
   if (
@@ -431,11 +473,11 @@ def check_greedy(
     **stopping,
     "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
     "layer_types": cfg.layer_types,
-    "lru_width": width,
+    "lru_width": cfg.lru_width,
     "window": cfg.attention_window_size,
     "prior_input_ids": ids.flip(0).tolist() if reuse else None,
     "input_ids": ids.tolist(),
-    "attention_mask": mask.tolist() if masked_id is not None else None,
+    "attention_mask": attention_mask.tolist() if attention_mask is not None else None,
     "continuation": output.sequences[:, length:].tolist(),
     "steps": steps,
   }
@@ -1114,6 +1156,9 @@ if __name__ == "__main__":
     "decode_steps": 2,
     "greedy": {
       "dtype": "torch.float32",
+      "staggered_profiles": [
+        check_staggered(first, reverse) for first in (False, True) for reverse in (False, True)
+      ],
       "isolation_profiles": [check_isolation(first) for first in (False, True)],
       "batch_transitions": [
         check_batch_transition(width, first, batch, length)

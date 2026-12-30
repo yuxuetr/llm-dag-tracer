@@ -27743,3 +27743,25 @@ shows maximum absolute differences over nine synthetic requests.
 | FP16 | 14 | 0.002080 | 0.001899 |
 | BF16 | 10 | 0.018051 | 0.017093 |
 | BF16 | 14 | 0.016089 | 0.023880 |
+
+### T872 results
+
+On both T867 builds, run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k 'gemma_greedy or gemma_staggered'`.
+The ten new tests failed first. All 69 selected cases passed.
+The repeated CPU reports matched byte for byte. Removing
+`greedy.staggered_profiles` reproduced T871 exactly.
+
+Use the [T863](#t863-results) batch with the same first row and
+left-padded second row. Replace the three unmasked IDs of row two
+with [113,23,68] for recurrent-first or [44,114,116] for attention-first.
+Set the minimum to zero and use fixed EOS pairs (87,11) and (87,83)
+respectively. The first row returned [87,0] and the second returned
+[68,11] or [116,83]. Reversing the batch reversed the outputs and
+the active rows. Both requests ended on call two in each order.
+
+All 64 histories matched the full-prefix reference with maximum
+absolute error 9.537e-7. The eight batched logits and four isolated
+live-row replays differed by at most 4.769e-7. The controls detected
+a truncated or extra step, substituting the other valid EOS, a
+missing key, a damaged convolution in the finished row and an
+altered live logit. No public request was added.

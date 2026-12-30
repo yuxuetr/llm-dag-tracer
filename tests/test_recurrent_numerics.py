@@ -1480,3 +1480,73 @@ def test_gemma_odd_precision_suffix_fault(monkeypatch, role):
   monkeypatch.setattr(impl, "apply_rotary_pos_emb", changed)
   with pytest.raises(NumericalConflict, match=f"decode.1.{role}"):
     check_attention_precision(2, 8, torch.bfloat16, head_dim=14)
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_gemma_staggered(first, reverse):
+  from gemma_numerics import check_staggered
+
+  row = check_staggered(first, reverse)
+  early, late = int(reverse), int(not reverse)
+  token, eos = (116, 83) if first else (68, 11)
+  assert row["eos_ids"] == [87, eos] and row["min_new_tokens"] == 0
+  assert row["continuation"][early] == [87, 0]
+  assert row["continuation"][late] == [token, eos]
+  assert row["attention_mask"][late] == [0, 0, 0, 1, 1, 1]
+  assert list(row["steps"]) == ["prefill", "decode.1"]
+  prefill, final = row["steps"].values()
+  assert prefill["active"] == [True, True]
+  assert not final["active"][early] and final["active"][late]
+  assert final["positions"][early] == [6] and final["positions"][late] == [3]
+  assert final["score_argmax"][early] != 0
+  assert final["score_argmax"][late] == eos
+  assert final["live_row_logit_error"] < 1e-5
+  for i, step in enumerate((prefill, final)):
+    assert step["cache_lengths"]["layers"][0 if first else 2] == 6 + i
+    assert step["kv_length"] == 5
+    assert len(step["errors"]) == 9 and not step["mismatches"]
+    assert step["score_argmax"] == step["raw_argmax"]
+
+
+@pytest.mark.parametrize(
+  "fault,clue",
+  [
+    ("truncate", "unfinished"),
+    ("extra", "finished"),
+    ("eos", "token"),
+    ("missing", "key_0"),
+    ("ended", "conv_1"),
+    ("live", "live.logits"),
+  ],
+)
+def test_gemma_staggered_fault(monkeypatch, fault, clue):
+  import gemma_numerics as n
+
+  original = n.generate_steps
+
+  def damaged(*args):
+    output, calls = original(*args)
+    if fault == "truncate":
+      calls.pop()
+      output.sequences = output.sequences[:, :-1]
+      output.scores = output.scores[:-1]
+      output.logits = output.logits[:-1]
+    elif fault == "extra":
+      calls.append(calls[-1])
+      output.sequences = torch.cat((output.sequences, output.sequences[:, -1:]), 1)
+      output.scores += output.scores[-1:]
+      output.logits += output.logits[-1:]
+    elif fault == "eos":
+      output.sequences[1, -1] = 87
+    elif fault == "missing":
+      del calls[-1]["states"]["key_0"]
+    elif fault == "ended":
+      calls[-1]["states"]["conv_1"][0, 0] += 1
+    else:
+      output.logits[-1][1, 5] -= 1
+    return output, calls
+
+  monkeypatch.setattr(n, "generate_steps", damaged)
+  with pytest.raises(ValueError, match=clue):
+    n.check_staggered(True, False)

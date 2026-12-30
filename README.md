@@ -1928,6 +1928,12 @@ every row finishes or the three-token budget is exhausted. Inspect
 `live_row_logit_error` for the remaining row's independent uncached
 replay with the same masked prefix.
 
+[`greedy.staggered_profiles`](calibration/verification.md#t872-results)
+repeats both layer schedules with the two prompts in either order.
+One row finishes on the first call and emits padding on the next.
+The other row finishes on that second call. Both rows still have
+scores and cache histories to verify on the last call.
+
 `sliding_attention` contains a separate [first-block FP32 check](calibration/verification.md#t833-results).
 For each KV head count and prefix length, inspect the mask, retained
 keys and values, attention output and second residual against a

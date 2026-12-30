@@ -25477,3 +25477,22 @@ and formatting passed on src and tests. Run decoder_fields on rows 1
 and 5 using the pinned requests and original full models. The checks
 and selectors including omitted, zero and positive controls matched
 T804 exactly. The full matrix was last replayed at [T805](#t805-results).
+
+### T807 results
+
+At T806 a list containing "fp8" produced an eight-bit estimate.
+An explicit negative width passed through and a boolean activation
+scheme became a string. Changing only the first raw block axis in
+each of the three graphs from 128 to 128.0 still passed
+stacked_expert_layout. Ordinary Python dictionary equality ignores
+that type difference. The first locked run had 13 failures.
+
+Repeat on the [T773 builds](#t773-results). The source checkout was
+clean at 810061e9e7a4f93ba6278e33b05e996a84d1a4e8. Run
+`python -m pytest -q tests/test_repo_probe.py tests/test_meta_loader.py tests/test_exporter_cli.py tests/test_sharded_headers.py tests/test_verify.py -k 'quantization or fp8 or quantized or quant_aux'`
+and `cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli --test pyo3_integration deepseek_v3_mla_decode_and_fp8_quantization_over_pyo3`.
+
+Each build passed 23 Python tests and the PyO3 test. Raw inputs
+remain available for inspection. Unsupported widths yield no byte
+estimate. The checker compares typed metadata recursively. Ruff
+and Pyright passed for the four changed files. No schema changed.

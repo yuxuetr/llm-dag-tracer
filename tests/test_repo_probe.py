@@ -16,6 +16,7 @@ from llm_dag_tracer.repo_probe import (
   load_safetensors_audit,
   parse_generation_info,
   parse_preprocessor_info,
+  parse_quantization_dict,
   parse_tokenizer_info,
   probe_repository,
   read_local_safetensors_header,
@@ -638,6 +639,44 @@ def test_generation_rejects_invalid_stop_sets(bad):
     parse_generation_info({"eos_token_id": bad})
   assert parse_generation_info({"eos_token_id": None}).eos_token_id == []
   assert parse_generation_info({"eos_token_id": [0, 2]}).eos_token_id == [0, 2]
+
+
+@pytest.mark.parametrize(
+  "raw,expected",
+  [
+    ({"quant_method": ["fp8"]}, {"quant_method": "unknown", "bits": None}),
+    ({"quant_method": "fp8", "bits": -1}, {"bits": None}),
+    ({"quant_method": "awq", "bits": 2**32}, {"bits": None}),
+    ({"quant_method": "fp8", "bits": True}, {"bits": None}),
+    ({"quant_method": "fp8", "bits": 4}, {"bits": None}),
+    ({"quant_method": "fp8", "load_in_4bit": True}, {"bits": None}),
+    ({"load_in_4bit": "false"}, {"bits": None}),
+    ({"load_in_8bit": 1}, {"bits": None}),
+    ({"config_groups": {"group": {"weights": {"num_bits": 0}}}}, {"bits": None}),
+    (
+      {"fmt": {"label": "e4m3"}, "activation_scheme": False},
+      {"fmt": None, "activation_scheme": None},
+    ),
+    ({"quant_method": "fp8", "weight_block_size": [128]}, {"weight_block_size": None}),
+    ({"quant_method": "fp8", "weight_block_size": [0, 128]}, {"weight_block_size": None}),
+    ({"quant_method": "fp8", "weight_block_size": [128, 128.0]}, {"weight_block_size": None}),
+    (
+      {"quant_method": "FP8", "weight_block_size": [32, 32], "activation_scheme": "dynamic"},
+      {
+        "quant_method": "fp8",
+        "bits": 8,
+        "weight_block_size": [32, 32],
+        "activation_scheme": "dynamic",
+      },
+    ),
+    ({"load_in_4bit": True, "bnb_4bit_quant_type": "nf4"}, {"bits": 4, "fmt": "nf4"}),
+    ({"quant_method": "awq", "bits": 4, "group_size": -1}, {"bits": 4, "group_size": -1}),
+  ],
+)
+def test_quantization_summary_types(raw, expected):
+  result = parse_quantization_dict(raw)
+  assert result is not None and result.raw == raw and result.raw is not raw
+  assert result.model_dump(include=set(expected)) == expected
 
 
 def test_p1_auxiliary_metadata_parsers_and_sentinel_sanitization() -> None:

@@ -2584,27 +2584,36 @@ def parse_quantization_dict(raw: dict[str, Any] | None) -> QuantizationInfo | No
   if not isinstance(raw, dict) or not raw:
     return None
 
-  method = str(raw.get("quant_method") or "unknown").lower()
+  def bit_width(value: Any) -> int | None:
+    # GraphIR uses an optional u32 in the Rust reader.
+    return value if type(value) is int and 0 < value <= 0xFFFFFFFF else None
+
+  method_raw = raw.get("quant_method")
+  method = method_raw.lower() if isinstance(method_raw, str) and method_raw else "unknown"
   bits: int | None = None
-  if isinstance(raw.get("bits"), int) and not isinstance(raw.get("bits"), bool):
-    bits = int(raw["bits"])
-  elif raw.get("load_in_4bit") or any(tok in method for tok in ("fp4", "mxfp4", "int4", "4bit")):
+  if "bits" in raw:
+    # An invalid explicit width must not fall through to a guessed byte estimate.
+    bits = bit_width(raw["bits"])
+  elif raw.get("load_in_4bit") is True or any(
+    tok in method for tok in ("fp4", "mxfp4", "int4", "4bit")
+  ):
     bits = 4
-  elif raw.get("load_in_8bit") or any(tok in method for tok in ("fp8", "int8", "8bit")):
+  elif raw.get("load_in_8bit") is True or any(tok in method for tok in ("fp8", "int8", "8bit")):
     bits = 8
   elif isinstance(raw.get("config_groups"), dict):
     for grp in raw["config_groups"].values():
       if isinstance(grp, dict) and isinstance(grp.get("weights"), dict):
-        num_bits = grp["weights"].get("num_bits")
-        if isinstance(num_bits, int) and not isinstance(num_bits, bool):
-          bits = num_bits
+        bits = bit_width(grp["weights"].get("num_bits"))
+        if bits is not None:
           break
+  if method == "fp8" and (bits != 8 or raw.get("load_in_4bit") is True):
+    bits = None
 
   fmt_raw = raw.get("fmt") or raw.get("bnb_4bit_quant_type")
-  fmt = str(fmt_raw) if fmt_raw is not None else None
+  fmt = fmt_raw if isinstance(fmt_raw, str) else None
 
   act_raw = raw.get("activation_scheme")
-  activation_scheme = str(act_raw) if act_raw is not None else None
+  activation_scheme = act_raw if isinstance(act_raw, str) else None
 
   group_raw = raw.get("group_size")
   if group_raw is None:
@@ -2618,6 +2627,7 @@ def parse_quantization_dict(raw: dict[str, Any] | None) -> QuantizationInfo | No
     [int(x) for x in block_raw]
     if isinstance(block_raw, (list, tuple))
     and all(isinstance(x, int) and not isinstance(x, bool) for x in block_raw)
+    and (method != "fp8" or (len(block_raw) == 2 and min(block_raw) > 0))
     else None
   )
 

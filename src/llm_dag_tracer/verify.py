@@ -5599,7 +5599,12 @@ def _expert_layout(
   if fp8:
     from llm_dag_tracer.repo_probe import parse_quantization_dict
 
-    if model.quantization != parse_quantization_dict(config["quantization_config"]):
+    expected = parse_quantization_dict(config["quantization_config"])
+    if (
+      model.quantization is None
+      or expected is None
+      or not _same_value(expected.model_dump(), model.quantization.model_dump(), "")
+    ):
       raise ValueError("DeepSeek quantization disagrees with graph")
     if model.num_experts_per_tok != config["num_experts_per_tok"]:
       raise ValueError("DeepSeek top-k disagrees with graph")

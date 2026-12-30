@@ -1167,6 +1167,12 @@ def test_deepseek_fp8_release(tmp_path, repo):
   assert result["matrices"] == 58 * 256 * 3
   assert result["storage_bytes"] == result["elements"] == 653_908_770_816
   assert graph.summary.active_param_count_incl_embedding == unique - 58 * 248 * 3 * 7168 * 2048
+  assert graph.model.quantization
+  block = graph.model.quantization.raw["weight_block_size"]
+  block[0] = 128.0
+  with pytest.raises(ValueError, match="quantization"):
+    verify.stacked_expert_layout(graph, cfg, archive.tensors)
+  block[0] = 128
   if indexed:
     # Both name variants must work independent of the installed Transformers revision.
     key = "model.layers.0.self_attn.indexer.weights_proj.weight"

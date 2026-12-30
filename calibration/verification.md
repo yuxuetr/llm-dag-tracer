@@ -28732,3 +28732,23 @@ in-place division. This establishes parameter selection on the
 meta path only. The two request modes now reject every substitution
 and agree again after restoration. Run the matrix tests with
 `-k 'full_linear or full_rwkv_setup or full_products_bind'`.
+
+### T899 results
+
+In both builds all four new swaps initially passed. Calling another
+layer's router implementation under the last gate left the module
+counter unchanged. LFM2 MoE used the parameter directly. DeepSeek V2
+promoted the operand from BF16 to FP32. The observer now records
+the input parameter and exact result of a dtype-changing
+`aten._to_copy.default`. Only a functional router can use this
+exception to direct identity. A no-op FP32 conversion preserves
+the registered object. The activation cast can have the very same
+shape as the weight and supplies no parameter evidence.
+
+The graph check requires the conversion to preserve shape, owner
+and repeat count and request the actual second operand's dtype.
+Matching functional calls now includes both two- and three-input
+projections. The absence of a bias does not exempt the output
+shape or dtype. Both builds passed 27 focused cases, including
+altered conversion attributes, changed output dtype, prior bias
+controls and restored originals. Full-pair totals follow in T902.

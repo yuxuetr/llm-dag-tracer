@@ -3199,3 +3199,42 @@ def test_full_linear_weight(capture, mode, site):  # noqa: F811
     matrix.expanded_products(model, graph)
   del target.forward
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("family", ["deepseek_v2", "lfm2_moe"])
+def test_full_router_weight(family, mode):
+  from functools import partial
+  from pathlib import Path
+
+  from llm_dag_tracer import trace_model
+
+  cfg = json.loads((Path(__file__).parent / f"fixtures/configs/{family}.json").read_bytes())
+  model = matrix.full_model(cfg)
+  graph = trace_model(
+    model.config, mode=mode, seq_len=4, cache_len=5, dtype="bfloat16", enrich=False
+  )
+  clean = matrix.expanded_products(model, graph)
+  gates = [(name, m) for name, m in model.named_modules() if name.endswith(".gate")]
+  owner, gate = gates[-1]
+  other = gates[0][1]
+  assert gate.weight is not other.weight and gate.weight.shape == other.weight.shape
+  # Call the same official code with another layer's parameters under the original owner.
+  gate.forward = partial(type(gate).forward, other)
+  with pytest.raises(ValueError, match="weight.*" + owner):
+    matrix.expanded_products(model, graph)
+  del gate.forward
+  site = next(n for n in graph.nodes if n.op == "aten.linear.default")
+  if family == "deepseek_v2":
+    cast = next(n for n in graph.nodes if n.id == site.inputs[1].source_node_id)
+    assert cast.attrs == {"arg_1": "float32"}
+    cast.attrs["arg_1"] = "bfloat16"
+    with pytest.raises(ValueError, match="projection.*gate"):
+      matrix.expanded_products(model, graph)
+    cast.attrs["arg_1"] = "float32"
+  original = site.outputs[0].dtype
+  site.outputs[0].dtype = "float16"
+  with pytest.raises(ValueError, match="gate.*linear"):
+    matrix.expanded_products(model, graph)
+  site.outputs[0].dtype = original
+  assert matrix.expanded_products(model, graph) == clean

@@ -361,9 +361,9 @@ _NONINTEGER = {
   "aten.clamp.default",
   "aten.neg.default",
 }
-_BIAS_CALLS = {"nn.Linear": "aten.linear.default", "nn.Conv1d": "aten.conv1d.default"}
+_PROJECTIONS = {"nn.Linear": "aten.linear.default", "nn.Conv1d": "aten.conv1d.default"}
 _DISPATCH = {
-  **_BIAS_CALLS,
+  **_PROJECTIONS,
   "aten.layer_norm.default": "aten.native_layer_norm.default",
   "aten.softmax.int": "aten._softmax.default",
   "aten.square.default": "aten.pow.Tensor_Scalar",
@@ -404,11 +404,6 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
       continue
     if not node.inputs or not node.outputs:
       raise ValueError(f"missing operands for {node.op} at {node.id}")
-    if op in _BIAS_CALLS.values():
-      if len(node.inputs) == 2:
-        continue
-      if len(node.inputs) != 3 or len(node.outputs) != 1:
-        raise ValueError(f"wrong bias operands at {node.id}")
     if op in _NONINTEGER and not node.inputs[0].dtype.startswith(("float", "bfloat", "complex")):
       continue
     layer = match_folded_layer_namespace(node.namespace)
@@ -424,22 +419,25 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
       raise ValueError(f"wrong repeat or owner for {node.op} at {node.id}")
     inputs = [(tuple(t.shape), t.dtype) for t in node.inputs]
     attrs = node.attrs.copy()
-    if op in _BIAS_CALLS.values():
+    if op in _PROJECTIONS.values():
+      if len(node.inputs) not in (2, 3) or len(node.outputs) != 1:
+        raise ValueError(f"wrong projection operands at {node.id}")
       scope = node.namespace.replace("/", ".")
-      if node.op in _BIAS_CALLS:
+      if node.op in _PROJECTIONS:
         if attrs.pop("aten_op", None) != op:
-          raise ValueError(f"wrong bias operator at {node.id}")
+          raise ValueError(f"wrong projection operator at {node.id}")
         scope = f"{scope}.{node.label}" if scope else node.label
         owners = [f"{owner}/{node.label}" if owner else node.label for owner in owners]
       # The representative and each original layer have different absolute paths.
-      param = parameters.get(node.inputs[2].weight_id or "")
-      prefix = scope + "." if scope else ""
-      if param is None or node.inputs[2].role != "weight":
-        raise ValueError(f"missing bias at {scope} for {node.id}")
-      paths = [p for p in (param.fqn, *param.tied_aliases) if p.startswith(prefix)]
-      if not paths:
-        raise ValueError(f"wrong bias at {scope} for {node.id}")
-      attrs["bias_parameter"] = paths[0].removeprefix(prefix)
+      if len(node.inputs) == 3:
+        param = parameters.get(node.inputs[2].weight_id or "")
+        prefix = scope + "." if scope else ""
+        if param is None or node.inputs[2].role != "weight":
+          raise ValueError(f"missing bias at {scope} for {node.id}")
+        paths = [p for p in (param.fqn, *param.tied_aliases) if p.startswith(prefix)]
+        if not paths:
+          raise ValueError(f"wrong bias at {scope} for {node.id}")
+        attrs["bias_parameter"] = paths[0].removeprefix(prefix)
       # The entire convolution result receives bias, even if the caller crops it.
       inputs.extend((tuple(t.shape), t.dtype) for t in node.outputs)
       if op == "aten.conv1d.default":
@@ -479,24 +477,30 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
   from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
 
   observed = Counter()
+  casts = {}
 
   def record_projection(
     op, output, input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1
   ):
     owner = max(counter.mod_tracker.parents, key=len)
     module = model.get_submodule(owner.partition(".")[2])
-    if isinstance(module, torch.nn.Linear) and weight is not module._parameters.get("weight"):
-      raise ValueError(f"wrong projection weight at {owner} for {op}")
-    if bias is None:
-      return
-    # Functional Mamba convolutions run on the parent and read a child's bias.
-    path = next((name for name, p in module.named_parameters() if p is bias), None)
-    if path is None:
-      raise ValueError(f"unregistered bias at {owner} for {op}")
+    if op == "aten.linear.default":
+      # Functional MoE routers can promote their registered weight to FP32.
+      source = weight if isinstance(module, torch.nn.Linear) else casts.get(weight, weight)
+      if source is not module._parameters.get("weight"):
+        raise ValueError(f"wrong projection weight at {owner} for {op}")
+    attrs = {}
+    if bias is not None:
+      # Functional Mamba convolutions run on the parent and read a child's bias.
+      path = next((name for name, p in module.named_parameters() if p is bias), None)
+      if path is None:
+        raise ValueError(f"unregistered bias at {owner} for {op}")
+      attrs["bias_parameter"] = path
     tensors = tuple(
-      (tuple(t.shape), str(t.dtype).removeprefix("torch.")) for t in (input, weight, bias, output)
+      (tuple(t.shape), str(t.dtype).removeprefix("torch."))
+      for t in (input, weight, bias, output)
+      if t is not None
     )
-    attrs = {"bias_parameter": path}
     if op == "aten.conv1d.default":
       for i, value in enumerate((stride, padding, dilation), 3):
         attrs[f"arg_{i}"] = str([value] if isinstance(value, int) else list(value))
@@ -528,6 +532,11 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
   class FullCalls(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
       op = str(func)
+      if op == "aten._to_copy.default" and isinstance(args[0], torch.nn.Parameter):
+        result = func(*args, **(kwargs or {}))
+        if result.dtype != args[0].dtype:
+          casts[result] = args[0]
+        return result
       # Indexer ranks and mask scans are integer work.
       if (
         not fused.inside
@@ -699,7 +708,14 @@ def expanded_products(model, graph: GraphIR) -> dict[str, int]:
       if source is not node and not (
         source is not None
         and (
-          source.op == "aten.to.dtype"
+          (
+            source.op == "aten.to.dtype"
+            and len(source.inputs) == len(source.outputs) == 1
+            and source.inputs[0].shape == node.inputs[1].shape
+            and source.attrs == {"arg_1": node.inputs[1].dtype}
+            and source.namespace == node.namespace
+            and source.repeat_count == node.repeat_count
+          )
           or (graph.model.model_type == "rwkv" and source.op == "aten.div_.Tensor")
         )
         and paths.links.get((node.id, 1)) is source

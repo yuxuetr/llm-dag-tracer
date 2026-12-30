@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P568–P572](#p568p572-design-and-acceptance) — **0/5 tasks complete** (T819–T823).
+[P568–P572](#p568p572-design-and-acceptance) — **1/5 tasks complete** (T819–T823).
 
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
@@ -5202,9 +5202,9 @@ until a changed implementation or independent observations are available.
 
 ## P568 — Validate active RecurrentGemma groups
 
-**Progress** — **0/1 engine tasks complete** (T819). **P0**
+**Progress** — **1/1 engine tasks complete** (T819). **P0**
 
-- [ ] **T819** *(TODO)* T818. Check effective RG-LRU and KV grouping before loading, tracing or comparing. Cover defaults, truncated patterns, inactive widths and invalid divisors against native execution.
+- [x] **T819** *(DONE)* T818. Check effective RG-LRU and KV grouping before loading, tracing or comparing. Cover defaults, truncated patterns, inactive widths and invalid divisors against native execution. — 22 tests passed per build including three active schedule controls. [T819](calibration/verification.md#t819-results).
 
 ## P569 — Require one decode position per row
 

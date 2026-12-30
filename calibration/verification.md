@@ -27997,3 +27997,69 @@ with no comparisons for each expert field in turn. On T773,
 T867 and T873 both insertion orders were rejected for all 144
 routed and 408 dense queries per build and matrix. Unique totals
 remained readable. Removing the extra row restored every result.
+
+### T880 results
+
+**Inputs.** The [T873](#t873-results) environments were unchanged.
+Use Python 3.12.9, Torch 2.15.0, Diffusers 0.43.0 and Transformers
+5.26.0 or local 5.28.0.dev0 at clean revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. The two caches still
+had no additional shard headers for the three archive gaps and no
+explicit position limits for the five affected Mamba-family pins.
+No checkpoint weights were downloaded and no remote model code
+ran. Counts below are per build.
+
+**Replay.** Rebuild the matrix from [T817 inputs](#t817-results)
+and rerun the independent compute audit. The matrix, compute and
+twice-generated Gemma reports matched T873 byte for byte. The
+original 114 numerical exports still matched exactly. All 54 FP32
+scan comparisons met the threshold and all 108 lower precision
+comparisons were outside it. None of these synthetic comparisons
+changes the public counts.
+
+Run [T879](#t879-results) on the rebuilt matrix. Reconciliation
+covered 69 models, 138 graphs and 5,995 cells. The independent
+graph replay matched T867 and T873. The initial zero-difference
+check against T773 failed. Removing only the additional matching
+`/tie_embedding` comparison on LiquidAI/LFM2-2.6B from an in-memory
+copy gave zero differences, reproducing [T787](#t787-results).
+Keep that observation in the new reports. The 832 edited attributes
+and cell changes were detected again after checking both graph
+inventories. A restored input gave zero differences.
+
+**Coverage.** The gated release stays separate. Native passes remain
+69 of 75 with [six blockers](#t854-results). No public model has
+every applicable field verified. Of 6,296 applicable cells across
+all 75, 5,300 were verified. For the 69 native passes exclude 322
+inapplicable cells, leaving 5,197 verified of 5,673. The 476 open
+cells consist of 414 partial FLOP estimates, 36 opaque kernel
+claims, 15 missing checkpoint observations, five absent position
+limits, three index conflicts, one storage dtype mismatch and two
+RWKV batch output mismatches. All 36 opaque claims still lack
+measured FLOPs for topk. Two also include searchsorted and one
+includes index_put_. No unsupported value was promoted.
+
+**Regression.** The [T823 groups](#t823-results) and local
+two-process Gloo test passed exactly the 4,292 collected Python
+IDs. Use the latest run of 128 matrix tests in place of their
+earlier batch entries. The warning guard accepted 18 reviewed
+warnings. Ruff lint and formatting passed for 106 files and
+both Pyright checks passed. The 93 Rust CLI and PyO3 tests
+passed with the existing macOS SDK warnings. Check all 14 local
+files with `shasum -a 256 --check SHA256SUMS` in the ignored
+`out/verification-matrix/t880` directory.
+
+#### Priorities after T880
+
+1. Retain the [T873 evidence requirements](#priorities-after-t873)
+   for missing headers, position limits and measured work. Compare
+   new framework captures with their matching versions before
+   investigating cross-version drift.
+2. On single-field cache queries, test the layer count and sum of
+   per-layer token growth against independent observations. Both
+   matched across all 69 current decode profiles. The T879 changes
+   to 207 cache counts illustrate the risk without original graphs.
+   Six profiles contain both BF16 and FP32 past inputs. Inspect the
+   storage of the growing ports separately from fixed states before
+   using any precision rule. Retain original graph replay for
+   coordinated edits.

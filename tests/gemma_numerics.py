@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+from contextlib import ExitStack
 from copy import deepcopy
+from functools import partial
 
 import torch
 import transformers
@@ -220,11 +222,7 @@ def cache_lengths(cache: DynamicCache, kinds: list[str], end: int) -> dict:
   return {"layers": slots, "default": default}
 
 
-@torch.no_grad()
-def check_native_timing(
-  width: int, length: int, masked_id: int, *, attention_first: bool = False
-) -> dict:
-  """Compare cached steps with a fresh prefix under the positions actually consumed."""
+def timing_inputs(width: int, length: int, masked_id: int, attention_first: bool):
   cfg = tiny_config("recurrent_gemma")
   cfg.lru_width = width
   if attention_first:
@@ -236,6 +234,124 @@ def check_native_timing(
   mask = torch.ones_like(ids)
   mask[1, : length // 2] = 0
   ids[mask == 0] = masked_id
+  return model, ids, mask
+
+
+def generate_steps(model, ids: Tensor, mask: Tensor):
+  """Snapshot a request before the next forward overwrites its live histories."""
+  calls, positions = [], {}
+  cfg = model.config
+
+  def observe(module, args, kwargs, i):
+    if i in positions:
+      raise ValueError(f"layer {i}: duplicate position observation")
+    positions[i] = kwargs["position_ids"].clone()
+
+  def snapshot(module, args, kwargs, result):
+    cache = kwargs["cache"]
+    calls.append(
+      {
+        "input_ids": kwargs["input_ids"].clone(),
+        "positions": positions.copy(),
+        "cache_lengths": cache_lengths(cache, cfg.layer_types, ids.size(1) + len(calls)),
+        "states": {k: v.clone() for k, v in gemma_states(module, cache).items()},
+      }
+    )
+    positions.clear()
+
+  with ExitStack() as hooks:
+    for i, layer in enumerate(model.model.layers):
+      hooks.enter_context(
+        layer.temporal_block.register_forward_pre_hook(partial(observe, i=i), with_kwargs=True)
+      )
+    hooks.enter_context(model.register_forward_hook(snapshot, with_kwargs=True))
+    output = model.generate(
+      input_ids=ids,
+      attention_mask=mask,
+      min_new_tokens=3,
+      max_new_tokens=3,
+      do_sample=False,
+      use_cache=True,
+      return_dict_in_generate=True,
+      output_logits=True,
+    )
+  return output, calls
+
+
+@torch.no_grad()
+def check_greedy(width: int, length: int, masked_id: int, *, attention_first: bool = False) -> dict:
+  model, ids, mask = timing_inputs(width, length, masked_id, attention_first)
+  ids, mask = ids[:, :length], mask[:, :length]
+  cfg = model.config
+  output, calls = generate_steps(deepcopy(model), ids.clone(), mask.clone())
+  stages = ("prefill", "decode.1", "decode.2")
+  if (
+    len(calls) != len(stages)
+    or output.logits is None
+    or len(output.logits) != len(stages)
+    or output.sequences.shape != (ids.size(0), length + len(stages))
+  ):
+    raise ValueError("incomplete generation steps")
+  if output.sequences.dtype != ids.dtype or not torch.equal(output.sequences[:, :length], ids):
+    raise NumericalConflict("changed prompt")
+
+  steps = {}
+  for i, stage in enumerate(stages):
+    end = length + i
+    prefix = output.sequences[:, :end]
+    padding = F.pad(mask, (0, i), value=1)
+    timing = (padding.cumsum(-1) - 1).clamp_min(0)
+    start = end - 1 if i else 0
+    call = calls[i]
+    tokens = call["input_ids"]
+    if tokens.dtype != ids.dtype or not torch.equal(tokens, prefix[:, start:]):
+      raise NumericalConflict(f"{stage}.input_ids")
+    if set(call["positions"]) != set(range(cfg.num_hidden_layers)):
+      raise ValueError(f"{stage}: incomplete layer positions")
+    for layer, pos in call["positions"].items():
+      if pos.dtype != torch.long or not torch.equal(pos, timing[:, start:]):
+        raise NumericalConflict(f"{stage}.layer {layer}.position_ids")
+
+    # Never continue a reference from observed cache tensors. Rebuild the
+    # state from the entire prefix and check logits with caching disabled.
+    fresh, cache = deepcopy(model), DynamicCache(config=cfg)
+    fresh(prefix, attention_mask=padding, position_ids=timing, use_cache=True, cache=cache)
+    expected = gemma_states(fresh, cache)
+    if call["cache_lengths"] != cache_lengths(cache, cfg.layer_types, end):
+      raise NumericalConflict(f"{stage}.cache_lengths")
+    actual = call["states"]
+    if len(expected) != cfg.num_hidden_layers * 2 or expected.keys() != actual.keys():
+      raise ValueError(f"{stage}: incomplete histories {sorted(expected.keys() ^ actual.keys())}")
+    errors = {k: compare(f"{stage}.{k}", actual[k], v) for k, v in expected.items()}
+    logits = deepcopy(model)(
+      prefix, attention_mask=padding, position_ids=timing, use_cache=False
+    ).logits[:, -1]
+    errors["logits"] = compare(f"{stage}.logits", output.logits[i], logits)
+    if not torch.equal(output.sequences[:, end], logits.argmax(-1)):
+      raise NumericalConflict(f"{stage}.token")
+    steps[stage] = {
+      "positions": call["positions"][0].tolist(),
+      "cache_lengths": call["cache_lengths"],
+      "errors": errors,
+    }
+  return {
+    "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
+    "layer_types": cfg.layer_types,
+    "lru_width": width,
+    "input_ids": ids.tolist(),
+    "attention_mask": mask.tolist(),
+    "continuation": output.sequences[:, length:].tolist(),
+    "steps": steps,
+  }
+
+
+@torch.no_grad()
+def check_native_timing(
+  width: int, length: int, masked_id: int, *, attention_first: bool = False
+) -> dict:
+  """Compare cached steps with a fresh prefix under the positions actually consumed."""
+  model, ids, mask = timing_inputs(width, length, masked_id, attention_first)
+  cfg = model.config
   per_row = (mask.cumsum(-1) - 1).clamp_min(0)
   absolute = torch.arange(ids.size(1)).expand_as(ids)
   positions, lengths, errors, differences = {}, {}, {}, {}
@@ -732,6 +848,15 @@ if __name__ == "__main__":
     "seed": 813,
     "prefix_lengths": [6, 3],
     "decode_steps": 2,
+    "greedy": {
+      "dtype": "torch.float32",
+      "profiles": [
+        check_greedy(width, length, pad, attention_first=first)
+        for first in (False, True)
+        for width, length in ((48, 2), (64, 6))
+        for pad in (0, 77)
+      ],
+    },
     "native_timing": {
       "dtype": "torch.float32",
       "profiles": [

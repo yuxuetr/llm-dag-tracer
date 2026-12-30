@@ -1004,3 +1004,64 @@ def test_gemma_native_owner_faults(monkeypatch, fault):
   clue = {"default": "default length", "layer": "layer 2", "implicit": "implicit.*position"}
   with pytest.raises(n.NumericalConflict, match=clue[fault]):
     n.check_native_timing(64, 6, 0)
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("width,length", [(48, 2), (64, 6)])
+@pytest.mark.parametrize("pad", [0, 77])
+def test_gemma_greedy(first, width, length, pad):
+  from gemma_numerics import check_greedy
+
+  report = check_greedy(width, length, pad, attention_first=first)
+  assert len(report["continuation"]) == 2
+  assert all(len(row) == 3 for row in report["continuation"])
+  for i, stage in enumerate(("prefill", "decode.1", "decode.2")):
+    step = report["steps"][stage]
+    assert step["positions"][1][-1] == length - length // 2 + i - 1
+    slots = [0] * 4
+    slots[0 if first else 2] = length + i
+    assert step["cache_lengths"] == {"layers": slots, "default": slots[0]}
+    assert len(step["errors"]) == 9
+    assert max(step["errors"].values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "fault,clue",
+  [
+    ("position", "layer 3.*position"),
+    ("input", "input"),
+    ("missing", "recurrent_3"),
+    ("conv_1", "conv_1"),
+    ("value_2", "value_2"),
+    ("logits", "logits"),
+    ("token", "token"),
+    ("step", "step"),
+  ],
+)
+def test_gemma_greedy_fault(monkeypatch, fault, clue):
+  import gemma_numerics as n
+
+  capture = n.generate_steps
+
+  def damaged(*args):
+    out, calls = capture(*args)
+    step = calls[1]
+    if fault == "position":
+      step["positions"][3][1, 0] += 1
+    elif fault == "input":
+      step["input_ids"][1, 0] += 1
+    elif fault == "missing":
+      del step["states"]["recurrent_3"]
+    elif fault == "token":
+      out.sequences[1, -2] += 1
+    elif fault == "logits":
+      out.logits[1][1, 0] += 1
+    elif fault == "step":
+      calls.pop()
+    else:
+      step["states"][fault][1, 0] += 1
+    return out, calls
+
+  monkeypatch.setattr(n, "generate_steps", damaged)
+  with pytest.raises(ValueError, match=clue):
+    n.check_greedy(64, 6, 77)

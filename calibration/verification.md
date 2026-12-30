@@ -27251,3 +27251,23 @@ reports run `shasum -a 256 --check SHA256SUMS` in
    version. Preserve the [T818 boundaries](#priorities-after-t818)
    on compute, FP8, topology and RWKV. Revisit public coverage on
    new immutable sources.
+
+### T856 results
+
+On both [T854 builds](#t854-results), run
+`python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k 'gemma_greedy or gemma_native'`.
+The 16 new tests failed before implementation. All 31 selected tests
+then passed per build. In `python tests/gemma_numerics.py` the greedy
+profiles reproduce the archived eight prompts, masks, positions,
+continuations and logit errors from T854 exactly.
+
+For each request snapshot input IDs, each original temporal block's
+positions, slot counters and eight histories before the next step.
+Recompute all states from the entire prefix with a fresh model and
+empty cache. Use another uncached copy for raw logits and argmax.
+All 192 state comparisons and 24 batched logits passed the T853
+FP32 threshold per build. Maximum absolute errors were 1.193e-6
+and 7.153e-7 respectively. All 48 token choices matched. Checks
+detected a wrong row position, wrong input, missing history, changed
+tail or value, altered logit, altered token and dropped step. This
+covers synthetic greedy selection only.

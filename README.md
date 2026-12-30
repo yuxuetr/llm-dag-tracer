@@ -1187,7 +1187,7 @@ are relative to the matching case in the input matrix. Unmapped entries
 produce exit 1. A link to a derived width or an effective setting
 does not verify the underlying raw inputs individually.
 
-Replay the [291 declarations from the T773 review](calibration/verification.md#t800-results)
+Replay the [291 declarations from the T773 review](calibration/verification.md#t805-results)
 with the pinned configurations, graph directory and checked-in header archives.
 
 ```sh
@@ -1222,8 +1222,10 @@ To inspect the [LFM2](calibration/verification.md#t785-results),
 [StarCoder2](calibration/verification.md#t786-results),
 [Mamba](calibration/verification.md#t789-results),
 [Granite Hybrid](calibration/verification.md#t790-results),
-[Bamba, Nemotron H and Zamba](calibration/verification.md#t795-results)
-and [Falcon-40B](calibration/verification.md#t798-results) controls, run
+[Bamba, Nemotron H and Zamba](calibration/verification.md#t795-results),
+[Falcon-40B](calibration/verification.md#t798-results),
+[OLMo, OLMoE and Phi](calibration/verification.md#t803-results) and
+[retained decoder settings](calibration/verification.md#t804-results), run
 
 ```sh
 python tests/attention_fields.py matrix.json "$EXPANSION_CACHE" "$GRAPHS" --decoders > decoders.json
@@ -1231,6 +1233,7 @@ jq '.cases[] | select(.row==27) | .selectors | {intermediate_size,block_auto_adj
 jq '.cases[] | select(.row==24 or .row==61) | {repo,selectors}' decoders.json
 jq '.cases[] | select(.selectors.num_logits_to_keep) | {repo,counts:.selectors.num_logits_to_keep}' decoders.json
 jq '.cases[] | select(.repo=="tiiuae/falcon-40b") | .selectors' decoders.json
+jq '.cases[] | select(.selectors.clip_qkv or .selectors.num_key_value_heads) | {repo,selectors}' decoders.json
 ```
 
 Each selector pairs the declared value and its observed effect
@@ -1276,11 +1279,22 @@ by the alternative constructor. The working serial forward in
 additive position bias into SDPA. The residual flag leaves the skip
 connection unchanged on both measured paths.
 
-For [OLMo and OLMoE](calibration/verification.md#t801-results),
+For [OLMo and OLMoE](calibration/verification.md#t802-results),
 omit `clip_qkv` or set it to `null` to leave Q/K/V unclipped. A
 finite, nonnegative float sets symmetric bounds. In particular,
-`0.0` clips all three projections to zero. A valid bound can still
-leave the full attention path unverified.
+`0.0` clips all three projections to zero. The geometry check follows
+each clamp into its head view and checks OLMoE Q/K normalization
+before clipping. In the decoder report, `[]` means no clamp.
+
+On Phi-1.5, `num_key_value_heads` is explicitly null. The decoder
+report preserves that declaration in `expected`. Both `observed`
+and the measured cache show 32 heads. The `omitted` control gives
+the same result. Setting 16 halves both K and V projection widths.
+
+Inspect `consumer` for retained fields. For example, Falcon3-1B
+keeps the SiLU gate when `activation` changes to `relu`. The
+tested Llama implementation reads `hidden_act`. This observation
+is specific to the tested builds and paths.
 
 Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
 on the full-depth official meta models.

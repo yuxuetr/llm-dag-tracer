@@ -25336,3 +25336,120 @@ substituted activation, altered head width, extra bias or disconnected
 mask. The short profiles do not observe sliding-window eviction.
 These nine retained declarations have no inference credit. The result
 is limited to the two local implementations and exercised paths.
+
+### T805 results
+
+Use the [T802 environments](#t802-results), [T796 replay](#t796-results)
+and [review command](../README.md#per-release-field-verification).
+Set the pending assertions in the comparison to 18 declarations over
+14 repositories. Compare the input SHA-256 before removing it. Each
+review still exits 1 with a complete JSON report.
+
+The regenerated matrices match T800 byte for byte. Both public
+summaries match T773. Per build the two reviews agree apart from
+their matrix digest. Across builds the 291 unique typed observations
+and their evidence agree. All 261 previously classified declarations
+are unchanged. Only rows 1, 5, 11, 18, 30, 33, 39, 46 and 67 changed.
+SHA-256 of the review against T773 is
+`28fd2b311b3c1eceaa62bd2669355718f3124419377e325d03d73d2bf262aa10`
+on locked and
+`974be937c125357f431e6ea19ed98559c231a9e25adf1280a6edc50d24cb4ffd`
+on source.
+
+| Scope | T800 | Change | T805 |
+| --- | ---: | ---: | ---: |
+| Inference | 92 | +3 | 95 |
+| Prefill only | 4 | 0 | 4 |
+| Prepared generation | 3 | 0 | 3 |
+| Storage | 15 | 0 | 15 |
+| Synthetic initialization | 21 | 0 | 21 |
+| Inactive | 32 | 0 | 32 |
+| Stored only | 85 | +9 | 94 |
+| Overridden | 9 | 0 | 9 |
+| Unresolved | 30 | −12 | 18 |
+
+The original definition gives 1,939 baseline links plus 95 inference
+and four prefill links, **2,038/2,234 (91.23%)**. Including prepared
+generation gives **2,041/2,234 (91.36%)**. Including storage as well
+gives **2,056/2,234 (92.03%)**. The denominator covers non-excluded
+inputs across 69 native releases. The 476 open native cells, six
+blocked releases and gated exclusion are unchanged.
+
+Each build rejected 5,268 edits. Repeat the [T800 mutations](#t800-results)
+with T804 decoder observations, replacing nulls with integer zero
+and other values with null when changing expected or observed values.
+Remove the omitted-input result and zero bounds separately. Verify
+that restoring the original reproduces each result.
+
+| Edited evidence | Rejected |
+| --- | ---: |
+| Six selector changes per classified declaration | 1,638 |
+| Missing details or foreign identities | 563 |
+| Decoder control or observation changes | 302 |
+| Graph digests, components or request profiles | 2,484 |
+| Previous Falcon and DeepSeek gate controls | 242 |
+| Missing expected or observed field on the three nullable inputs | 6 |
+| Phi KV heads, rows or cache lengths in the three runs | 9 |
+| Missing distinction between no clamp and zero, or mistyped limits | 6 |
+| False consumer or two identically wrong observations | 18 |
+
+Repeat the T800 regression selection adding olmo, llama, qwen2,
+phi and nemotron. Each build passed 1,752 tests with 197
+deselected. Ruff lint and formatting passed on 103 files. Pyright
+passed on src and tests in both builds. The full Python and Rust
+suites were last run at [T773](#t773-results). No pretrained weights
+were downloaded and no remote code ran.
+
+#### Priorities after T805
+
+These additional experiments use both builds and have no verification
+credit for the remaining declarations.
+
+1. **Three FP8 activation schemes and one scale format.** Rows 9, 14
+   and 15 use dynamic scaling. Pass the pinned quantization_config to
+   FineGrainedFP8Config.from_dict. Construct a meta FP8Linear with
+   input width 256, output width 128, its block size, activation scheme
+   and scale format. Dynamic creates no activation scale parameter.
+   Changing only the scheme to static adds a scalar. Check a real
+   quantized forward and its input-dependent scales before assigning
+   runtime credit. The ordinary paired graphs do not run that kernel.
+
+   For row 15 the official UE8M0 constructor has one-byte scales.
+   The [45,932 archived scale tensors](#t780-results) use FP32.
+   Distinguish storage dtype, represented values and the converter's
+   rounding rule. Use a pinned value sample if one becomes available.
+   Headers alone cannot distinguish a power of two stored in FP32
+   from another FP32 value.
+
+   To reproduce the synthetic CPU comparison, use the pinned row 15
+   quantization_config as `raw` in this example. A tile of 3 followed
+   by a tile of 9 makes both rounding decisions observable.
+
+   ```python
+   import torch
+   from transformers import FineGrainedFP8Config
+   from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
+
+   x = torch.cat([torch.full((128, 128), v) for v in (3.0, 9.0)], 1)
+   for fmt in ("ue8m0", "float"):
+     cfg = FineGrainedFP8Config.from_dict(dict(raw, scale_fmt=fmt))
+     ops = FineGrainedFP8HfQuantizer(cfg, pre_quantized=False).get_quantize_ops()
+     out = ops.convert({"sample.weight": x})
+     print(out["sample.weight_scale_inv"].float(), out["sample.weight"].float()[0, ::128])
+   ```
+
+   The observed UE8M0 scales were 1/128 and 1/32. Quantized tile
+   values were 384 and 288. With float scales the results were
+   approximately 3/448 and 9/448, both tile values 448. This tests
+   conversion of synthetic inputs only.
+
+2. **Eleven pretraining_tp and three ep_size declarations.** Swap
+   1 and 2 individually on rows 1, 9, 10, 12–19, 59, 67 and 68. Only
+   SmolLM3 starts at 2. For each original and changed full_model,
+   compare parameter names, shapes and dtypes, tp_plan and ep_plan.
+   Compare the two pinned paths with decoder_fields.control_graphs
+   using operators, namespaces, attributes, outputs and edges. Both
+   builds retained each edit without changing any comparison. Require
+   evidence of the training partition for pretraining_tp or of the
+   expert assignment under a concrete distributed configuration for
+   ep_size. A single-process forward establishes neither.

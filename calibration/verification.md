@@ -25597,3 +25597,62 @@ of 696 bank instances gave IDs 0–127 on rank 0 and 128–255 on rank 1
 after subtracting its bank offset. Removing one projection rule
 fails. No token dispatch, distributed forward, training partition
 or publisher serving setup is inferred from the assignment.
+
+### T811 results
+
+Repeat [T805](#t805-results) on the [T807 builds](#t807-results).
+Use the archived T773 reports and graphs to regenerate each matrix
+with `--controls --patched-numerics`. Compare it to the corresponding
+T805 matrix and compare the public summary to T773. Both were byte
+identical in each build. Run the [291-pointer review](../README.md#per-release-field-verification)
+on T773 and on each new matrix. Each run exits 1 and writes a complete
+report. Check the matrix digest before comparing all other fields.
+Both inputs agree on each build. All 291 typed pointer records
+including their evidence agree across the two builds.
+
+| Scope | T805 | T811 |
+| --- | ---: | ---: |
+| Inference | 95 | 95 |
+| Prefill only | 4 | 4 |
+| Prepared generation | 3 | 3 |
+| Storage | 15 | 15 |
+| Quantized parameter layout | 0 | 3 |
+| Synthetic conversion | 0 | 1 |
+| Synthetic initialization | 21 | 21 |
+| Inactive | 32 | 32 |
+| Stored only | 94 | 94 |
+| Overridden | 9 | 9 |
+| Unresolved | 18 | 14 |
+
+Only rows 9, 14 and 15 changed. The 14 unresolved pointers match
+the [parallel plan diagnostic](#t810-results) by row, path and value.
+The review SHA-256 on the original matrix is
+`1f46b1056c4d9b68c2924143e3d84732f761962442aa38df65db6b23149633f4`
+on locked and
+`062e854b82af53322259f33765963236e4bd4d1fb4e71064ede0415d1d9fcebc`
+on source.
+
+The two new scopes are separate from inference, generation and
+published storage. The [previous link totals](#t805-results) remain
+2,038/2,234 including prefill, 2,041 including prepared generation
+and 2,056 including storage. There are still 476 open native cells.
+Six public releases remain blocked. None of the 75 public releases
+has every applicable check verified.
+
+Repeat the [T805 mutations](#t805-results) with fresh storage_fields
+and the four additional selectors. Each build rejected 5,435 edits,
+including 1,662 selector changes, 569 missing details or changed
+identities, 302 decoder edits, 2,484 graph context changes, 242 Falcon
+and DeepSeek controls and 39 nullable or consumer changes. The other
+137 were 72 changed tile entries (set each to false or add 0.02),
+25 mistyped controls, 19 missing details, nine replaced digests or
+pair counts, six missing archive fields, four promotions to storage
+and two swapped converter outputs. These counts concern the review.
+The standalone matrix reader has its own acceptance checks.
+
+Ruff lint and formatting passed on 105 files. Pyright passed on
+src and tests for both builds. The ten local artifacts in
+`out/verification-matrix/t811` include both reviews, matrices,
+parallel plans and two CSVs. Run `shasum -a 256 --check SHA256SUMS`
+inside that directory. The artifacts are generated locally and
+excluded from version control.

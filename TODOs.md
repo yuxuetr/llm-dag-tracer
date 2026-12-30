@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P585–P589](#p585p589-design-and-acceptance) — **1/5 tasks complete** (T836–T840).
+[P585–P589](#p585p589-design-and-acceptance) — **2/5 tasks complete** (T836–T840).
 
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
@@ -5417,9 +5417,9 @@ No new GraphIR fields, loaders or changes to downstream cards.
 
 ## P586 — Bind prefill to the full model and request
 
-**Progress** — **0/1 engine tasks complete** (T837). **P0**
+**Progress** — **1/1 engine tasks complete** (T837). **P0**
 
-- [ ] **T837** *(TODO)* T836. Check every original convolution and RG-LRU owner, including nonrepresentative layers. Require the prefill result only on matching requests and leave attention-only stacks unscored. Document the two modes.
+- [x] **T837** *(DONE)* T836. Check every original convolution and RG-LRU owner, including nonrepresentative layers. Require the prefill result only on matching requests and leave attention-only stacks unscored. Document the two modes. — Both T834 edits now fail full-model verification in both builds. All 14 selected tests passed. [T837](calibration/verification.md#t837-results).
 
 ## P587 — Locate reduced precision attention error
 

@@ -1,5 +1,7 @@
 """Compare the official pre-load FP8 decoder with the authenticated DeepSeek headers."""
 
+import math
+
 import torch
 from transformers import FineGrainedFP8Config
 from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
@@ -8,6 +10,8 @@ from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.verify import _same_value
 
 ACTIVATION = "quantization_config/activation_scheme"
+FORMAT = "quantization_config/scale_fmt"
+TILES = [3.0, -9.0, 0.0, 7.0, 7.5, -3.5]
 
 
 def activation_layout(raw: dict, tensors: dict) -> dict:
@@ -150,6 +154,114 @@ def layout_matches(check: dict, inputs: dict) -> bool:
       "activation_elements": 0,
       "control_elements": linears + 2 * routed * experts,
       "meta_scale_dtype": "float8_e8m0fnu" if indexed else "float32",
+    },
+    check,
+    "",
+  )
+
+
+def _convert_tiles(ops) -> dict:
+  samples = torch.tensor(TILES, dtype=torch.float32, device="cpu").view(2, 3)
+  x = samples.repeat_interleave(128, 0).repeat_interleave(128, 1)
+  partial = x[:-1]
+  skipped = ops.convert({"partial.weight": partial})
+  if skipped.keys() != {"partial.weight"} or skipped["partial.weight"] is not partial:
+    raise ValueError("unexpected FP8 conversion of partial tiles")
+  result = ops.convert({"probe.weight": x})
+  weight, scales = result["probe.weight"], result["probe.weight_scale_inv"]
+  restored = ops.reverse_op.convert({"weight": weight, "weight_scale_inv": scales})["weight"]
+  if (
+    weight.dtype != torch.float8_e4m3fn
+    or scales.shape != samples.shape
+    or weight.shape != x.shape
+    or restored.shape != x.shape
+  ):
+    raise ValueError("wrong FP8 conversion grid")
+
+  def values(tensor):
+    tiles = tensor.float().view(2, 128, 3, 128)
+    first = tiles[:, :1, :, :1]
+    if not torch.equal(first.expand_as(tiles), tiles):
+      raise ValueError("inconsistent FP8 tile")
+    return first.flatten().tolist()
+
+  return {
+    "scale_dtype": str(scales.dtype).removeprefix("torch."),
+    "scales": scales.float().flatten().tolist(),
+    "values": values(weight),
+    "restored": values(restored),
+  }
+
+
+def scale_conversion(quant: dict) -> dict:
+  if quant.get("scale_fmt") != "ue8m0" or not _same_value(
+    quant.get("weight_block_size"), [128, 128], ""
+  ):
+    raise ValueError("expected V3.2 FP8 scale format")
+
+  def run(settings):
+    cfg = FineGrainedFP8Config.from_dict(settings)
+    if not isinstance(cfg, FineGrainedFP8Config) or cfg.scale_fmt != settings["scale_fmt"]:
+      raise ValueError("wrong FP8 scale format")
+    quantizer = FineGrainedFP8HfQuantizer(cfg, pre_quantized=False)
+    return _convert_tiles(quantizer.get_quantize_ops())
+
+  check = {
+    "source": "/" + FORMAT,
+    "scope": "synthetic_conversion",
+    "status": "verified",
+    "expected": quant["scale_fmt"],
+    "observed": "ue8m0",
+    "control": "float",
+    "tiles": TILES.copy(),
+    "effective": run(quant),
+    "control_effective": run(dict(quant, scale_fmt="float")),
+  }
+  if not conversion_matches(check):
+    raise ValueError("wrong FP8 rounding or reconstruction")
+  return check
+
+
+def conversion_matches(check: dict) -> bool:
+  # These extrema and their quotients are exactly representable in E4M3.
+  ratios = [abs(v) / 448 if v else 1.0 for v in TILES]
+  rounded = [2.0 ** math.ceil(math.log2(v)) for v in ratios]
+  control = check.get("control_effective")
+  if not isinstance(control, dict):
+    return False
+  # The converter takes two reciprocals in FP32. Allow one rounding step.
+  for key, expected in (("scales", ratios), ("restored", TILES)):
+    actual = control.get(key)
+    if (
+      not isinstance(actual, list)
+      or len(actual) != len(expected)
+      or any(
+        type(a) is not float or not math.isclose(a, b, rel_tol=1e-7)
+        for a, b in zip(actual, expected)
+      )
+    ):
+      return False
+  return _same_value(
+    {
+      "source": "/" + FORMAT,
+      "scope": "synthetic_conversion",
+      "status": "verified",
+      "expected": "ue8m0",
+      "observed": "ue8m0",
+      "control": "float",
+      "tiles": TILES,
+      "effective": {
+        "scale_dtype": "float8_e8m0fnu",
+        "scales": rounded,
+        "values": [v / s for v, s in zip(TILES, rounded)],
+        "restored": TILES,
+      },
+      "control_effective": {
+        "scale_dtype": "float32",
+        "scales": control["scales"],
+        "values": [math.copysign(448.0, v) if v else 0.0 for v in TILES],
+        "restored": control["restored"],
+      },
     },
     check,
     "",

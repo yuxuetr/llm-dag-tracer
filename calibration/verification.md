@@ -25525,3 +25525,32 @@ activation parameters. Missing or false values on all 12 selector
 keys and swapped archive digests or pair totals were rejected in
 both builds. This establishes the parameter layout only. No device
 loader, accelerated FP8 forward or learned scales were exercised.
+
+### T809 results
+
+Repeat [T808](#t808-results) including the new conversion test.
+Both builds passed 27 tests after the initial failing case. Filter
+the review for `synthetic_conversion` on row 15. The converter
+runs on CPU with pre_quantized=False. Compare six constant FP32
+tiles of 128 by 128 in a 2 by 3 grid. Removing the last row leaves
+the entire input unconverted. Every converted and reconstructed
+element in a tile must equal its representative.
+
+| Tile value | UE8M0 inverse scale | E4M3 with UE8M0 | E4M3 with float |
+| ---: | ---: | ---: | ---: |
+| 3 | 1/128 | 384 | 448 |
+| −9 | 1/32 | −288 | −448 |
+| 0 | 1 | 0 | 0 |
+| 7 | 1/64 | 448 | 448 |
+| 7.5 | 1/32 | 240 | 448 |
+| −3.5 | 1/128 | −448 | −448 |
+
+For nonzero constant v the float reference is abs(v)/448. Round
+that ratio up to the next power of two for UE8M0, retaining exact
+powers. UE8M0 reconstructed every chosen value exactly. Float
+reconstructed 3 as 2.999999761581421 and the rest exactly. The
+relative tolerance is 1e−7 for float scales and reconstruction only.
+Changing a zero to false, removing the control, dropping the archived
+scale dtype or promoting the observation to storage or inference
+fails. All 45,932 archived V3.2 scale tensors have F32 headers.
+Their values and the original quantization procedure remain unknown.

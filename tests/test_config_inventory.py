@@ -78,6 +78,40 @@ def test_fp8_activation_layout(tmp_path, name):
       activation_layout(cfg, tensors)
 
 
+def test_fp8_scale_rounding_is_synthetic(tmp_path):
+  from copy import deepcopy
+
+  from checkpoint_cohort import unpack_pair
+  from fp8_fields import conversion_matches, scale_conversion
+
+  raw, _, _ = unpack_pair(tmp_path, "deepseek-ai/DeepSeek-V3.2")
+  quant = json.loads(raw)["quantization_config"]
+  selector = scale_conversion(quant)
+  assert selector["scope"] == "synthetic_conversion"
+  assert selector["observed"] == "ue8m0" and selector["control"] == "float"
+  assert selector["effective"]["scales"] == [1 / 128, 1 / 32, 1.0, 1 / 64, 1 / 32, 1 / 128]
+  assert selector["effective"]["values"] == [384, -288, 0, 448, 240, -448]
+  assert selector["control_effective"]["values"] == [448, -448, 0, 448, 448, -448]
+  assert selector["control_effective"]["scales"] == pytest.approx(
+    [3 / 448, 9 / 448, 1, 7 / 448, 7.5 / 448, 3.5 / 448]
+  )
+  assert conversion_matches(selector)
+  for side in ("effective", "control_effective"):
+    for key in ("values", "scales", "restored"):
+      broken = deepcopy(selector)
+      broken[side][key][2] = False
+      assert not conversion_matches(broken)
+      broken[side][key][2] = -1.0
+      assert not conversion_matches(broken)
+  for field in selector:
+    assert not conversion_matches({k: v for k, v in selector.items() if k != field})
+  for scope in ("inference", "storage", "quantized_layout"):
+    assert not conversion_matches(dict(selector, scope=scope))
+  for change in ({"weight_block_size": [64, 128]}, {"scale_fmt": "float"}, {"scale_fmt": None}):
+    with pytest.raises(ValueError, match="FP8"):
+      scale_conversion(dict(quant, **change))
+
+
 def graph_context():
   from generative_cohort import PUBLIC_REQUESTS
 

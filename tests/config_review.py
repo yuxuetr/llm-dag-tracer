@@ -22,7 +22,14 @@ from decoder_fields import (
   decoder_fields,
   expected_width,
 )
-from fp8_fields import ACTIVATION, activation_layout, layout_matches
+from fp8_fields import (
+  ACTIVATION,
+  FORMAT,
+  activation_layout,
+  conversion_matches,
+  layout_matches,
+  scale_conversion,
+)
 from generative_cohort import PUBLIC_REQUESTS
 from matrix_report import trace_dtype
 from position_fields import position_fields
@@ -191,6 +198,8 @@ def storage_fields(case: dict) -> dict:
     for path, (value, actual) in observed.items()
   }
   selectors[ACTIVATION] = activation_layout(config, tensors)
+  if config["model_type"] == "deepseek_v32":
+    selectors[FORMAT] = scale_conversion(quant)
   return {
     "header_sha256": digest,
     "index_sha256": spec["sha256"],
@@ -595,8 +604,12 @@ def supported_scope(name: str, key: str, row: dict, check: dict, inputs: dict) -
         or not _same_value(row["pairs"], inventory.get("quant_aux_tensor_count"), "")
       ):
         return False
+      fp8 = archive.get("storage_delta", {}).get("fp8", {})
+      if fp8.get("scale_dtype") != "float32":
+        return False
+      if key == FORMAT:
+        return row["architecture"] == "DeepseekV32ForCausalLM" and conversion_matches(check)
       if key == ACTIVATION:
-        fp8 = archive.get("storage_delta", {}).get("fp8", {})
         return layout_matches(check, inputs) and _same_value(
           check["decoder_pairs"], fp8.get("decoder_pairs"), ""
         )
@@ -666,7 +679,7 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
     if name == "decoders":
       keys = DECODERS.get(base["architecture"], set())
     if name == "storage" and repo in DEEPSEEK_FP8:
-      keys = keys | {ACTIVATION}
+      keys = keys | {ACTIVATION, FORMAT}
     expected = {p[1:] for p in pointers if p[1:] in keys or p[1:].split("/")[0] in keys}
     if expected != row["selectors"].keys():
       raise ValueError(f"{repo}: wrong {name} selectors {expected ^ row['selectors'].keys()}")
@@ -723,6 +736,8 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
       }
       if name == "storage":
         details.update({k: report[k] for k in ("header_sha256", "index_sha256", "pairs")})
+        if path[1:] in (ACTIVATION, FORMAT):
+          details["header_scale_dtype"] = report["archive"]["storage_delta"]["fp8"]["scale_dtype"]
       if details:
         item["evidence"] = details
     result.append(item)

@@ -5667,7 +5667,7 @@ the [120,160] query projection by imposing the default quotient on
 that override. Check the actual module dimensions, projection shapes
 and scales. Exercise grouped RG-LRU gates at original layer indices.
 
-- [x] **T859** *(DONE)* T858. Verify grouped captures with and without pinned graphs. Test omitted declarations, corrupted original modules, changed ports, missing evidence and restoration. Keep raw and module-backed outcomes distinct. — undefined [T859](calibration/verification.md#t859-results).
+- [x] **T859** *(DONE)* T858. Verify grouped captures with and without pinned graphs. Test omitted declarations, corrupted original modules, changed ports, missing evidence and restoration. Keep raw and module-backed outcomes distinct. — Both builds passed 46 checks. All ten grouped replays accepted clean evidence and detected 30 edits. [T859](calibration/verification.md#t859-results).
 
 ## P610 — Check odd partial rotary dimensions
 

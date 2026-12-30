@@ -1286,6 +1286,14 @@ decode only. Use `--profile '{"mode":"prefill"}'` to check prefill alone.
 Reference fixtures retain their own modes. Duplicate releases or cells
 in the selection fail even when their verdicts agree.
 
+For [public input and output queries](calibration/verification.md#t886-results),
+the reader checks the ordered integer arguments against the selected
+request. Decode includes the prefix in the mask length. RWKV decode
+uses token IDs and recurrent state alone. Logits must have one row per
+batch and token and match the verified vocabulary width. The reader
+allows floating logits even when a BF16 model returns FP32. Replay
+the original graphs to verify the exact output precision.
+
 For [public cache fields](calibration/verification.md#t884-results), even a
 single-field query uses the verified depth, layer types, representative
 indices and paired decode tensors. For example, inspect the per-sequence

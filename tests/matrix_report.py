@@ -493,16 +493,51 @@ def cache_geometry(layers: list, slots: list[dict]) -> dict:
   }
 
 
-def backed_cache(case: dict, row: dict) -> bool:
-  """Validate public decode counts against evidence outside the selected field."""
+def request_ports(field: str, tensors: list, request: dict, family: str, vocab: int | None) -> bool:
+  """Check the ordered causal arguments before the separate cache suffix."""
+  batch, length = request["batch_size"], request["seq_len"]
+  decode = request["mode"] == "decode"
+  if field == "inputs":
+    expected = [("input_ids", [batch, length])]
+    if not decode or family != "rwkv":
+      expected.append(("attention_mask", [batch, request["cache_len"] + length]))
+      if decode:
+        expected.append(("position_ids", [batch, length]))
+    prefix = "past_"
+  else:
+    if type(vocab) is not int or not 0 < vocab < 2**64:
+      return False
+    expected = [("logits", [batch, length, vocab])]
+    prefix = "present_"
+  if len(tensors) < len(expected) or any(
+    not isinstance(t, dict) or not nonblank(t.get("name")) for t in tensors
+  ):
+    return False
+  for tensor, (name, shape) in zip(tensors, expected, strict=False):
+    dtype = tensor.get("dtype")
+    if (
+      tensor["name"] != name
+      or not _same_value(shape, tensor.get("shape"), "shape")
+      or not isinstance(dtype, str)
+      or (dtype != "int64" if field == "inputs" else dtype not in _CACHE_BYTES)
+    ):
+      return False
+  return all(decode and t["name"].startswith(prefix) for t in tensors[len(expected) :])
+
+
+def backed_ports(case: dict, row: dict) -> bool:
+  """Bind public request tensors and cache measurements even on filtered queries."""
   if case["cohort"] != "public":
     return True
-  request = PUBLIC_REQUESTS[1]
+  mode = row["profile"].get("mode")
+  if mode not in ("prefill", "decode") or (row["group"] == "cache" and mode != "decode"):
+    return False
+  request = PUBLIC_REQUESTS[1 if mode == "decode" else 0]
   dtype = trace_dtype(case, request)
   if dtype not in _CACHE_BYTES:
     return False
-  decode = dict(request, dtype=dtype)
-  trace = "/components/0/traces/0/"
+  scope = dict(request, dtype=dtype)
+  trace = "/components/0/traces/0/" if mode == "decode" else "/components/0/traces/1/"
 
   def read(group, key, unit, path, source, *sources):
     hits = [
@@ -510,7 +545,7 @@ def backed_cache(case: dict, row: dict) -> bool:
       for c in case["cells"]
       if c["group"] == group
       and c["field"] == key
-      and (group != "trace" or c["profile"].get("mode") == "decode")
+      and (group != "trace" or c["profile"].get("mode") == mode)
     ]
     if len(hits) != 1:
       return None
@@ -518,7 +553,7 @@ def backed_cache(case: dict, row: dict) -> bool:
     checks = cell.get("comparisons")
     if (
       cell["component"] != "text"
-      or not _same_value(cell["profile"], decode if group in ("cache", "trace") else {}, "")
+      or not _same_value(cell["profile"], scope if group in ("cache", "trace") else {}, "")
       or cell["status"] != "verified"
       or cell.get("reason")
       or cell.get("unit") != unit
@@ -537,25 +572,45 @@ def backed_cache(case: dict, row: dict) -> bool:
     ):
       return None
     if key == "dtype" and not any(
-      {"component": "text", "kind": kind, "locator": locator, "mode": "decode"}
+      {"component": "text", "kind": kind, "locator": locator, "mode": mode}
       in checks[0]["evidence"]["sources"]
       for kind, locator in (("config", "dtype"), ("config", "torch_dtype"), ("fallback", "dtype"))
     ):
       return None
     return checks[0]["observed"]
 
-  key = "num_hidden_layers"
-  depth = read(
-    "architecture",
-    key,
-    "layers",
-    "/components/0/architecture/" + key,
-    "/" + key,
-    *(
-      {"component": "text", "kind": "config", "locator": key, "mode": p["mode"]}
-      for p in PUBLIC_REQUESTS
-    ),
-  )
+  def declared(key, unit):
+    return read(
+      "architecture",
+      key,
+      unit,
+      "/components/0/architecture/" + key,
+      "/" + key,
+      *(
+        {"component": "text", "kind": "config", "locator": key, "mode": p["mode"]}
+        for p in PUBLIC_REQUESTS
+      ),
+    )
+
+  if read("trace", "dtype", "dtype", trace + "dtype", "GraphIR") != dtype:
+    return False
+  field = row["field"]
+  ports = {
+    k: read("trace", k, "tensors", trace + k, "GraphIR", {"kind": "graph", "locator": k})
+    for k in ("inputs", "outputs")
+    if mode == "decode" or k == field
+  }
+  if row["group"] == "trace":
+    tensors = ports[field]
+    vocab = declared("vocab_size", "tokens") if field == "outputs" else None
+    if not isinstance(tensors, list) or not request_ports(
+      field, tensors, request, case.get("family", ""), vocab
+    ):
+      return False
+    if mode == "prefill":
+      return True
+
+  depth = declared("num_hidden_layers", "layers")
   owners = read(
     "layers",
     "representative",
@@ -602,20 +657,17 @@ def backed_cache(case: dict, row: dict) -> bool:
     and (folded or owners == list(range(depth)))
     and isinstance(layers, list)
     and len(layers) == depth
-    and read("trace", "dtype", "dtype", trace + "dtype", "GraphIR") == dtype
   ):
     return False
-  inputs, outputs = (
-    read("trace", key, "tensors", trace + key, "GraphIR", {"kind": "graph", "locator": key})
-    for key in ("inputs", "outputs")
-  )
+  inputs, outputs = ports["inputs"], ports["outputs"]
   if not isinstance(inputs, list) or not isinstance(outputs, list):
     return False
   try:
     expected = cache_geometry(layers, decode_slots(owners, inputs, outputs))
   except ValueError:
     return False
-  field = row["field"]
+  if row["group"] == "trace":
+    return True
   if field not in expected:
     return False
   if field.endswith("_per_token"):
@@ -801,7 +853,13 @@ def view(
         or not all(backed_match(row, r) for r in row["comparisons"])
         or (row["group"] == "checkpoint" and not backed_checkpoint(case, row))
         or (row["group"] == "parameters" and not backed_parameters(case, row))
-        or (row["group"] == "cache" and not backed_cache(case, row))
+        or (
+          (
+            row["group"] == "cache"
+            or (row["group"] == "trace" and row["field"] in ("inputs", "outputs"))
+          )
+          and not backed_ports(case, row)
+        )
         or (
           row["group"] == "runtime"
           and row["field"] == "logits_shape"

@@ -1501,19 +1501,19 @@ def cache_matrix():
     "GraphIR",
     {"component": "text", "kind": "config", "locator": "torch_dtype", "mode": "decode"},
   )
-  depth = "num_hidden_layers"
-  add(
-    "architecture",
-    depth,
-    3,
-    "layers",
-    "/components/0/architecture/" + depth,
-    "/" + depth,
-    *(
-      {"component": "text", "kind": "config", "locator": depth, "mode": mode}
-      for mode in ("prefill", "decode")
-    ),
-  )
+  for key, value, unit in (("num_hidden_layers", 3, "layers"), ("vocab_size", 32, "tokens")):
+    add(
+      "architecture",
+      key,
+      value,
+      unit,
+      "/components/0/architecture/" + key,
+      "/" + key,
+      *(
+        {"component": "text", "kind": "config", "locator": key, "mode": mode}
+        for mode in ("prefill", "decode")
+      ),
+    )
   add(
     "layers",
     "representative",
@@ -1815,6 +1815,24 @@ def test_cache_storage_single_layout(kind):
   replace_cache_value(cells, "fixed_state_bytes", 480 if linear else 0)
   replace_cache_value(cells, "cache_kind", kind)
   assert view(data, group="cache")["totals"]["verified_fraction"] == 1
+  if linear:
+    case = data["cases"][0]
+    case["family"] = "rwkv"
+    ids = {"name": "input_ids", "dtype": "int64", "shape": [1, 1]}
+    mask = {"name": "attention_mask", "dtype": "int64", "shape": [1, 14]}
+    state = cells["inputs"]["comparisons"][0]["observed"]
+    replace_cache_value(cells, "inputs", [ids, *state])
+    assert not view(
+      data,
+      model="org/a",
+      field="inputs",
+      require_field=["trace.inputs"],
+      profile={"mode": "decode"},
+    )["failures"]
+    replace_cache_value(cells, "inputs", [ids, mask, *state])
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, field="inputs")
+    replace_cache_value(cells, "inputs", state)
   replace_cache_value(cells, "cache_kind", "hybrid")
   with pytest.raises(ValueError, match="evidence"):
     view(data, field="cache_kind")
@@ -1823,6 +1841,83 @@ def test_cache_storage_single_layout(kind):
     cells[key]["comparisons"][0]["observed"].pop()
   with pytest.raises(ValueError, match="evidence"):
     view(data, field="fixed_state_bytes")
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("field", ["inputs", "outputs"])
+def test_public_request_ports(mode, field):
+  from matrix_report import view
+
+  data, cells = cache_matrix()
+  case = data["cases"][0]
+  n = 8 if mode == "prefill" else 1
+  if mode == "prefill":
+    for key in ("dtype", "inputs", "outputs"):
+      row = cells[key]
+      row["profile"] = dict(matrix.PUBLIC_REQUESTS[0], dtype="bfloat16")
+      check = row["comparisons"][0]
+      check["pointer"] = "/components/0/traces/1/" + key
+      if key == "dtype":
+        check["evidence"]["sources"][0]["mode"] = mode
+  if field == "inputs":
+    ports = [
+      {"name": "input_ids", "dtype": "int64", "shape": [1, n]},
+      {"name": "attention_mask", "dtype": "int64", "shape": [1, 8 if n == 8 else 14]},
+    ]
+    if mode == "decode":
+      ports.append({"name": "position_ids", "dtype": "int64", "shape": [1, 1]})
+  else:
+    # Some BF16 causal heads promote logits to FP32.
+    ports = [{"name": "logits", "dtype": "float32", "shape": [1, n, 32]}]
+  state = cells[field]["comparisons"][0]["observed"]
+  complete = ports + state if mode == "decode" else ports
+  replace_cache_value(cells, field, complete)
+  opts: dict = {
+    "model": "org/a",
+    "field": field,
+    "group": "trace",
+    "profile": {"mode": mode},
+    "require_field": ["trace." + field],
+  }
+  clean = view(data, **opts)
+  assert not clean["failures"]
+  edited = deepcopy(complete)
+  edited[0]["shape"][-1] += 1
+  for bad in (
+    edited,
+    complete[1:],
+    [complete[0], *complete],
+    [*complete, state[0]],
+    [dict(complete[0], dtype="bool"), *complete[1:]],
+    [dict(complete[0], shape=[True, *complete[0]["shape"][1:]]), *complete[1:]],
+    [dict(complete[0], name="other"), *complete[1:]],
+    [*state, *ports],
+  ):
+    replace_cache_value(cells, field, bad)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+  replace_cache_value(cells, field, complete)
+  if field == "inputs":
+    for bad in (
+      [complete[1], complete[0], *complete[2:]],
+      [complete[0], dict(complete[1], shape=[1, n + 1]), *complete[2:]],
+      [complete[0], *complete[2:]],
+    ):
+      replace_cache_value(cells, field, bad)
+      with pytest.raises(ValueError, match="evidence"):
+        view(data, **opts)
+    replace_cache_value(cells, field, complete)
+  if field == "outputs":
+    source = cells["vocab_size"]
+    case["cells"].remove(source)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+    case["cells"].append(source)
+    replace_cache_value(cells, "vocab_size", 33)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **opts)
+    replace_cache_value(cells, "vocab_size", 32)
+  assert view(data, **opts) == clean
 
 
 def measured_compute(key, value, unit, kind, locator):

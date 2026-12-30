@@ -28187,3 +28187,30 @@ accepted 18 reviewed warnings. Ruff checked 106 files, Pyright
 passed in both environments and the 93 Rust tests passed with
 the existing SDK warnings. In `out/verification-matrix/t885`,
 `shasum -a 256 --check SHA256SUMS` verified 18 local artifacts.
+
+### T886 results
+
+At ecae1c4, query `trace.inputs` and `trace.outputs` separately
+for each mode of each of the 69 native passes. Increasing the last
+axis of the first tensor on both sides of each comparison passed
+all 276 filtered queries. The four `test_public_request_ports`
+cases failed before the change on both builds.
+
+The reader now checks ordered public arguments, request dimensions
+and the output width against the two config observations of
+`vocab_size`. The decode state suffix uses the [T883](#t883-results)
+handoff. RWKV decode takes IDs and recurrent state only. Falcon
+Mamba and NVIDIA Nemotron Nano have FP32 logits for both BF16
+profiles. A floating output is required. Exact dtype attribution
+still needs trusted replay.
+
+Both builds passed 276 clean queries on each of T773, T867, T880
+and the T885 replay. Changing the first argument's last axis, name
+multiplicity, presence, dtype or batch type rejected 1,380 edits
+per matrix and build. Changing each mask and position span separately
+rejected 205 more. Duplicated, missing and altered vocabulary
+evidence rejected 552 output queries. Restored results matched.
+Repeating T884 and T885 kept all 345 cache fields and the same 333
+replay differences on edited copies. The latest 146 matrix tests
+replace the earlier entries in the T885 groups. All 4,310 collected
+Python IDs passed per build. Both Pyright runs and Ruff passed.

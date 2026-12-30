@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P592–P596](#p592p596-design-and-acceptance) — **4/5 tasks complete** (T843–T847).
 
-[P597](#p597--correct-recurrentgemma-parameter-roles) — **0/1 tasks complete** (T848).
+[P597](#p597--correct-recurrentgemma-parameter-roles) — **1/1 tasks complete** (T848).
 
 [P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
@@ -5523,7 +5523,7 @@ RWKV on a new upstream version or a changed frozen replay.
 
 ## P597 — Correct RecurrentGemma parameter roles
 
-**Progress** — **0/1 engine tasks complete** (T848). **P0**
+**Progress** — **1/1 engine tasks complete** (T848). **P0**
 
 Run before T847. The unmodified official default model exports
 587,729,920 parameters as other and zero as attention_or_ssm.
@@ -5531,7 +5531,7 @@ The independent full-model inventory also lacks the recurrent
 block and MLP classes. Check the actual owners without classifying
 an arbitrary temporal block as an attention module.
 
-- [ ] **T848** *(TODO)* T845–T846. Bind temporal parameters to their owners and reconcile dense, attention, recurrent, norm, embedding and output subtotals against independent formulas. Preserve unique totals, tied weights and unrelated classes. Recheck old reports.
+- [x] **T848** *(DONE)* T845–T846. Bind temporal parameters to their owners and reconcile dense, attention, recurrent, norm, embedding and output subtotals against independent formulas. Preserve unique totals, tied weights and unrelated classes. Recheck old reports. — Both builds passed 18 controls. All three Rust export pairs kept their unique totals and matched the independent inventory. [T848](calibration/verification.md#t848-results).
 
 ## P596 — Reconcile the native and architecture audit
 

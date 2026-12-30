@@ -408,7 +408,7 @@ if __name__ == "__main__":
     raise SystemExit(int(result["counts"] != {"verified": 143}))
   if args.inspect is decoder_fields:
     raise SystemExit(
-      int(result["counts"] != {"verified": 16} or result["selector_counts"] != {"verified": 78})
+      int(result["counts"] != {"verified": 19} or result["selector_counts"] != {"verified": 81})
     )
   if args.inspect is generation_fields:
     raise SystemExit(int(result["counts"] != {"verified": 621}))

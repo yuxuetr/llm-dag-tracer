@@ -609,3 +609,77 @@ def test_falcon_alibi_requires_scaled_position_bias(falcon):
     next(n for n in graph.nodes if n.op == op).attrs[key] = value
     with pytest.raises(ValueError, match="decode"):
       falcon_profile(raw, model, [graphs[0], graph])
+
+
+@pytest.mark.parametrize(
+  "family,arch",
+  [("olmo", "OlmoForCausalLM"), ("olmoe", "OlmoeForCausalLM"), ("phi", "PhiForCausalLM")],
+)
+def test_null_attention_evidence_separates_raw_and_resolved(family, arch, monkeypatch):
+  from config_inventory import typed
+  from config_review import supported_scope
+  from decoder_fields import decoder_fields
+
+  phi = family == "phi"
+  key = "num_key_value_heads" if phi else "clip_qkv"
+  options: dict = {"num_experts": 4, "num_experts_per_tok": 2} if family == "olmoe" else {}
+  if not phi:
+    options.update(clip_qkv=None)
+  raw, model, graphs = paired(
+    dict(
+      model_type=family,
+      architectures=[arch],
+      num_hidden_layers=2,
+      hidden_size=32,
+      num_attention_heads=4,
+      num_key_value_heads=None if phi else 4,
+      intermediate_size=64,
+      vocab_size=64,
+      **options,
+    )
+  )
+  original = model.config.to_dict()
+  inputs = {"/" + k: typed(v) for k, v in raw.items()}
+  row = dict(decoder_fields(raw, model, graphs), architecture=arch)
+  item = row["selectors"][key]
+  assert item["expected"] is None and item["scope"] == "inference"
+  assert item["omitted"] == item["effective"]
+  if phi:
+    assert item["observed"] == 4 and item["control"] == 2
+    assert item["effective"] == {"kv_heads": 4, "kv_rows": 32, "cache_lengths": [8, 13, 14]}
+    assert item["control_effective"] == {"kv_heads": 2, "kv_rows": 16, "cache_lengths": [8, 13, 14]}
+  else:
+    assert item["observed"] is None and item["control"] == 1.0
+    assert item["effective"] == []
+    assert item["control_effective"] == [-1.0, 1.0]
+    assert item["zero_limits"] == [-0.0, 0.0]
+  assert supported_scope("decoders", key, row, item, inputs)
+  for field in (
+    "control",
+    "control_effective",
+    "expected",
+    "observed",
+    "omitted",
+    "effective",
+    "zero_limits",
+  ):
+    if field in item:
+      assert not supported_scope(
+        "decoders", key, row, {k: v for k, v in item.items() if k != field}, inputs
+      )
+  assert not supported_scope("decoders", key, row, dict(item, control=True), inputs)
+  assert not supported_scope("decoders", key, row, dict(item, observed=False), inputs)
+  assert model.config.to_dict() == original
+  assert not decoder_fields({k: v for k, v in raw.items() if k != key}, model, graphs)["selectors"]
+  with monkeypatch.context() as patch:
+    patch.setattr(model.config, key, item["control"])
+    with pytest.raises(ValueError, match=key):
+      decoder_fields(raw, model, graphs)
+  with monkeypatch.context() as patch:
+    patch.setattr(model.model.layers[-1].self_attn, "layer_idx", 0)
+    with pytest.raises(ValueError, match="owner"):
+      decoder_fields(raw, model, graphs)
+  with monkeypatch.context() as patch:
+    patch.setattr(graphs[-1].trace, "cache_len", 12)
+    with pytest.raises(ValueError, match="decode"):
+      decoder_fields(raw, model, graphs)

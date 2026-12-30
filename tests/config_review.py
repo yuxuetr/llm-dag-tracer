@@ -39,6 +39,9 @@ PAIRED = {
   "recurrent": recurrent_fields,
 }
 DECODERS = {
+  "OlmoForCausalLM": {"clip_qkv"},
+  "OlmoeForCausalLM": {"clip_qkv"},
+  "PhiForCausalLM": {"num_key_value_heads"},
   "FalconForCausalLM": set(FALCON_SWITCHES),
   "BambaForCausalLM": {"num_logits_to_keep", "use_mamba_kernels"},
   "NemotronHForCausalLM": {"num_logits_to_keep", "mamba_hidden_act", *MIXER_EXTRAS},
@@ -210,7 +213,7 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     or summary.get("status") != "verified"
     or type(observed) is not int
     or observed <= 0
-    or type(control) is not type(value)
+    or (value is not None and type(control) is not type(value))
     or value == control
     or effective is None
     or alternate is None
@@ -221,6 +224,37 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     and architecture != "Starcoder2ForCausalLM"
     and not _same_value(observed, inputs.get("/num_hidden_layers", {}).get("value"), "")
   ):
+    return False
+  if key in ("clip_qkv", "num_key_value_heads"):
+    if (
+      scope != "inference"
+      or "expected" not in check
+      or "observed" not in check
+      or value is not None
+      or inputs.get("/" + key, {}).get("value", ...) is not None
+      or not _same_value(check.get("omitted"), effective, "")
+    ):
+      return False
+    if key == "clip_qkv":
+      return (
+        check["observed"] is None
+        and _same_value(control, 1.0, "")
+        and effective == []
+        and _same_value(alternate, [-1.0, 1.0], "")
+        and _same_value(check.get("zero_limits"), [-0.0, 0.0], "")
+      )
+    h, n = (inputs.get("/" + k, {}).get("value") for k in ("hidden_size", "num_attention_heads"))
+    if type(h) is not int or type(n) is not int or h <= 0 or n < 2 or n % 2 or h % n:
+      return False
+    return (
+      _same_value(check["observed"], n, "")
+      and _same_value(control, n // 2, "")
+      and _same_value(effective, {"kv_heads": n, "kv_rows": h, "cache_lengths": [8, 13, 14]}, "")
+      and _same_value(
+        alternate, {"kv_heads": n // 2, "kv_rows": h // 2, "cache_lengths": [8, 13, 14]}, ""
+      )
+    )
+  if value is None:
     return False
   if architecture == "FalconForCausalLM":
     if value is not FALCON_SWITCHES[key] or control is not (not value):
@@ -599,14 +633,16 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
       if path[1:] not in report["selectors"]:
         continue
       check = report["selectors"][path[1:]]
+      observed = raw["value"]
+      # Phi resolves explicit null to the query head count in the constructor.
+      if name == "decoders" and path == "/num_key_value_heads" and observed is None:
+        observed = base["raw"].get("/num_attention_heads", {}).get("value")
       if (
         item["audit"] is not None
         or check.get("source") != path
         or check.get("status") != "verified"
-        or any(
-          k not in check or not _same_value(raw["value"], check[k], "")
-          for k in ("expected", "observed")
-        )
+        or not _same_value(raw["value"], check.get("expected", ...), "")
+        or not _same_value(observed, check.get("observed", ...), "")
         or not supported_scope(name, path[1:], report, check, base["raw"])
       ):
         raise ValueError(f"{repo}: unproven {name} selector {path}")

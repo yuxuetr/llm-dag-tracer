@@ -25278,3 +25278,32 @@ Repeat the [T801 paired check](#t801-results), requiring
 `attention_geometry` to return MHA on all 12 exports per build,
 including limits 0.0 and 1.0. Both builds passed. These checks use
 meta tensors and do not measure trained activation values.
+
+### T803 results
+
+On both [T802 builds](#t802-results), run
+`python -m pytest -q tests/test_decoder_fields.py -k 'null_attention or falcon'`
+and `python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --decoders`
+with the T773 matrix as BASE. All three new cases first failed with
+missing selectors. Eight tests then passed, with 21 deselected. Ruff
+and Pyright passed on the four changed files. Only rows 1, 5 and 30
+changed from T798. Each build verified 19 summaries and 81 selectors.
+
+| Row | Precision | Explicit null and omission | Changed control |
+| --- | --- | --- | --- |
+| 1 OLMo | FP32 | No clipping | 1.0 and 0.0 clamp each Q, K and V |
+| 5 OLMoE | BF16 | No clipping | Same limits after Q/K normalization |
+| 30 Phi-1.5 | FP16 | 32 KV heads, 2,048 rows | 16 heads, 1,024 rows |
+
+Each case uses a fresh official stack and both matching requests for
+each control. For OLMo and OLMoE, an empty list denotes no clamp
+on the live paths. The two elements of a nonempty list are the lower
+and upper bounds. Phi's raw value remains null and its observed head
+count is an integer. Verify both K and V projections on all 24 original
+layers, check cache ownership and measure every key and value at
+lengths 8, 13 and 14. The last step reuses the 13-token cache.
+
+Reconcile against T800's other supplemental reports with T803 replacing
+T798. Both builds rejected 1,584 selector edits. For an original null,
+replace it with integer zero to avoid a no-op mutation. The three new
+links concern forward decisions. No pretrained values were tested.

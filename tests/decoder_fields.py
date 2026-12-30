@@ -793,9 +793,25 @@ def falcon_profile(raw, model, graphs):
       raise ValueError(f"{mode} Falcon path: {exc}") from exc
   if modern and not alibi:
     verify.dense_decoder_paths(model, graphs)
+  heads, lengths = live_cache(model, graphs[0].model.dtype, kv, width)
+  return {
+    "new_decoder_architecture": {
+      "qkv_rows": layers[0].self_attention.query_key_value.weight.shape[0],
+      "kv_heads": heads,
+    },
+    "parallel_attn": norms,
+    "alibi": "alibi" if alibi else "rope",
+    "apply_residual_connection_post_layernorm": "pre_norm_skip",
+    "cache_lengths": lengths,
+  }
+
+
+def live_cache(model, precision, kv, width):
+  cfg = model.config
+  dtype = getattr(torch, precision)
   lengths = []
   with torch.device("meta"), torch.no_grad():
-    task = deepcopy(model).eval().to(dtype=getattr(torch, graphs[0].model.dtype))
+    task = deepcopy(model).eval().to(dtype=dtype)
     cache = None
     for length in (8, 13, 1):
       ids = torch.ones(1, length, dtype=torch.long)
@@ -806,26 +822,17 @@ def falcon_profile(raw, model, graphs):
       if (
         cache is None
         or (previous is not None and cache is not previous)
-        or len(cache.layers) != len(layers)
+        or len(cache.layers) != cfg.num_hidden_layers
         or out.logits.shape != (1, length, cfg.vocab_size)
         or any(
-          t is None or t.shape != (1, kv, end, width)
+          t is None or t.shape != (1, kv, end, width) or t.dtype != dtype
           for owner in cache.layers
           for t in (owner.keys, owner.values)
         )
       ):
-        raise ValueError("wrong Falcon cache or logits")
+        raise ValueError(f"wrong {cfg.model_type} cache or logits")
       lengths.append(cache.layers[0].keys.shape[-2])
-  return {
-    "new_decoder_architecture": {
-      "qkv_rows": layers[0].self_attention.query_key_value.weight.shape[0],
-      "kv_heads": cache.layers[0].keys.shape[1],
-    },
-    "parallel_attn": norms,
-    "alibi": "alibi" if alibi else "rope",
-    "apply_residual_connection_post_layernorm": "pre_norm_skip",
-    "cache_lengths": lengths,
-  }
+  return cache.layers[0].keys.shape[1], lengths
 
 
 def falcon_fields(raw, model, graphs):
@@ -890,11 +897,76 @@ def falcon_fields(raw, model, graphs):
   }
 
 
+def null_attention(raw, model, graphs, key):
+  phi = key == "num_key_value_heads"
+  n, hidden = raw["num_attention_heads"], raw["hidden_size"]
+  if phi and (type(n) is not int or n < 2 or n % 2 or hidden % n):
+    raise ValueError("invalid Phi head split")
+  control = n // 2 if phi else 1.0
+
+  def measure(task, pair, value):
+    expected = n if phi and value is None else value
+    cfg = task.config
+    if not verify._same_value(getattr(cfg, key), expected, "") or (
+      cfg.hidden_size,
+      cfg.num_attention_heads,
+      cfg.num_hidden_layers,
+    ) != (hidden, n, raw["num_hidden_layers"]):
+      raise ValueError(f"wrong /{key} or decoder dimensions")
+    for request, graph in zip(PUBLIC_REQUESTS, pair, strict=True):
+      if graph.model.dtype != graphs[0].model.dtype or any(
+        not verify._same_value(getattr(graph.trace, k), v, "") for k, v in request.items()
+      ):
+        raise ValueError(f"wrong {graph.trace.mode} /{key} profile")
+      verify.layer_structure(task, graph)
+      if not verify.attention_geometry(task, graph):
+        raise ValueError(f"missing /{key} geometry")
+      if not phi:
+        clamps = [node for node in graph.nodes if node.op == "aten.clamp_.default"]
+        if len(clamps) != (0 if value is None else 3 * graph.layer_folding.traced_num_layers):
+          raise ValueError("unexpected clip_qkv count")
+    if not phi:
+      return [] if value is None else [-cfg.clip_qkv, cfg.clip_qkv]
+    heads, lengths = live_cache(task, graphs[0].model.dtype, expected, hidden // n)
+    rows = task.model.layers[0].self_attn.k_proj.weight.shape[0]
+    return {"kv_heads": heads, "kv_rows": rows, "cache_lengths": lengths}
+
+  def rerun(data):
+    return measure(full_model(data).eval(), control_graphs(data, graphs), data.get(key))
+
+  effective = measure(model, graphs, None)
+  omitted = rerun({k: v for k, v in raw.items() if k != key})
+  alternate = rerun(dict(raw, **{key: control}))
+  if not verify._same_value(omitted, effective, "") or effective == alternate:
+    raise ValueError(f"inconclusive /{key} control")
+  item = {
+    "source": "/" + key,
+    "expected": raw[key],
+    "observed": getattr(model.config, key),
+    "status": "verified",
+    "scope": "inference",
+    "effective": effective,
+    "omitted": omitted,
+    "control": control,
+    "control_effective": alternate,
+  }
+  if not phi:
+    item["zero_limits"] = rerun(dict(raw, clip_qkv=0.0))
+  return {
+    "selectors": {key: item},
+    "checks": {"layers": {"observed": len(model.model.layers), "status": "verified"}},
+  }
+
+
 def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
   if raw["model_type"] != model.config.model_type:
     raise ValueError("wrong decoder family")
+  family = raw["model_type"]
+  key = "num_key_value_heads" if family == "phi" else "clip_qkv"
+  if family in ("olmo", "olmoe", "phi") and key in raw and raw[key] is None:
+    return null_attention(raw, model, graphs, key)
   if raw["model_type"] == "falcon":
     return falcon_fields(raw, model, graphs)
   if raw["model_type"] in ("bamba", "nemotron_h", "zamba"):

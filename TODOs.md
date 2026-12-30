@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P626–P629](#p626p629-design-and-acceptance) — **3/4 tasks complete** (T877–T880).
+[P626–P629](#p626p629-design-and-acceptance) — **4/4 tasks complete** (T877–T880).
 
 [P630](#p630--reject-duplicate-expert-declarations) — **1/1 tasks complete** (T881).
 
@@ -5928,6 +5928,6 @@ ignoring inapplicable rows. Keep unique parameter queries independent.
 
 ## P629 — Reconcile replay and coverage
 
-**Progress** — **0/1 engine tasks complete** (T880). **P1**
+**Progress** — **1/1 engine tasks complete** (T880). **P1**
 
-- [ ] **T880** *(TODO)* T877–T879. Verify original, changed and restored public reports on locked and source builds. Check the older matrices and numerical controls, compare fresh exports and reconcile test IDs. Report remaining gaps separately from replay success.
+- [x] **T880** *(DONE)* T877–T879. Verify original, changed and restored public reports on locked and source builds. Check the older matrices and numerical controls, compare fresh exports and reconcile test IDs. Report remaining gaps separately from replay success. — Both builds passed 4,292 unique Python tests and 93 Rust tests. All 14 archived reports passed checksum checks. Native and field coverage remained unchanged. [T880](calibration/verification.md#t880-results).

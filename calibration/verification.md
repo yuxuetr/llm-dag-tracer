@@ -26946,3 +26946,80 @@ configuration bytes. Pass matching config and graph digests to
 together for the report-only control. Eight clean runs passed and
 all eight activation edits failed at effective.activation per build.
 No synthetic identity is a public pin.
+
+### T847 results
+
+**Environment.** Python 3.12.9, Torch 2.15.0, Transformers 5.26.0
+and 5.28.0.dev0 at 810061e9e7a4f93ba6278e33b05e996a84d1a4e8.
+All observations below are per build. Use the offline setup from
+[T823](#t823-results). No checkpoint weights or remote code were
+used. Verify the six local reports with
+`shasum -a 256 --check SHA256SUMS` in `out/verification-matrix/t847`.
+
+**Geometry and state.** Repeat the 12 [T840](#t840-results) Rust
+export pairs. Six mixed, four recurrent-only and two MQA pairs
+passed 132, 80 and 44 runtime checks respectively, including 12
+new native cache steps. Compute replay still yielded 96 verified
+and 72 partial fields. The ten mixed and recurrent-only pairs
+rejected 448 changed and 112 removed state ports, 50 changed
+cache summary values and 60 position edits or omissions. See
+[T843](#t843-results) for the separate unsupported cold start and
+[T844](#t844-results) for the 360 same-position comparisons.
+All 114 earlier export comparisons remained exact. The lower
+precision differences from T840 remain.
+
+**Declarations.** Repeat the [T849](#t849-results) locked and
+report-only controls with the unmodified default configuration
+from [T845](#t845-results). Its 12 supported effective module
+settings match. The minimal input still fails strict evaluation
+even when requesting effective depth and width. Missing raw
+vocabulary size leaves prefill and decode output shapes unknown.
+Missing dimensions leave cache inputs, outputs and storage
+unknown. As a separate control, state the same framework defaults
+explicitly for vocab_size (256000), num_hidden_layers (26),
+hidden_size (2560) and num_attention_heads (10). Both strict
+runs then pass, including seven effective settings. Requiring
+the omitted raw activation still fails. Neither control establishes
+a published checkpoint's configuration.
+
+Repeat [T848](#t848-results) after the strict check. The full
+default and both reduced configurations retained 22 verified
+runtime observations each. All 33, 27 and 25 module and inventory
+comparisons respectively passed, including the new effective
+fields. Only the two corrected ownership counts failed on their
+older exports. The [T846](#t846-results) architecture split was
+unchanged.
+
+**Public coverage.** Two independent runs of the [T817 commands](#t817-results)
+on the frozen inputs matched the T840 matrices and compute reports
+byte for byte. The 69 native passes retain 5,197 of 5,673 applicable
+fields verified. Of 476 open fields, 450 concern compute (414 partial
+and 36 unknown). The other 26 include five unknown context limits,
+19 checkpoint fields and two RWKV batch mismatches. Six releases
+still lack a native pass. Zero of 75 releases have every applicable
+field verified. The separately excluded gated release stays outside
+the denominator. The added synthetic cases earn no public credit.
+
+**Regression.** Across the T823 groups during development the
+4,078 passing Python test IDs matched the collected set exactly
+once, including the separate loopback Gloo run. The warning
+guard accepted 18 reviewed warnings. All 93 Rust CLI and PyO3
+tests passed with the existing macOS SDK discovery warnings.
+Pyright passed for src and tests in both environments. Ruff
+checks and formatting passed on 106 files.
+
+#### Priorities after T847
+
+1. Extend the locked replay controls to sparse original declarations.
+   Omit one of the four dimensions above at a time, then alter one
+   port. Distinguish known contradictions from missing dimensions
+   even when a complete reference shape cannot be formed. Preserve
+   the strict raw-field requirements.
+2. Compare the same padded sequences with attention first and
+   recurrent first. Measure native cache length by original layer
+   and match the consumed positions before attributing the reset
+   to a particular owner. Keep the [T843](#t843-results) upstream
+   initialization control on both builds.
+3. Repeat the offline pin check on new evidence. Keep the
+   [T818](#priorities-after-t818) requirements for compute,
+   input-dependent FP8, topology and RWKV.

@@ -20,13 +20,17 @@ from llm_dag_tracer.schema import read_json_unique
 from llm_dag_tracer.verify import _declarations, _same_value
 
 
-def pinned_cases(cases: list[dict]) -> list[dict]:
-  pins = {
+def native_pins() -> dict[str, dict]:
+  return {
     pin["repo"]: dict(pin, batch="expansion" if expansion else "primary")
     for expansion in (False, True)
     for pin in load_pins(expansion=expansion)
     if pin["repo"] not in unavailable_pins(expansion)
   }
+
+
+def pinned_cases(cases: list[dict]) -> list[dict]:
+  pins = native_pins()
   found = {}
   for case in cases:
     if case["cohort"] != "public" or case["native"]["status"] != "passed":

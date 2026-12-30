@@ -397,6 +397,88 @@ def test_graph_bytes_bound_at_capture(tmp_path, monkeypatch):
     matrix.graph_bytes(group)
 
 
+def test_native_graphs_follow_pins_and_ignore_unrelated_captures(tmp_path):
+  pins = {"org/a": {"revision": "a" * 40}, "org/b": {"revision": "b" * 40}}
+
+  def save(name, repo):
+    group = tmp_path / (name * 64)
+    group.mkdir()
+    model = {"model_id": repo, "source_revision": name * 40}
+    (group / "0.json").write_text(json.dumps({"model": model}))
+    return group
+
+  save("c", "other/test")
+  a = save("a", "org/a")
+  with pytest.raises(ValueError, match="missing.*org/b"):
+    matrix.native_graphs(tmp_path, pins)
+  b = save("b", "org/b")
+  assert matrix.native_graphs(tmp_path, pins) == {"org/a": a, "org/b": b}
+  raw = (b / "0.json").read_bytes()
+  (b / "0.json").write_bytes((a / "0.json").read_bytes())
+  with pytest.raises(ValueError, match="duplicate.*org/a"):
+    matrix.native_graphs(tmp_path, pins)
+  (b / "0.json").write_bytes(raw.replace(b"b" * 40, b"d" * 40))
+  with pytest.raises(ValueError, match="revision.*org/b"):
+    matrix.native_graphs(tmp_path, pins)
+  (b / "0.json").write_bytes(raw)
+  assert matrix.native_graphs(tmp_path, pins)["org/b"] == b
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_replay_checks_each_graph_inventory(capture, mode):  # noqa: F811
+  raw, doc, _, graphs = capture
+
+  def replay(pair):
+    case = {"cohort": "public", "cells": []}
+    matrix.compute_report(case, doc, list(pair.values()), json.loads(raw))
+    return case
+
+  clean = replay(graphs)
+  key = "active_param_count_incl_embedding"
+  for value in (None, doc["components"][0]["parameters"]["active_incl_embedding"] + 1):
+    data = json.loads(graphs[mode])
+    data["summary"][key] = value
+    with pytest.raises(ValueError, match=f"{mode} {key}"):
+      replay({**graphs, mode: json.dumps(data).encode()})
+  assert replay(graphs) == clean
+
+
+def test_native_replay_catches_coordinated_changes():
+  from matrix_report import native_delta, view
+
+  original = parameter_matrix()
+  case = original["cases"][0]
+  case.update(native={"status": "passed", "stage": "report"}, report_sha256="c" * 64)
+  baseline = dict(original, cases=[case])
+  candidate = deepcopy(original)
+  candidate["numerics"] = {"suites": []}
+  rows = candidate["cases"][0]["cells"]
+  rows.reverse()
+  assert not native_delta(baseline, candidate)["changes"]
+  for key, value in (("attention_or_ssm", 31), ("dense_ffn", 21)):
+    row = next(c for c in rows if c["field"] == key)
+    row["comparisons"][0].update(expected=value, observed=value)
+  assert not view(candidate, model="org/a", require_field=["parameters.unique"])["failures"]
+  delta = native_delta(baseline, candidate)
+  assert {c["field"] for c in delta["changes"]} == {"attention_or_ssm", "dense_ffn"}
+  assert delta["models"] == 1 and delta["cells"] == 10
+  for edit in (
+    {"cells": case["cells"][1:]},
+    {"report_sha256": "d" * 64},
+    {"native": {"status": "failed"}},
+    {"excluded": "gated"},
+  ):
+    changed = dict(original, cases=[dict(case, **edit)])
+    assert native_delta(baseline, changed)["changes"]
+  extra = dict(case, repo="org/extra")
+  assert native_delta(baseline, dict(original, cases=[case, extra]))["changes"]
+  with pytest.raises(ValueError, match="missing native"):
+    native_delta(baseline, dict(original, cases=[]))
+  with pytest.raises(ValueError, match="duplicate"):
+    native_delta(baseline, dict(original, cases=[case, case]))
+  assert not native_delta(baseline, original)["changes"]
+
+
 def test_trace_fields_keep_modes_separate(capture):  # noqa: F811
   raw, doc, lock, graphs = capture
 

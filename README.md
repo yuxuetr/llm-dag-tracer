@@ -1587,6 +1587,32 @@ and category, with source pointers relative to the matrix case.
 `no_sites` means no matching sites in that capture. The original
 FLOP verdicts remain in `claims`. No overall FLOP total is implied.
 
+To [rebuild all native fields](calibration/verification.md#t879-results)
+without a baseline matrix, use the original graph directory, matching
+Rust executable, pinned config caches and validated paired reports.
+Keep these inputs independent of the matrix under review.
+
+```sh
+python tests/matrix_report.py matrix.json --replay-native \
+  "$BIN" "$EXPANSION_CACHE" "$GRAPHS" "$PAIRED"
+```
+
+The reader locates one capture per pinned repository in `$GRAPHS`.
+It checks the two graph digests, revisions, framework versions and
+export digest, reconstructs the full meta models, then compares every
+native case and cell by identity. The graph summaries for prefill and
+decode must each agree with the official parameter inventory.
+Missing or ambiguous captures and missing required paired archives
+abort the run. The three documented archive gaps remain unknown.
+
+Exit 1 with `changes` reports drift. Exit 0 means that all 5,995 cells
+for the 69 pinned native passes reproduced, including 322 inapplicable
+cells and 476 unresolved ones. This reuses captured graphs and does
+not retrace models or establish complete verification. Neither
+comparison mode accepts query filters. Use `--baseline trusted.json`
+to include blocked releases, references and numerical suites in a
+whole-matrix comparison.
+
 To [compare batch, sequence, cache and precision changes](calibration/verification.md#t772-results),
 use the same offline inputs with `--requests`.
 

@@ -19,6 +19,7 @@ from generative_cohort import (
   RWKV_BATCHES,
   GemmaColdStartError,
   check_cache_step,
+  check_inventory,
   expert_activity,
   load_pins,
 )
@@ -1101,19 +1102,123 @@ def export_capture(case: dict, binary: Path, directory: Path, count: int) -> byt
   return exported
 
 
-def compute_report(case: dict, doc: dict, binary: Path, graphs: Path, config: dict | None = None):
+def captured_graphs(case: dict, binary: Path, graphs: Path) -> tuple[list[bytes], bytes]:
   directory = graphs / case["report_sha256"]
   blobs = graph_bytes(directory)
-  export_capture(case, binary, directory, len(blobs))
+  return blobs, export_capture(case, binary, directory, len(blobs))
+
+
+def compute_report(case: dict, doc: dict, blobs: list[bytes], config: dict | None = None):
   case["operator_inputs"] = [hashlib.sha256(data).hexdigest() for data in blobs]
+  graphs = [GraphIR.model_validate_json(data) for data in blobs]
   model = None
   if case["cohort"] == "public":
     if config is None:
       raise ValueError("missing full-depth configuration")
     model = full_model(config)
-  for data in blobs:
-    graph = GraphIR.model_validate_json(data)
+    check_inventory(model, doc["components"][0], graphs)
+  for graph in graphs:
     case["cells"].extend(compute_cells(doc, graph, model=model))
+
+
+def measure_capture(
+  case: dict,
+  doc: dict,
+  binary: Path,
+  expansion_cache: Path,
+  paired: Path | None,
+  blobs: list[bytes],
+) -> None:
+  import transformers
+
+  if case["provenance"]["transformers_version"] != transformers.__version__:
+    raise ValueError(f"wrong build for {case['repo']}")
+  lock = None
+  if case["cohort"] == "reference":
+    raw = reference_input(case)
+    config = read_json_unique(raw)
+  else:
+    cache = expansion_cache if case["batch"] == "expansion" else Path(HF_HUB_CACHE)
+    raw = (
+      cache / f"models--{case['name']}" / "snapshots" / case["revision"] / "config.json"
+    ).read_bytes()
+    lock = {"model_id": case["repo"], "revision": case["revision"], "raw_sha256": case["sha256"]}
+    config, identity = bind_source(raw, doc, lock)
+    if identity != "captured":
+      raise ValueError("expected captured identity")
+  pair: dict[str, bytes] | None = None
+  if lock and blobs:
+    pair = dict(zip(("prefill", "decode"), blobs, strict=True))
+    case["graph_sha256"] = lock["graph_sha256"] = {
+      mode: hashlib.sha256(data).hexdigest() for mode, data in pair.items()
+    }
+  case["input_sha256"] = hashlib.sha256(raw).hexdigest()
+  runtime = list(runtime_cells(config, doc, pair)) if pair else []
+  case["cells"] = [
+    c for i in range(len(case["components"])) for c in architecture(config, doc, i, runtime=runtime)
+  ]
+  for i, item in enumerate(doc["components"]):
+    checks = verify_sources(raw, doc, item["id"], lock, graphs=pair)
+    if pair:
+      case["cells"].extend(trace_cells(doc, checks))
+      case["cells"].extend(runtime)
+    case["cells"].extend(inventory(doc, i, checks))
+    if i == 0 and checks["multimodal"]:
+      case["parent_inventory"] = checks["multimodal"]
+      case["cells"].extend(parent_parameters(doc, checks["multimodal"]))
+  complete_inventory(case)
+  checkpoint(case, doc, binary, paired)
+  if blobs:
+    compute_report(case, doc, blobs, config)
+
+
+def native_graphs(graphs: Path, pins: dict[str, dict]) -> dict[str, Path]:
+  """Find the original captures without reading report paths from the candidate."""
+  found = {}
+  for path in graphs.glob("*/0.json"):
+    model = read_json_unique(path.read_bytes())["model"]
+    repo = model.get("model_id")
+    if repo not in pins:
+      continue
+    if repo in found:
+      raise ValueError(f"duplicate native graphs for {repo}")
+    if model.get("source_revision") != pins[repo]["revision"]:
+      raise ValueError(f"wrong graph revision for {repo}")
+    found[repo] = path.parent
+  if missing := pins.keys() - found.keys():
+    raise ValueError(f"missing native graphs for {sorted(missing)}")
+  return found
+
+
+def rebuild_native(binary: Path, expansion_cache: Path, graphs: Path, paired: Path) -> dict:
+  """Replay the native cohort from pins and captures without a prior matrix."""
+  import torch
+  import transformers
+  from config_inventory import native_pins
+
+  from llm_dag_tracer import __version__
+
+  pins = native_pins()
+  if len(pins) != 69:
+    raise ValueError("incomplete native worklist")
+  groups = native_graphs(graphs, pins)
+  cases = public_cases(list(pins.values()), [])
+  for case in cases:
+    repo = case["repo"]
+    case.update(report="present", report_sha256=groups[repo].name)
+    blobs, exported = captured_graphs(case, binary, graphs)
+    doc = read_json_unique(exported)
+    check_capture(case, doc)
+    versions = case["provenance"] = doc["provenance"]
+    if versions["torch_version"] != torch.__version__ or versions["tracer_version"] != __version__:
+      raise ValueError(f"wrong replay build for {repo}")
+    measure_capture(case, doc, binary, expansion_cache, paired, blobs)
+    if "archive" not in case and "archive_gap" not in case:
+      raise ValueError(f"missing paired archive for {repo}")
+    # This cohort is pinned to successful captures. Never inherit the candidate's verdict.
+    case["native"] = {"status": "passed", "stage": "report"}
+    plan_paths(case)
+  return {"version": 1, "transformers_version": transformers.__version__, "cases": cases}
 
 
 def build(
@@ -1140,55 +1245,16 @@ def build(
       complete_inventory(case)
       checkpoint(case, doc, binary, paired)
       continue
-    if case["provenance"]["transformers_version"] != transformers.__version__:
-      raise ValueError(f"wrong build for {case['repo']}")
-    lock = None
-    if case["cohort"] == "reference":
-      raw = reference_input(case)
-      config = read_json_unique(raw)
-    else:
-      cache = expansion_cache if case["batch"] == "expansion" else Path(HF_HUB_CACHE)
-      raw = (
-        cache / f"models--{case['name']}" / "snapshots" / case["revision"] / "config.json"
-      ).read_bytes()
-      lock = {"model_id": case["repo"], "revision": case["revision"], "raw_sha256": case["sha256"]}
-      config, identity = bind_source(raw, doc, lock)
-      if identity != "captured":
-        raise ValueError("expected captured identity")
-    pair: dict[str, bytes] | None = None
-    if lock and graphs:
-      blobs = graph_bytes(graphs / case["report_sha256"])
-      pair = dict(zip(("prefill", "decode"), blobs, strict=True))
-      case["graph_sha256"] = lock["graph_sha256"] = {
-        mode: hashlib.sha256(data).hexdigest() for mode, data in pair.items()
-      }
-    case["input_sha256"] = hashlib.sha256(raw).hexdigest()
-    runtime = list(runtime_cells(config, doc, pair)) if pair else []
-    case["cells"] = [
-      c
-      for i in range(len(case["components"]))
-      for c in architecture(config, doc, i, runtime=runtime)
-    ]
-    for i, item in enumerate(doc["components"]):
-      checks = verify_sources(raw, doc, item["id"], lock, graphs=pair)
-      if pair:
-        case["cells"].extend(trace_cells(doc, checks))
-        case["cells"].extend(runtime)
-      case["cells"].extend(inventory(doc, i, checks))
-      if i == 0 and checks["multimodal"]:
-        case["parent_inventory"] = checks["multimodal"]
-        case["cells"].extend(parent_parameters(doc, checks["multimodal"]))
-    complete_inventory(case)
-    checkpoint(case, doc, binary, paired)
-    if graphs:
-      compute_report(case, doc, binary, graphs, config)
+    blobs = captured_graphs(case, binary, graphs)[0] if graphs else []
+    measure_capture(case, doc, binary, expansion_cache, paired, blobs)
   if graphs:
     for case, doc in operator_references(binary, reference):
       case["cells"] = []
       if doc:
         if case["provenance"]["transformers_version"] != transformers.__version__:
           raise ValueError("wrong build for operator reference")
-        compute_report(case, doc, binary, graphs)
+        blobs, _ = captured_graphs(case, binary, graphs)
+        compute_report(case, doc, blobs)
       cases.append(case)
   for case in cases:
     plan_paths(case)

@@ -27946,3 +27946,40 @@ redirect the pointer, remove a trace source, substitute zero or
 substitute true. Each build and matrix preserved 138 clean queries
 and rejected 690 count edits and 360 expert evidence edits. The
 restored public summaries matched T773.
+
+### T879 results
+
+For each [T873 build](#t873-results) use the local T773 graph and
+paired directories and run the native replay
+without the original batch results. The model IDs in the first graph
+locate the 69 unique directories independently of the candidate.
+The Rust exporter checks the model identity across the graph pair.
+Its output digest must match the directory. Check the pinned task,
+source revision, config bytes, build versions and both requests,
+then repeat the matrix measurements. The original capture worklist
+is fixed. This checks archived paths against the local framework
+without recapturing graphs or rerunning the native discovery batch.
+
+```sh
+python tests/matrix_report.py matrix.json --replay-native \
+  "$BIN" "$EXPANSION_CACHE" "$GRAPHS" "$PAIRED"
+```
+
+The four new matrix cases exercise independent graph selection,
+balanced role substitutions and the two graphs separately. Before
+enforcing the full inventory on each graph, removing the active
+count from either summary still passed computation replay. Both
+missing and altered counts now fail in the affected mode.
+
+On a copy of T873 move one parameter from attention or SSM to
+other, increment each of the three scalar cache counts and edit
+the first representative index per model. Change the final width
+of the first output and both activation counts on each request.
+Change expected and observed together throughout. All 828 edits
+retain the parameter sums and activation inequalities. Next change
+one report digest and one Torch version, delete one input cell and
+promote one opaque kernel. The new command and an independent
+`--baseline` comparison each returned exit 1 and identified exactly
+the same 832 differences per build. Restored reports yielded no
+changes. Missing graphs, missing required pairs and filtered
+comparisons gave nonzero exits.

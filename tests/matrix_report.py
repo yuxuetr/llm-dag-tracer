@@ -617,6 +617,25 @@ def view(
   }
 
 
+def native_delta(rebuilt: dict, candidate: dict) -> dict:
+  """Keep the original native worklist even if an outcome was relabeled."""
+  repos = {case["repo"] for case in rebuilt["cases"]}
+  cases = [
+    c
+    for c in candidate["cases"]
+    if c["cohort"] == "public" and (c["repo"] in repos or c["native"]["status"] == "passed")
+  ]
+  selected = {k: candidate[k] for k in ("version", "transformers_version")}
+  if not cases:
+    raise ValueError("missing native cases")
+  return {
+    "scope": "public_native",
+    "models": len(repos),
+    "cells": sum(len(c["cells"]) for c in rebuilt["cases"]),
+    **matrix_delta(rebuilt, dict(selected, cases=cases)),
+  }
+
+
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("matrix", type=Path)
@@ -627,15 +646,36 @@ if __name__ == "__main__":
   )
   parser.add_argument("--require-field", action="append", default=[], metavar="GROUP.FIELD")
   parser.add_argument("--details", action="store_true")
-  parser.add_argument(
+  compare = parser.add_mutually_exclusive_group()
+  compare.add_argument(
     "--baseline", type=Path, help="compare the entire matrix and fail on any drift"
+  )
+  compare.add_argument(
+    "--replay-native",
+    type=Path,
+    nargs=4,
+    metavar=("BINARY", "EXPANSION_CACHE", "GRAPHS", "PAIRED"),
+    help="rebuild the public native cases from independent offline inputs and fail on drift",
   )
   options = vars(parser.parse_args())
   data = read_json_unique(options.pop("matrix").read_bytes())
-  if baseline := options.pop("baseline"):
-    if any(v is not None and v is not False and v != [] for v in options.values()):
-      parser.error("baseline comparison requires unfiltered matrices")
-    delta = matrix_delta(read_json_unique(baseline.read_bytes()), data)
+  baseline, replay = options.pop("baseline"), options.pop("replay_native")
+  if baseline or replay:
+    if (
+      any(v is not None for k, v in options.items() if k not in ("details", "require_field"))
+      or options["details"]
+      or options["require_field"]
+    ):
+      parser.error("comparison requires unfiltered matrices")
+    try:
+      if replay:
+        from verification_matrix import rebuild_native
+
+        delta = native_delta(rebuild_native(*replay), data)
+      else:
+        delta = matrix_delta(read_json_unique(baseline.read_bytes()), data)
+    except (OSError, ValueError, KeyError) as error:
+      parser.error(str(error))
     print(canonical(delta))
     raise SystemExit(int(bool(delta["changes"])))
   try:

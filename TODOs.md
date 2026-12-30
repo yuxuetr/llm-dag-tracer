@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P599–P603](#p599p603-design-and-acceptance) — **0/5 tasks complete** (T850–T854).
+
 [P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
 [P597](#p597--correct-recurrentgemma-parameter-roles) — **1/1 tasks complete** (T848).
@@ -5553,3 +5555,49 @@ or replacing the missing declaration.
 **Progress** — **1/1 engine tasks complete** (T847). **P1**
 
 - [x] **T847** *(DONE)* T843–T846. Replay both builds, the official default and reduced synthetic controls, Rust exports, frozen public matrices, numerical checks and regressions. Record scope, remaining gaps and priorities. — Each build passed 4,078 Python and 93 Rust tests. Frozen public and compute results matched T840. [T847](calibration/verification.md#t847-results).
+
+
+## P599–P603 design and acceptance
+
+At 410896e, both T847 builds let a known parent hide unknown port
+and cache descendants. Omitting hidden size or head count also hides
+a changed zero growth rate on a recurrent layer. A missing vocabulary
+still allows a changed logits width in exploratory report-only replay,
+even though the independent full model establishes its output width.
+
+Check the narrowest available source first. Preserve the distinction
+between original declarations and module-backed defaults. Reuse the
+existing port and storage formulas for both comparisons. A missing
+input cannot grant strict credit. A contradiction must be visible
+without the GraphIR pair. Retain the frozen cohort, CPU precision
+limits and cold-start controls. No new wire format or upstream edits.
+
+## P599 — Respect evidence on causal trace descendants
+
+**Progress** — **0/1 engine tasks complete** (T850). **P0**
+
+- [ ] **T850** *(TODO)* T847. Check individual port names, types, shapes, axes and storage entries, including original layer indices. Test inherited proof, explicit missing proof, adjacent conflicts and exact restoration.
+
+## P600 — Preserve partial cache comparisons
+
+**Progress** — **0/1 engine tasks complete** (T851). **P0**
+
+- [ ] **T851** *(TODO)* T850. Drop each of the four T847 dimensions independently. Check known port axes and individual layer rates even with incomplete totals. Keep unknown axes, absent depth and zero growth distinct. Cover mixed and homogeneous schedules.
+
+## P601 — Reconcile sparse captures with framework dimensions
+
+**Progress** — **0/1 engine tasks complete** (T852). **P0**
+
+- [ ] **T852** *(TODO)* T851. Replay original raw bytes with and without both pinned graphs. Check affected logits, state ports and storage separately against the full local RecurrentGemma model. Require clean controls, single edits and missing evidence. Keep raw strict failures and avoid credit for inactive settings.
+
+## P602 — Identify native decode position ownership
+
+**Progress** — **0/1 engine tasks complete** (T853). **P1**
+
+- [ ] **T853** *(TODO)* T852. Hold padded token IDs and masks fixed across R,R,A,R and A,R,R,R. Observe each original cache slot, default length and actual block positions. Compare implicit, absolute and row-local timing with fresh prefixes. Test wrong counters and positions. Recheck the one-token native limit.
+
+## P603 — Reconcile sparse and numerical validation
+
+**Progress** — **0/1 engine tasks complete** (T854). **P1**
+
+- [ ] **T854** *(TODO)* T850–T853. Repeat immutable pin discovery, Rust export, frozen public and compute replays, CPU controls and regression gates in both environments. Report reproducibility, remaining gaps and priorities without adding synthetic cases to the public denominator.

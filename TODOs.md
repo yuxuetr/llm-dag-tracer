@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P562–P566](#p562p566-design-and-acceptance) — **4/5 tasks complete** (T813–T817).
+[P562–P566](#p562p566-design-and-acceptance) — **5/5 tasks complete** (T813–T817).
 
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
@@ -5157,9 +5157,9 @@ deployment evidence or an actual kernel is available.
 
 ## P566 — Replay the public matrix and warning checks
 
-**Progress** — **0/1 engine tasks complete** (T817). **P1**
+**Progress** — **1/1 engine tasks complete** (T817). **P1**
 
-- [ ] **T817** *(TODO)* T813–T816. Compare both builds to T811 and the original public summaries, replay scoped work and run Python and Rust regressions. Document measured limits, denominators and reproducible next steps.
+- [x] **T817** *(DONE)* T813–T816. Compare both builds to T811 and the original public summaries, replay scoped work and run Python and Rust regressions. Document measured limits, denominators and reproducible next steps. — Both matrices matched T811 exactly and all 1,002 compute cells replayed per build. [T817](calibration/verification.md#t817-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

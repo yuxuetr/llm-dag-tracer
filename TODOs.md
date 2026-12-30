@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P556–P560](#p556p560-design-and-acceptance) — **3/5 tasks complete** (T807–T811).
+[P556–P560](#p556p560-design-and-acceptance) — **4/5 tasks complete** (T807–T811).
 
 [P555](#p555--reject-inconsistent-in-place-clipping) — **1/1 tasks complete** (T806).
 
@@ -5074,9 +5074,9 @@ Use existing offline audits and leave GraphIR and Model Evidence unchanged.
 
 ## P559 — Separate release declarations from sharding decisions
 
-**Progress** — **0/1 engine tasks complete** (T810). **P1**
+**Progress** — **1/1 engine tasks complete** (T810). **P1**
 
-- [ ] **T810** *(TODO)* T809. Compare original and edited model fields against concrete official TP and EP plans on all 14 affected releases. Exercise two-rank expert ownership with a separate distributed configuration and synthetic IDs where supported. Keep historical training and deployment unverified.
+- [x] **T810** *(DONE)* T809. Compare original and edited model fields against concrete official TP and EP plans on all 14 affected releases. Exercise two-rank expert ownership with a separate distributed configuration and synthetic IDs where supported. Keep historical training and deployment unverified. — 14 plans compared and 696 synthetic expert banks split on two CPU ranks per build. [T810](calibration/verification.md#t810-results).
 
 ## P560 — Reconcile the original review after FP8 controls
 

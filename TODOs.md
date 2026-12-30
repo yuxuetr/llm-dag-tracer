@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P579–P583](#p579p583-design-and-acceptance) — **4/5 tasks complete** (T830–T834).
 
+[P584](#p584--restore-decode-for-recurrent-only-recurrentgemma) — **0/1 tasks complete** (T835).
+
 [P578](#p578--check-recurrentgemma-final-normalization-and-capped-logits) — **1/1 tasks complete** (T829).
 
 [P573–P577](#p573p577-design-and-acceptance) — **5/5 tasks complete** (T824–T828).
@@ -5364,6 +5366,20 @@ from synthetic graphs.
 **Progress** — **1/1 engine tasks complete** (T833). **P1**
 
 - [x] **T833** *(DONE)* T831–T832. Compare an official CPU attention call with independent rotary, mask, grouped attention, output and cache calculations. Include padding, window rollover, differing positions and single-fault controls. State the numerical scope. — 135/135 comparisons per build passed, with six negative controls and 52 selected tests. [T833](calibration/verification.md#t833-results).
+
+## P584 — Restore decode for recurrent-only RecurrentGemma
+
+**Progress** — **0/1 engine tasks complete** (T835). **P0**
+
+Run before the final T834 regression. [T831](calibration/verification.md#t831-results)
+found a cache with no attention layer cannot supply mask sizes on
+either framework build. Both accept a prepared empty sliding mask
+when no attention call exists. A two-layer CPU probe matched fresh
+uncached prefixes at lengths six through eight within 4.77e−7.
+Limit this choice to decode with exclusively recurrent blocks.
+Keep the tensor interface, mask shape guard and all mixed calls.
+
+- [ ] **T835** *(TODO)* T831. Check folded and unfolded graph exports and replay two decode steps against independent fresh official prefixes, including the convolution and accumulator ports. Require no attention verdict and reject wrong mask extents.
 
 ## P583 — Reconcile attention and residual evidence
 

@@ -87,9 +87,9 @@ class NumericalConflict(ValueError):
   """An observed mismatch, distinct from an unavailable measurement."""
 
 
-def compare(
-  name: str, actual: Tensor | None, expected: Tensor, dtype: torch.dtype = torch.float32
-) -> float:
+def measure(
+  name: str, actual: Tensor | None, expected: Tensor, dtype: torch.dtype
+) -> tuple[Tensor, bool]:
   if actual is None:
     raise ValueError(f"{name}: missing measurement")
   if not isinstance(actual, Tensor):
@@ -101,7 +101,14 @@ def compare(
   error = (actual.double() - expected.double()).abs()
   if not error.numel() or not torch.isfinite(error).all():
     raise ValueError(f"{name}: empty or non-finite measurement")
-  if (error > 2e-6 + 2e-5 * expected.double().abs()).any():
+  return error, bool((error <= 2e-6 + 2e-5 * expected.double().abs()).all())
+
+
+def compare(
+  name: str, actual: Tensor | None, expected: Tensor, dtype: torch.dtype = torch.float32
+) -> float:
+  error, close = measure(name, actual, expected, dtype)
+  if not close:
     raise NumericalConflict(f"{name}: maximum absolute error {error.max().item():.6g}")
   return error.max().item()
 
@@ -511,6 +518,26 @@ def check_export(family: str, dtype: torch.dtype, *, batch: int | None = None) -
   return errors
 
 
+def gemma_states(model, cache) -> dict[str, Tensor]:
+  """Only the attention layer stores its tensors on DynamicCache."""
+  states = {}
+  for i, layer in enumerate(model.model.layers):
+    block = layer.temporal_block
+    if hasattr(block, "rg_lru"):
+      states[f"conv_{i}"] = block.conv1d_state
+      states[f"recurrent_{i}"] = block.rg_lru.recurrent_states
+    else:
+      slot = cache.layers[i]
+      if not isinstance(slot, DynamicSlidingWindowLayer):
+        raise ValueError(f"missing sliding history at layer {i}")
+      states[f"key_{i}"] = slot.keys
+      states[f"value_{i}"] = slot.values
+  for name, value in states.items():
+    if value is None:
+      raise ValueError(f"missing RecurrentGemma history {name}")
+  return states
+
+
 @torch.no_grad()
 def check_gemma_state(batch: int, length: int) -> dict:
   """Compare explicit histories with fresh full prefixes and isolate native cache behavior."""
@@ -546,19 +573,7 @@ def check_gemma_state(batch: int, length: int) -> dict:
     fresh = deepcopy(model)
     cache = DynamicCache(config=cfg)
     logits = fresh(prefix, cache=cache, use_cache=True).logits
-    # Only the attention layer stores its tensors on DynamicCache.
-    states = {}
-    for i, layer in enumerate(fresh.model.layers):
-      block = layer.temporal_block
-      if hasattr(block, "rg_lru"):
-        states[f"conv_{i}"] = block.conv1d_state
-        states[f"recurrent_{i}"] = block.rg_lru.recurrent_states
-      else:
-        slot = cache.layers[i]
-        if not isinstance(slot, DynamicSlidingWindowLayer):
-          raise ValueError(f"missing sliding history at layer {i}")
-        states[f"key_{i}"] = slot.keys
-        states[f"value_{i}"] = slot.values
+    states = gemma_states(fresh, cache)
     prepared = prepare_meta_model(
       deepcopy(cfg),
       mode="decode" if step else "prefill",

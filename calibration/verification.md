@@ -26009,3 +26009,51 @@ is unchanged. Reversing a tail, exchanging accumulator rows, deleting
 a read, changing the output, suppressing a reset and removing a state
 all failed at the targeted stage. These are local operator tests.
 Ruff and Pyright passed on the changed files.
+
+### T822 results
+
+Run `HF_HUB_OFFLINE=1 PYTHONPATH=tests:src OMP_NUM_THREADS=1 python tests/gemma_numerics.py > gemma.json`
+on each T819 build. Run the corresponding tests with
+`python -m pytest -q tests/test_recurrent_numerics.py -k gemma`.
+Use T815 seed 813 and two rows with six and three prompt tokens.
+The second has three left pads. Compute explicit positions as the
+cumulative mask minus one, clamped at zero. Repeat with ID 77 in
+the same masked positions. No pretrained weights were used.
+
+**Export agreement.** Per build all 114 tensors agreed exactly with
+their native counterparts. Six profiles times one prompt output
+plus two steps of nine tensors per profile. Compare the uncached
+prefill program with default native timing. Initialize decode with
+a separate native, explicitly timed prefill and use step one's eight
+exported histories at step two. Tests detect substituting the mask,
+swapping position rows, crossing layer tails, narrowing the accumulator
+and dropping an output. The prefill graph alone cannot supply the
+explicitly timed histories.
+
+**Independent checks.** For each of the three recurrent layers, record
+its actual native inputs and compute a fresh T821 scan through each
+prefix. Compare convolution tails and FP32 accumulators at prefill
+and both exported steps. Also compare each native block output.
+All 54 FP32 comparisons met the original tolerance. None of the
+108 lower precision comparisons met that same pointwise threshold.
+The table gives the largest absolute differences per build over
+both masked IDs. Prefix compares explicit cached logits to the
+same explicitly timed uncached batch.
+
+| Model dtype | Tail vs FP64 | State vs FP64 | Block vs FP64 | Prefix |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 | 1.215e−6 | 7.348e−8 | 4.556e−8 | 4.769e−7 |
+| FP16 | 9.762e−4 | 1.885e−4 | 1.200e−4 | 0.001953125 |
+| BF16 | 0.007692 | 0.002374 | 0.0007953 | 0.015625 |
+
+**Padding.** With ID zero on FP32, implicit versus explicit uncached
+timing differs by up to 0.040393 on real prompt logits. The explicitly
+timed shorter row agrees with independently run unpadded prefixes
+within 4.77e−7. Masking ID 77 instead produces differences as large
+as 0.237775, including discrepancies on both decode steps. A position
+reset does not clear the convolution tail. Zero pad embeddings and
+initial biases in a synthetic fixture cannot establish equivalence
+for learned weights. Lower precision deltas are measurements, with
+maximum absolute and RMS errors retained for all 37 contrasts per
+profile. No wider acceptance bound was introduced. Each build passed all 27 selected tests. Ruff and
+Pyright passed on src and tests.

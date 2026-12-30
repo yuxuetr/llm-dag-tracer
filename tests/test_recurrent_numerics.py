@@ -489,3 +489,59 @@ def test_gemma_scan_detects_local_corruption(monkeypatch, fault):
     ValueError if fault == "missing" else NumericalConflict, match=f"{stage}.{role}"
   ):
     check_block(6, 48, 4)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("pad", [0, 77])
+def test_gemma_padded_replay(dtype, pad):
+  from gemma_numerics import check_padded
+
+  before = torch.get_rng_state()
+  result = check_padded(dtype, pad)
+  assert torch.equal(before, torch.get_rng_state())
+  assert result["dtype"] == str(dtype) and result["masked_id"] == pad
+  errors = result["export_max_absolute_errors"]
+  assert len(errors) == 19 and max(errors.values()) < 1e-5
+  drift = result["drift"]
+  assert drift["prefill.implicit"]["max_abs"] > 0.01
+  for stage in ("prefill", "decode.1", "decode.2"):
+    assert drift[f"{stage}.row.0"]["max_abs"] < 0.02
+    if pad == 77:
+      assert drift[f"{stage}.row.1"]["max_abs"] > 0.04
+    if dtype == torch.float32:
+      assert drift[f"{stage}.prefix"]["within_fp32_tolerance"]
+      assert drift[f"{stage}.row.1"]["within_fp32_tolerance"] == (pad == 0)
+    for layer in (0, 1, 3):
+      for role in ("conv", "state", "output"):
+        item = drift[f"{stage}.scan.{layer}.{role}"]
+        assert 0 <= item["rms"] <= item["max_abs"]
+        if dtype == torch.float32:
+          assert item["within_fp32_tolerance"]
+
+
+@pytest.mark.parametrize("fault", ["mask", "row", "tail", "dtype", "missing"])
+def test_gemma_padded_export_must_agree_with_native(monkeypatch, fault):
+  import gemma_numerics as n
+
+  replay = n.replay_program
+
+  def corrupt(prepared, inputs, stage, vocab):
+    if stage == "prefill" and fault == "mask":
+      inputs["attention_mask"] = torch.ones_like(inputs["attention_mask"])
+    if stage == "decode.1" and fault == "row":
+      inputs["position_ids"] = inputs["position_ids"].flip(0)
+    output = replay(prepared, inputs, stage, vocab)
+    if stage != "decode.1":
+      return output
+    values = list(output)
+    if fault == "tail":
+      values[prepared.output_names.index("present_conv_1")] = values[1]
+    if fault == "dtype":
+      values[-1] = values[-1].bfloat16()
+    return values[:-1] if fault == "missing" else values
+
+  monkeypatch.setattr(n, "replay_program", corrupt)
+  with pytest.raises(
+    n.NumericalConflict, match="prefill.logits" if fault == "mask" else "decode.1"
+  ):
+    n.check_padded(torch.bfloat16, 77)

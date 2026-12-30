@@ -1623,15 +1623,23 @@ During the [full-depth replay](calibration/verification.md#t890-results),
 the verifier checks original module calls against the folded graph.
 It compares input shapes, effective dtypes, arguments and multiplicity
 for routing, indexing, conditional work, selected activations,
-normalizations, reductions and [explicit binary arithmetic](calibration/verification.md#t892-results).
+normalizations, reductions, [explicit binary arithmetic](calibration/verification.md#t892-results)
+and [in-place and rotary operations](calibration/verification.md#t894-results).
 Explicit softmax is checked after its input cast. Mask additions
 and softmax inside fused attention stay in the SDPA reference.
-Bias additions inside linear projections stay in the bias subtotal.
-For LFM2 MoE, BF16 parameter casting preserves the FP32 routing
-bias. Direct LongRoPE decode includes first-call frequency setup.
-The verifier builds the history on a separate copy to keep this
-setup visible. The replay checks call counts without observing
-expert IDs, input values or kernel instructions.
+The [bias check](calibration/verification.md#t893-results) observes
+functional linear and Conv1d with their actual operands and full
+output shapes before cropping. It counts bias separately from MACs.
+Scalar-base powers, floating clamps and elementwise maxima have
+[function or comparison counts](calibration/verification.md#t895-results)
+even when their explicit scalar FLOP entries are zero.
+
+For LFM2 MoE, BF16 parameter casting preserves the FP32 routing bias.
+Direct LongRoPE and RWKV decode construct history on a separate copy
+so the measured call includes first-use setup. RWKV weight divisions
+are checked separately and excluded from request arithmetic.
+The replay checks call counts without observing expert IDs, input
+values or kernel instructions.
 
 To [rebuild all native fields](calibration/verification.md#t879-results)
 without a baseline matrix, use the original graph directory, matching

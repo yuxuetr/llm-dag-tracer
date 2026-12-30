@@ -357,6 +357,8 @@ _NONINTEGER = {
   "aten.cumsum.default",
   "aten.sum.dim_IntList",
   "aten.max.dim",
+  "aten.maximum.default",
+  "aten.clamp.default",
   "aten.neg.default",
 }
 _BIAS_CALLS = {"nn.Linear": "aten.linear.default", "nn.Conv1d": "aten.conv1d.default"}
@@ -386,6 +388,7 @@ _FULL_CALLS = (
     "aten.rsqrt.default",
     "aten.reciprocal.default",
     "aten.polar.default",
+    "aten.pow.Scalar",
   }
 )
 

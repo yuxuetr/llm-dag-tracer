@@ -28577,3 +28577,28 @@ separately as functions. Each request matched its saved breakdown.
 These values reconcile the nonzero explicit difference after
 [T893](#t893-results). The conditional and opaque costs remain
 outside that comparison.
+
+### T895 results
+
+Replacing an elementwise maximum with minimum in RWKV, changing
+the LongRoPE power base and changing the Bamba upper clamp from
+infinity to one all passed T894. All four controls now fail at
+the affected module. Restoring the original settings passes.
+Both builds passed the 19 targeted tests.
+
+For the public inputs, multiply the scalar-base power's tensor
+volume by its number of calls. Elementwise maximum compares once
+per result element. Both clamp limits are present in these floating
+calls, so count two comparisons per element. All three entries
+contribute zero to `explicit_flops` under the existing convention.
+
+| Observation per build | Prefill | Decode |
+| --- | ---: | ---: |
+| Power calls / functions | 1 / 48 | 1 / 48 |
+| Maximum calls / comparisons | 192 / 147,456 | 24 / 18,432 |
+| Floating clamp calls / comparisons | 128 / 179,200 | 0 / 0 |
+
+Row 15 (DeepSeek-V3.2) has an additional 61 int32 clamp calls in
+each mode on 5.26.0. The 5.28.0.dev0 graph and original forward
+have no such calls. Neither contributes floating comparisons.
+Keep this version difference separate from the floating totals.

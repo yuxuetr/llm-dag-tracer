@@ -2972,6 +2972,12 @@ def test_full_binary_longrope_cold_decode(capture):  # noqa: F811
   with pytest.raises(ValueError, match="rotary_emb.*reciprocal"):
     matrix.expanded_products(model, graph)
   inverse.op = "aten.reciprocal.default"
+  power = next(n for n in graph.nodes if n.op == "aten.pow.Scalar")
+  base = power.attrs["arg_0"]
+  power.attrs["arg_0"] = str(2 * float(base))
+  with pytest.raises(ValueError, match="rotary_emb.*pow.Scalar"):
+    matrix.expanded_products(model, graph)
+  power.attrs["arg_0"] = base
   assert matrix.expanded_products(model, graph) == clean
 
 
@@ -3079,6 +3085,12 @@ def test_full_rwkv_setup(mode):
   assert work["weight_divisions_by_divisor"] == {"1": 2 * block, "2": block}
   assert "aten.div_.Tensor" not in work["explicit_flops"]
   assert work["explicit_flops"]["aten.rsub.Scalar"] == 3 * 5 * 32
+  assert work["explicit_flops"]["aten.maximum.default"] == 0
+  maximum = next(n for n in graph.nodes if n.op == "aten.maximum.default")
+  maximum.op = "aten.minimum.default"
+  with pytest.raises(ValueError, match="rwkv.*maximum"):
+    matrix.expanded_products(model, graph)
+  maximum.op = "aten.maximum.default"
   for op in ("aten.div_.Tensor", "aten.rsub.Scalar"):
     site = next(n for n in graph.nodes if n.op == op)
     value = site.attrs["arg_1"]
@@ -3090,4 +3102,24 @@ def test_full_rwkv_setup(mode):
   with pytest.raises(ValueError, match="rwkv.*div_.Tensor"):
     matrix.expanded_products(model, graph)
   model.rwkv.layers_are_rescaled = False
+  assert matrix.expanded_products(model, graph) == clean
+
+
+def test_full_clamp_bounds():
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("bamba")
+  model = matrix.full_model(dict(cfg.to_dict(), architectures=["BambaForCausalLM"]))
+  graph = trace_model(cfg, seq_len=4, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  bounds = next(n for n in graph.nodes if n.op == "aten.clamp.default")
+  counts = matrix.operator_audit([("graph", graph)])
+  assert matrix.scalar_work(graph, counts)["explicit_flops"][bounds.op] == 0
+  assert bounds.attrs["arg_2"] == "inf"
+  bounds.attrs["arg_2"] = "1.0"
+  with pytest.raises(ValueError, match="mamba.*clamp"):
+    matrix.expanded_products(model, graph)
+  bounds.attrs["arg_2"] = "inf"
   assert matrix.expanded_products(model, graph) == clean

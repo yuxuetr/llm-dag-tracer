@@ -1773,3 +1773,41 @@ def test_falcon_native_layout_types_and_defaults(key, value):
   with pytest.raises(ValueError, match=key):
     compare_config(raw, {"components": [{"id": "text"}]}, "text")
   assert load_config(dict(raw, model_type="llama"))[0].model_type == "llama"
+
+
+@pytest.mark.parametrize("family", ["olmo", "olmoe"])
+@pytest.mark.parametrize(
+  "limit", [-1.0, float("-inf"), float("inf"), float("nan"), False, 1, "1.0"]
+)
+def test_olmo_clip_qkv_rejects_invalid_limits_before_export(family, limit):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+  from llm_dag_tracer.verify import compare_config
+
+  raw = {"model_type": family, "clip_qkv": limit}
+  doc = {"components": [{"id": "text"}], "evidence": {}}
+  for data, prefix in ((raw, ""), ({"model_type": "llama", "text_config": raw}, "text_config.")):
+    with pytest.raises(ValueError, match=prefix + "clip_qkv"):
+      load_config(data)
+    with pytest.raises(ValueError, match=prefix + "clip_qkv"):
+      compare_config(data, doc, "text")
+  cfg = tf.AutoConfig.for_model(family)
+  # A prebuilt object can bypass the framework's constructor type checks.
+  vars(cfg)["clip_qkv"] = limit
+  for check in (load_config, plan_layer_folding):
+    with pytest.raises(ValueError, match="clip_qkv"):
+      check(cfg)
+
+
+@pytest.mark.parametrize("family", ["olmo", "olmoe"])
+def test_olmo_clip_qkv_preserves_null_zero_and_positive_limits(family):
+  from llm_dag_tracer.meta_loader import plan_layer_folding
+  from llm_dag_tracer.verify import compare_config
+
+  assert load_config({"model_type": family})[0].clip_qkv is None
+  for limit in (None, 0.0, 1.5):
+    raw = {"model_type": family, "clip_qkv": limit}
+    cfg, _ = load_config(raw)
+    folded, _ = plan_layer_folding(cfg)
+    assert cfg.clip_qkv == folded.clip_qkv == limit
+    compare_config(raw, {"components": [{"id": "text"}], "evidence": {}}, "text")
+  assert load_config({"model_type": "llama", "clip_qkv": -1.0})[0].clip_qkv == -1.0

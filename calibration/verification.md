@@ -25229,3 +25229,32 @@ at a time at the pinned precision. Both environments agreed.
    projection, bias or activation consumer before assigning a scope.
 4. Keep 11 pretraining_tp, three ep_size and four FP8 declarations
    open until an independent consumer can establish their effects.
+
+### T801 results
+
+Run `python -m pytest -q tests/test_config.py tests/test_verify.py tests/test_generative_cohort.py -k 'not test_generative_cohort or olmo or falcon'`
+on the [T797 environments](#t797-results). The 16 new cases initially
+gave 14 failures and two passes per build. The full selection then
+passed 924 tests with 204 deselected per build. Ruff formatting,
+lint and Pyright passed on src and tests.
+
+The pinned Transformers constructors accept null and floats, including
+negative values, infinity and NaN. They reject integer, boolean and
+string literals. Limit the tracer to null and finite nonnegative floats
+for OLMo and OLMoE. The same check applies to the selected text config,
+constructed objects and both folding modes. Other families keep their
+previous behavior.
+
+To reproduce the paired check, run `decoder_fields.control_graphs`
+for rows 1 and 5 with the original config, then with clip_qkv set to
+0.0 and 1.0 separately. Each build exported twelve graphs. All four
+original paths retained the pinned operators, attributes, namespaces
+and edges and passed `attention_geometry` as MHA. Each changed graph
+had three clamps at the expected signed limits. A zero float produces
+a zero clamp. Omission and null skip clipping. Negative and non-finite
+controls now fail at load time.
+
+The [T800 review](#t800-results) against each regenerated matrix
+was byte-identical after this change. Both clip_qkv declarations stay
+unresolved pending a check of the actual Q/K/V edges with clipping
+enabled. Counting clamp nodes alone does not establish their placement.

@@ -1276,6 +1276,12 @@ by the alternative constructor. The working serial forward in
 additive position bias into SDPA. The residual flag leaves the skip
 connection unchanged on both measured paths.
 
+For [OLMo and OLMoE](calibration/verification.md#t801-results),
+omit `clip_qkv` or set it to `null` to leave Q/K/V unclipped. A
+finite, nonnegative float sets symmetric bounds. In particular,
+`0.0` clips all three projections to zero. A valid bound can still
+leave the full attention path unverified.
+
 Use the same inputs to check [cache behavior](calibration/verification.md#t761-results)
 on the full-depth official meta models.
 

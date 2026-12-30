@@ -76,6 +76,7 @@ from llm_dag_tracer.schema import (
   check_falcon_layout,
   check_generation_count,
   check_granite_position,
+  check_qkv_clip,
   check_smollm3_schedule,
   check_zamba_schedule,
   declared_label_count,
@@ -477,6 +478,8 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
 def _check_effective_config(config: PretrainedConfig) -> None:
   if config.model_type == "falcon":
     check_falcon_layout(vars(config))
+  if hasattr(config, "clip_qkv"):
+    check_qkv_clip(config.model_type, config.clip_qkv)
   if hasattr(config, "num_logits_to_keep"):
     check_generation_count(config.model_type, config.num_logits_to_keep)
   if config.model_type == "granitemoehybrid":

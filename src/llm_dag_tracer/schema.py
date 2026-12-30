@@ -274,6 +274,14 @@ def check_granite_position(value: Any, prefix: str = "") -> None:
     raise ValueError(f"Invalid {prefix}position_embedding_type={value!r}")
 
 
+def check_qkv_clip(family: str | None, value: Any, prefix: str = "") -> None:
+  if family not in ("olmo", "olmoe") or value is None:
+    return
+  # A negative limit reverses clamp(-limit, limit) and collapses all activations.
+  if type(value) is not float or not math.isfinite(value) or value < 0:
+    raise ValueError(f"Invalid {prefix}clip_qkv={value!r}")
+
+
 def check_generation_count(family: str | None, value: Any, prefix: str = "") -> None:
   if family not in ("bamba", "nemotron_h", "zamba") or (family == "bamba" and value is None):
     return
@@ -312,6 +320,8 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   family = data.get("model_type")
   if family == "falcon":
     check_falcon_layout(data, prefix)
+  if "clip_qkv" in data:
+    check_qkv_clip(family, data["clip_qkv"], prefix)
   if "num_logits_to_keep" in data:
     check_generation_count(family, data["num_logits_to_keep"], prefix)
   if family == "granitemoehybrid":

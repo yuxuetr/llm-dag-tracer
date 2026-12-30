@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P647–P651](#p647p651-design-and-acceptance) — **4/5 tasks complete** (T898–T902).
+[P647–P651](#p647p651-design-and-acceptance) — **5/5 tasks complete** (T898–T902).
 
 [P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
 
@@ -6193,6 +6193,6 @@ the unresolved fields against the pinned offline inputs only.
 
 ## P651 — Reconcile both public replays
 
-**Progress** — **0/1 engine tasks complete** (T902). **P1**
+**Progress** — **1/1 engine tasks complete** (T902). **P1**
 
-- [ ] **T902** *(TODO)* T898–T901. Reconcile observed calls with the frozen pairs, rerun mutation and restoration controls, compare matrix and compute artifacts, check the regression suites and record which unresolved fields have new evidence.
+- [x] **T902** *(DONE)* T898–T901. Reconcile observed calls with the frozen pairs, rerun mutation and restoration controls, compare matrix and compute artifacts, check the regression suites and record which unresolved fields have new evidence. — Each build matched 230,409 calls, rejected 12,332 edits and passed 4,367 Python and 93 Rust tests. [T902](calibration/verification.md#t902-results).

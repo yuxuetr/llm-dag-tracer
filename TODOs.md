@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P612–P616](#p612p616-design-and-acceptance) — **0/5 tasks complete** (T863–T867).
+
 [P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
 [P610](#p610--check-odd-partial-rotary-dimensions) — **1/1 tasks complete** (T861).
@@ -5699,3 +5701,56 @@ to layer order. Keep raw logits independent of the score processor.
 **Progress** — **1/1 engine tasks complete** (T860). **P1**
 
 - [x] **T860** *(DONE)* T856–T859. Repeat offline pin discovery, numerical reports, Rust exports and public and compute replays. Run both regression environments and record remaining evidence gaps, including the backend requirements for opaque costs. — Each build passed 4,173 Python and 93 Rust tests. Frozen matrices and compute reports matched T854. All 16 local reports passed checksum verification. [T860](calibration/verification.md#t860-results).
+
+
+## P612–P616 design and acceptance
+
+At 2b3cd45 both builds reproduce the [T860 probes](calibration/verification.md#t860-results).
+At a three-token horizon and EOS 87, the first row emits 87,0,0 while
+the second emits 57,57,57. Allowing both IDs ends the entire batch
+after one call. Compare each live prefix independently. Finished
+rows still advance the cache and contribute logits but must emit pad.
+Keep the original 42 greedy reports reproducible.
+
+At width 64 the same-batch one-token request after an eight-token
+prompt differs by up to 0.0775 in the first logits. Changing the
+batch removes that difference. Width 48 with hidden size 64 instead
+fails on reinitialization. Intervene only on disposable CPU copies
+and separate cold-start evidence from numerical disagreements.
+
+At width 120 with ten default query heads and hidden size 160, losing
+the bias of linear_x, linear_y, linear_out or conv_1d in original
+layer 3 still produces a matching effective cache input. Check the
+original projections and distinct parameter owners before accepting
+that reference. Reuse the existing verifier, keep raw evidence
+independent and make no protocol or external model changes.
+
+## P612 — Verify per-row greedy stopping
+
+**Progress** — **0/1 engine tasks complete** (T863). **P0**
+
+- [ ] **T863** *(TODO)* T860. Exercise either row finishing, joint termination and shorter minima on both schedules. Check full scores, forced padding, live row logits, positions, state and step count. Reject truncated or extra evidence.
+
+## P613 — Isolate prior convolution history
+
+**Progress** — **0/1 engine tasks complete** (T864). **P0**
+
+- [ ] **T864** *(TODO)* T863. Repeat the five T860 interventions on reversed prompts. Compare all 27 state and logit tensors with fresh generation. Check decision and timing agreement independently. Reject missing or damaged controls.
+
+## P614 — Check batch transitions after long prompts
+
+**Progress** — **0/1 engine tasks complete** (T865). **P0**
+
+- [ ] **T865** *(TODO)* T864. Exercise same and changed batches after an eight-token prefill on both schedules. Verify width 64 reuse and reset. Separate the width 48 one-token initialization failure from warm runs and longer requests.
+
+## P615 — Validate original recurrent projections
+
+**Progress** — **0/1 engine tasks complete** (T866). **P0**
+
+- [ ] **T866** *(TODO)* T860. Verify full-depth input, gate and output projections, convolution bias and ownership for grouped sparse and complete captures. Challenge dimensions, missing parameters and shared modules or parameters. Retain raw gaps and restore clean results.
+
+## P616 — Reconcile offline evidence and regression
+
+**Progress** — **0/1 engine tasks complete** (T867). **P1**
+
+- [ ] **T867** *(TODO)* T863–T866. Reproduce CPU reports and frozen public and compute matrices on locked and source builds. Check available pins and measured kernel evidence, Rust compatibility, regression membership and remaining unknowns. Do not credit synthetic controls as release evidence.

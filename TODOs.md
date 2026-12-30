@@ -7,6 +7,8 @@ generative model verification, then completeness and breadth.
 
 [P590](#p590--require-connected-bias-operands) — **1/1 tasks complete** (T841).
 
+[P591](#p591--read-native-recurrentgemma-state-in-the-matrix) — **0/1 tasks complete** (T842).
+
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
 [P584](#p584--restore-decode-for-recurrent-only-recurrentgemma) — **1/1 tasks complete** (T835).
@@ -5447,6 +5449,20 @@ and addmm. Preserve intact neighbors and existing matrix counters.
 **Progress** — **1/1 engine tasks complete** (T839). **P1**
 
 - [x] **T839** *(DONE)* T836–T837. Cross-check the recorded projection, padded convolution and grouped gate MACs against full-depth configuration formulas. Separate decode arithmetic from prefill MACs and preserve conditional or unknown costs. Exercise wrong counts and missing evidence. — All 12 graph replays per build matched the independent product counts. Eight matrix controls passed. [T839](calibration/verification.md#t839-results).
+
+## P591 — Read native RecurrentGemma state in the matrix
+
+**Progress** — **0/1 engine tasks complete** (T842). **P0**
+
+Run before T840. All ten T834 export pairs per build pass the
+compute replay but fail the matrix runtime checks. Six mixed
+cases expect a cache on the output and four recurrent-only cases
+query mask sizes on a linear-only cache. Observe state on the
+original official blocks and on an explicitly supplied KV cache.
+Keep native initialization failures separate from supplied history.
+
+- [ ] **T842** *(TODO)* T837–T839. Compare native prefill and one-token updates with folded and unfolded state ports, storage and per-token growth. Fail on missing or stale state and avoid scoring attention when no attention layer exists.
+
 
 ## P589 — Reconcile prefill and precision evidence
 

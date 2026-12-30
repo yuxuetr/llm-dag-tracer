@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **0/1 tasks complete** (T812).
+[P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
 [T811 results](calibration/verification.md#t811-results) — The 291-pointer review
 now has three quantized layout observations, one synthetic conversion
@@ -5092,7 +5092,7 @@ Use existing offline audits and leave GraphIR and Model Evidence unchanged.
 
 ## P561 — Bind checkpoint matches to the archived inventory
 
-**Progress** — **0/1 engine tasks complete** (T812). **P0**
+**Progress** — **1/1 engine tasks complete** (T812). **P0**
 
 On both regenerated matrices, changing a single comparison's header
 digest to another 64-digit hex value still passed 228 checkpoint
@@ -5104,7 +5104,7 @@ Check local source and count consistency while keeping a real issue
 specific to its field. An independently trusted baseline remains
 necessary if an entire report and its archive are replaced together.
 
-- [ ] **T812** *(TODO)* T811. Reject stale digests, shard counts, wrong issue lists, totals and promoted contradictions in filtered queries. Preserve genuine single-file and sharded matches. Replay all 294 original matches and four disagreements per build.
+- [x] **T812** *(DONE)* T811. Reject stale digests, shard counts, wrong issue lists, totals and promoted contradictions in filtered queries. Preserve genuine single-file and sharded matches. Replay all 294 original matches and four disagreements per build. — All 294 matches retained and 1,768 edits rejected per build. [T812](calibration/verification.md#t812-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

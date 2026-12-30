@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P637–P640](#p637p640-design-and-acceptance) — **0/4 tasks complete** (T888–T891).
+[P637–P640](#p637p640-design-and-acceptance) — **1/4 tasks complete** (T888–T891).
 
 [P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
 
@@ -6042,9 +6042,9 @@ measurements. Preserve both build-specific paths and the T885 outputs.
 
 ## P637 — Check routed and indexed calls
 
-**Progress** — **0/1 engine tasks complete** (T888). **P0**
+**Progress** — **1/1 engine tasks complete** (T888). **P0**
 
-- [ ] **T888** *(TODO)* T887. Resolve the 44 LFM2 MoE selector dtype differences. Check top-k, searchsorted and indexed writes against actual full-depth calls in both modes. Exercise owner, repeat, argument, operand and missing-call controls while keeping the conditional checks.
+- [x] **T888** *(DONE)* T887. Resolve the 44 LFM2 MoE selector dtype differences. Check top-k, searchsorted and indexed writes against actual full-depth calls in both modes. Exercise owner, repeat, argument, operand and missing-call controls while keeping the conditional checks. — Both builds restored 44 FP32 routing inputs and checked both indexer paths, including all 61 decode writes. [T888](calibration/verification.md#t888-results).
 
 ## P638 — Count explicit functions on original layers
 

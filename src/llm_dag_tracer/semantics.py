@@ -4468,7 +4468,7 @@ class _Paths:
       and all(n not in self.parents(other) for other in local)
     )
 
-  def recurrent_norm(self, site: str, width: int, eps: float, cfg) -> None:
+  def recurrent_norm(self, site: str, width: int, eps: float, cfg) -> OpNode | None:
     """Check the order of gating, scale and casts on non-standard RMSNorm paths."""
 
     def product(node):
@@ -4580,6 +4580,78 @@ class _Paths:
       )
     ):
       raise ValueError(site)
+    return raw
+
+  def gemma_handoffs(self, cfg, sources: dict[str, OpNode]) -> None:
+    """Bind each branch and skip to the input of the following verified norm."""
+    hidden, width = cfg.hidden_size, cfg.intermediate_size // 2
+    tokens = [self.trace.batch_size, self.trace.seq_len]
+    start, scale = self.binary(sources["model.layers.0.temporal_pre_norm"], "mul.Tensor")
+    if (
+      start is not self.tables["model.embed_tokens.weight"]
+      or self.source(start, 1) is not self.slot("input", "input_ids")
+      or scale is not self.by_weight["model.normalizer"]
+      or scale.op != "aten.to.dtype"
+      or scale.attrs != {"arg_1": self.model.dtype}
+      or len(scale.inputs) != 1
+      or scale.inputs[0].role != "buffer"
+      or scale.inputs[0].shape != []
+      or scale.inputs[0].dtype != "bfloat16"
+    ):
+      raise ValueError("embedding scale")
+    self.require_activation(scale, [])
+    self.require_activation(start, tokens + [hidden])
+
+    def branch(join, site):
+      result, skip = self.binary(join, "add.Tensor")
+      self.require_activation(join, tokens + [hidden])
+      self.require_activation(result, tokens + [hidden])
+      # FP32 can reuse the norm's identity cast for the skip.
+      if skip.namespace.replace("/", ".") == site and self.model.dtype == "float32":
+        skip = self.unary(skip, "to.dtype", "float32")
+      if skip is not sources[site]:
+        raise ValueError(site)
+      return result
+
+    for group in self.graph.layer_folding.mappings:
+      i = group.traced_layer_idx
+      root = f"model.layers.{i}."
+      pre, post = root + "temporal_pre_norm", root + "channel_pre_norm"
+      following = (
+        f"model.layers.{i + 1}.temporal_pre_norm" if i + 1 < self.depth else "model.final_norm"
+      )
+      temporal = root + "temporal_block."
+      recurrent = group.archetype == "linear_attention|dense"
+      roles = ("linear_x", "linear_y") if recurrent else ("q_proj", "k_proj", "v_proj")
+      output = "linear_out" if recurrent else "o_proj"
+      size = cfg.lru_width if recurrent else cfg.num_attention_heads * cfg.head_dim
+      norm = self.norm_result(pre)
+      self.require_activation(norm, tokens + [hidden])
+      if any(
+        self.source(self.by_weight[temporal + r + ".weight"]) is not norm for r in roles
+      ) or branch(sources[post], pre) is not self.gemma_linear(temporal + output, size, hidden):
+        raise ValueError(pre)
+      mlp = root + "mlp_block."
+      gate = self.gemma_linear(mlp + "gate_proj", hidden, width)
+      up = self.gemma_linear(mlp + "up_proj", hidden, width)
+      down = self.gemma_linear(mlp + "down_proj", width, hidden)
+      product = self.source(down)
+      act, value = self.binary(product, "mul.Tensor")
+      self.require_activation(product, tokens + [width])
+      self.require_activation(act, tokens + [width])
+      channel = self.norm_result(post)
+      self.require_activation(channel, tokens + [hidden])
+      if (
+        self.source(gate) is not channel
+        or self.source(up) is not channel
+        or value is not up
+        or act.op != "aten.gelu.default"
+        or act.attrs != {"approximate": "'tanh'"}
+        or len(act.inputs) != 1
+        or self.source(act) is not gate
+        or branch(sources[following], post) is not down
+      ):
+        raise ValueError(post)
 
   def layer_norm(self, site: str, width: int, eps: float) -> OpNode:
     norm = self.by_weight[site + ".weight"]

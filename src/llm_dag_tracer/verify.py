@@ -3649,6 +3649,9 @@ def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
     owners.update((lru, conv))
   # Compare each original parameter layout with the actual representative.
   layer_structure(model, graph)
+  for group in graph.layer_folding.mappings:
+    if any(group.archetype != schedule[i] + "|dense" for i in group.original_layer_indices):
+      raise ValueError(f"wrong RecurrentGemma layer type at {group.traced_layer_idx}")
   return bool(owners)
 
 
@@ -3973,6 +3976,8 @@ def _check_rotary_reference(
 
 def _block_norm_widths(cfg, i: int) -> dict[str, int]:
   family, h = cfg.model_type, cfg.hidden_size
+  if family == "recurrent_gemma":
+    return {"temporal_pre_norm": h, "channel_pre_norm": h}
   kind = cfg.layer_types[i] if family in HYBRID_ATTENTION_TYPES else None
   if family == "rwkv":
     return {"ln1": h, "ln2": h, **({"pre_ln": h} if i == 0 else {})}
@@ -4057,6 +4062,7 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
   elif family in ("lfm2", "lfm2_moe"):
     eps = cfg.norm_eps
   elif mla or family in (
+    "recurrent_gemma",
     "bamba",
     "zamba",
     "qwen2_moe",
@@ -4086,6 +4092,26 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
     raise ValueError(f"{mode} wrong normalization configuration")
   if family in HYBRID_ATTENTION_TYPES:
     _hybrid_attention_owners(model, graph)
+  if family == "recurrent_gemma":
+    from transformers.activations import ACT2FN
+
+    _recurrent_gemma_owners(model, graph)
+    scale = getattr(model.model, "normalizer", None)
+    if (
+      graph.model.intermediate_size != cfg.intermediate_size
+      or cfg.hidden_activation != "gelu_pytorch_tanh"
+      or scale is None
+      or scale.shape != ()
+      or scale.dtype != torch.bfloat16
+      or (
+        not scale.is_meta
+        and scale.item() != torch.tensor(hidden**0.5, dtype=scale.dtype, device="cpu").item()
+      )
+    ):
+      raise ValueError(f"{mode} wrong RecurrentGemma scale or MLP configuration")
+    for i, layer in enumerate(layers):
+      if type(getattr(layer.mlp_block, "act_fn", None)) is not type(ACT2FN[cfg.hidden_activation]):
+        raise ValueError(f"{mode} layer {i}: wrong RecurrentGemma MLP activation")
   sites = {final: hidden}
   calls = {final: hidden}
   blocks = [_block_norm_widths(cfg, i) for i in range(len(layers))]
@@ -4133,7 +4159,9 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
         raise ValueError(f"{mode} wrong normalization module at {site}")
       continue
     gated = site.endswith((".linear_attn.norm", ".mamba.norm", ".mixer.norm"))
-    field = "eps" if family == "qwen3_next" and not gated else "variance_epsilon"
+    field = (
+      "eps" if family in ("qwen3_next", "recurrent_gemma") and not gated else "variance_epsilon"
+    )
     if (
       not type(norm).__name__.endswith("RMSNormGated" if gated else "RMSNorm")
       or getattr(norm, field, None) != expected
@@ -4149,12 +4177,13 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
       if family == "rwkv" or site.endswith(".indexer.k_norm"):
         source = paths.layer_norm(site, width, epsilon(site))
       elif (
-        family in ("qwen3_next", "nemotron_h")
+        family in ("qwen3_next", "nemotron_h", "recurrent_gemma")
         or site.endswith(".mamba.norm")
         or (family == "falcon_mamba" and ".mixer." in site)
       ):
-        paths.recurrent_norm(site, width, epsilon(site), cfg)
-        continue
+        source = paths.recurrent_norm(site, width, epsilon(site), cfg)
+        if source is None:
+          continue
       else:
         source = paths.rms_norm(site, width, epsilon(site))
       sources[site] = source
@@ -4162,7 +4191,12 @@ def normalization_paths(model, graph: GraphIR) -> dict[str, int] | None:
         paths.mla_norm(site, source, cfg)
     except (ValueError, KeyError) as exc:
       raise ValueError(f"{mode} invalid normalization at {site}") from exc
-  if stack == "model.layers" and family not in HYBRID_ATTENTION_TYPES:
+  if family == "recurrent_gemma":
+    try:
+      paths.gemma_handoffs(cfg, sources)
+    except (KeyError, IndexError, ValueError) as exc:
+      raise ValueError(f"{mode} RecurrentGemma residual: {exc}") from exc
+  elif stack == "model.layers" and family not in HYBRID_ATTENTION_TYPES:
     for group in folding.mappings:
       i = group.traced_layer_idx
       try:

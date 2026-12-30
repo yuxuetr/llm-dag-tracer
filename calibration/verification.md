@@ -26386,3 +26386,24 @@ only linear layers. Reproduce with the recurrent-only test config
 and `trace_model(cfg, mode="decode", cache_len=3, enrich=False)`.
 Test a prepared mask on this schedule separately. Keep the ordinary
 mask and KV cache on every stack with an attention layer.
+
+### T832 results
+
+Use the T831 command with `-k 'gemma or residual or normalization or recurrent_norm'`.
+Both environments passed 73 tests. Each of the six new fixtures
+initially lacked a verdict. A second control retained the name and
+weight of the temporal output but replaced the operator. That
+control exposed a false positive and now fails as required.
+
+Each four-layer model has nine normalization sites including the
+final norm. Check nine calls unfolded and five calls with two
+folded representatives. Test FP32, BF16 and FP16, prefill and
+decode. Follow the BF16 embedding scale cast, both offset RMSNorm
+paths per block, the branch output and skip on each addition,
+the tanh GELU gate times the separate up projection, and the final
+norm input. The MLP projects to half the configured intermediate
+size. FP32 may share the norm input cast with the skip. Compare
+the embedding scale with the BF16 square root of the hidden width
+only if the buffer has real values. Meta evidence covers its
+metadata and connections. Use T830–T831 and T824–T825 separately
+for temporal internals. Prefill recurrence is still unverified.

@@ -5007,6 +5007,92 @@ def test_gemma_state_paths(dtype, kernel, fold, granularity):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("fold,dtype", [(True, "float16"), (False, "float32"), (True, "bfloat16")])
+def test_gemma_residual_paths(mode, fold, dtype, monkeypatch):
+  import torch
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.causal_inventory import full_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = ["recurrent", "attention"]
+  cfg.intermediate_size = 96
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(
+    cfg,
+    mode=mode,
+    batch_size=2,
+    seq_len=6,
+    cache_len=3,
+    dtype=dtype,
+    fold_layers=fold,
+    granularity="module" if fold else "aten",
+    enrich=False,
+  )
+  expected = {"modules": 9, "calls": 5 if fold else 9}
+  assert verify.normalization_paths(model, graph) == expected
+
+  def reject(node, port, bad):
+    original = parent(graph, node, port)
+    rewire(graph, node, port, bad)
+    with pytest.raises(ValueError, match="normalization|residual"):
+      verify.normalization_paths(model, graph)
+    rewire(graph, node, port, original)
+
+  table = next(n for n in graph.nodes if "embedding" in n.op.lower())
+  scale = find(graph, "model.normalizer")
+  first = next(
+    n for n in graph.nodes if len(n.inputs) == 2 and n.inputs[1].source_node_id == scale.id
+  )
+  cast = next(n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == first.id)
+  reject(cast, 0, table)
+  for i, role in ((0, "linear_x"), (1, "q_proj")):
+    temporal, channel = [
+      n for n in graph.nodes if n.namespace == f"model/layers.{i}" and n.op == "aten.add.Tensor"
+    ]
+    reject(temporal, 1, parent(graph, temporal))
+    with monkeypatch.context() as change:
+      change.setattr(parent(graph, temporal), "op", "opaque")
+      with pytest.raises(ValueError, match="residual"):
+        verify.normalization_paths(model, graph)
+    reject(channel, 1, parent(graph, temporal, 1))
+    reject(channel, 0, parent(graph, temporal))
+    reject(find(graph, f"{i}.temporal_block.{role}.weight"), 0, first)
+    down = find(graph, f"{i}.mlp_block.down_proj.weight")
+    product = parent(graph, down)
+    act = parent(graph, product)
+    reject(product, 1, parent(graph, act))
+    reject(act, 0, parent(graph, product, 1))
+    reject(parent(graph, act), 0, temporal)
+    with monkeypatch.context() as change:
+      change.setitem(act.attrs, "approximate", "'none'")
+      with pytest.raises(ValueError, match="residual"):
+        verify.normalization_paths(model, graph)
+  layer = model.model.layers[-1]
+  for obj, name, bad in (
+    (layer.channel_pre_norm, "eps", 0.01),
+    (layer.mlp_block._modules, "act_fn", torch.nn.SiLU()),
+    (model.model._buffers, "normalizer", torch.tensor(1.0, dtype=torch.bfloat16)),
+    (graph.model, "intermediate_size", 97),
+    (graph.layer_folding.mappings[0], "archetype", "sliding_attention|dense"),
+  ):
+    with monkeypatch.context() as change:
+      if isinstance(obj, dict):
+        change.setitem(obj, name, bad)
+      else:
+        change.setattr(obj, name, bad)
+      with pytest.raises(ValueError):
+        verify.normalization_paths(model, graph)
+  edge = next(e for e in graph.edges if e.src_node == scale.id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError):
+    verify.normalization_paths(model, graph)
+  graph.edges.append(edge)
+  assert verify.normalization_paths(model, graph) == expected
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize(
   "cap,tied,dtype,granularity",
   [

@@ -27369,3 +27369,23 @@ residual paths through the first block. Maximum absolute errors
 were 1.108e-6 and 9.211e-7 respectively. Repeating the T859 Rust
 controls with width 14 also accepted ten clean comparisons and
 rejected 30 edits per build.
+
+### T862 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k gemma_greedy`.
+Six controls failed before the correction. Both builds passed 39
+greedy checks each. The two new window-six profiles use 257 tokens
+per row with no mask argument. Both prefill winners were [39, 1]
+before processing. With a minimum and maximum of three new tokens,
+the second row must suppress EOS at ID 1. Its actual choice was
+40 with recurrence first and 7 with attention first. Inspect
+`greedy.eos_profiles` in the T856 command's JSON.
+
+At every step compare raw logits against the uncached full prefix
+before applying the restriction. Separately check that the processor
+leaves each permitted score unchanged and sets EOS to negative
+infinity. Check both the returned choice and the independently
+restricted reference. Missing scores, a dtype change and edits to
+two non-winning entries were detected. All 40 earlier profiles
+retained their prior measurements. The new score checks cover this
+fixed deterministic policy only.

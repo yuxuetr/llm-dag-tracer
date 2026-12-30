@@ -1900,6 +1900,13 @@ tokens agree. On the tested builds a new single-token prompt can
 consume convolution history left by the preceding request. Use a
 fresh instance for independent reference runs.
 
+[`greedy.eos_profiles`](calibration/verification.md#t862-results)
+exercises a minimum of three new tokens with a three-token horizon.
+Compare `raw_argmax` with `score_argmax` to see when suppressing EOS
+changes the choice. The check requires exact processed scores,
+including the negative infinity at EOS, and compares the original
+logits separately with an uncached reference.
+
 `sliding_attention` contains a separate [first-block FP32 check](calibration/verification.md#t833-results).
 For each KV head count and prefix length, inspect the mask, retained
 keys and values, attention output and second residual against a

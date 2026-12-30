@@ -278,6 +278,7 @@ def generate_steps(model, ids: Tensor, mask: Tensor | None):
       use_cache=True,
       return_dict_in_generate=True,
       output_logits=True,
+      output_scores=True,
       **({} if mask is None else {"attention_mask": mask}),
     )
   return output, calls
@@ -312,6 +313,8 @@ def check_greedy(
     or output.sequences.shape != (ids.size(0), length + len(stages))
   ):
     raise ValueError("incomplete generation steps")
+  if output.scores is None or len(output.scores) != len(stages):
+    raise ValueError("incomplete generation scores")
   if output.sequences.dtype != ids.dtype or not torch.equal(output.sequences[:, :length], ids):
     raise NumericalConflict("changed prompt")
 
@@ -361,13 +364,26 @@ def check_greedy(
       errors[key] = delta.max().item()
       if not close:
         mismatches.append(key)
-    if not torch.equal(output.sequences[:, end], logits.argmax(-1)):
+    # min_new_tokens equals the three-step horizon. EOS must be the only
+    # suppressed score, even when the unsuppressed winner is unchanged.
+    scores = output.scores[i]
+    processed = output.logits[i].clone()
+    processed[:, cfg.eos_token_id] = -torch.inf
+    if scores.dtype != processed.dtype or not torch.equal(scores, processed):
+      raise NumericalConflict(f"{stage}.scores disagree with raw logits and EOS restriction")
+    winner = scores.argmax(-1)
+    if not torch.equal(output.sequences[:, end], winner):
+      raise NumericalConflict(f"{stage}.token disagrees with scores")
+    logits[:, cfg.eos_token_id] = -torch.inf
+    if not torch.equal(winner, logits.argmax(-1)):
       mismatches.append("token")
     # A reused request is a diagnostic control. Report its divergences
     # through both decode steps even when the first logits already differ.
     if mismatches and not reuse:
       raise NumericalConflict(f"{stage}.{mismatches[0]}")
     steps[stage] = {
+      "raw_argmax": output.logits[i].argmax(-1).tolist(),
+      "score_argmax": winner.tolist(),
       "kv_length": retained,
       "mismatches": mismatches,
       "positions": call["positions"][0].tolist(),
@@ -898,6 +914,9 @@ if __name__ == "__main__":
     "decode_steps": 2,
     "greedy": {
       "dtype": "torch.float32",
+      "eos_profiles": [
+        check_greedy(64, 257, None, attention_first=first, window=6) for first in (False, True)
+      ],
       "window_profiles": [
         check_greedy(64, length, pad, attention_first=first, window=6, reuse=reuse)
         for first in (False, True)

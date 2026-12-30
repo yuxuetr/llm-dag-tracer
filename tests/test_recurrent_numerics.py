@@ -1160,3 +1160,39 @@ def test_gemma_odd_rotary_span(mode):
   owner.scaling = 13**-0.5
   with pytest.raises(ValueError, match="rotary span"):
     verify._gemma_attention_fields(model.model, cfg)
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_gemma_greedy_eos(first):
+  from gemma_numerics import check_greedy
+
+  report = check_greedy(64, 257, None, attention_first=first, window=6)
+  step = report["steps"]["prefill"]
+  assert step["raw_argmax"] == [39, 1]
+  assert step["score_argmax"] == [39, 7 if first else 40]
+  assert step["score_argmax"] == [row[0] for row in report["continuation"]]
+  assert all(1 not in row for row in report["continuation"])
+
+
+@pytest.mark.parametrize("fault", ["missing", "eos", "allowed", "dtype"])
+def test_gemma_greedy_score_fault(monkeypatch, fault):
+  import gemma_numerics as n
+
+  capture = n.generate_steps
+
+  def damaged(*args):
+    out, calls = capture(*args)
+    if fault == "missing":
+      out.scores = None
+    elif fault == "dtype" and out.scores is not None:
+      out.scores = tuple(score.double() for score in out.scores)
+    elif out.scores is not None:
+      # Neither edit changes which token wins on this fixture.
+      scores = out.scores[2].clone()
+      scores[0, 1 if fault == "eos" else 9] = -100.0
+      out.scores = (*out.scores[:2], scores)
+    return out, calls
+
+  monkeypatch.setattr(n, "generate_steps", damaged)
+  with pytest.raises(ValueError, match="scores"):
+    n.check_greedy(64, 6, 77)

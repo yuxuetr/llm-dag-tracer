@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P635](#p635--verify-public-request-and-logits-ports) — **0/1 tasks complete** (T886).
+[P635](#p635--verify-public-request-and-logits-ports) — **1/1 tasks complete** (T886).
 
 [P631–P634](#p631p634-design-and-acceptance) — **4/4 tasks complete** (T882–T885).
 
@@ -5984,7 +5984,7 @@ Retain native replay for substitutions across all sources.
 
 ## P635 — Verify public request and logits ports
 
-**Progress** — **0/1 engine tasks complete** (T886). **P0**
+**Progress** — **1/1 engine tasks complete** (T886). **P0**
 
 During T885 a paired edit to the last dimension of the first
 non-cache input or output passed all 276 filtered queries on both
@@ -5998,4 +5998,4 @@ produce FP32 logits on BF16 traces, so a dtype equality rule would
 reject four correct observations. Leave exact cast attribution
 to the independent graph replay.
 
-- [ ] **T886** *(TODO)* T885. Validate prefill and decode input and output queries against the public profiles, vocabulary and decode states. Cover missing support, substitutions, RWKV, promoted logits, old reports and restored evidence on both builds.
+- [x] **T886** *(DONE)* T885. Validate prefill and decode input and output queries against the public profiles, vocabulary and decode states. Cover missing support, substitutions, RWKV, promoted logits, old reports and restored evidence on both builds. — Both builds retained 276 clean queries and rejected 2,137 edits per matrix, including all 276 original shape changes. [T886](calibration/verification.md#t886-results).

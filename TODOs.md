@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P605–P609](#p605p609-design-and-acceptance) — **0/5 tasks complete** (T856–T860).
+[P605–P609](#p605p609-design-and-acceptance) — **1/5 tasks complete** (T856–T860).
 
 [P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
@@ -5639,9 +5639,9 @@ backend assumptions. Keep synthetic checks out of public coverage.
 
 ## P605 — Replay greedy generation against full prefixes
 
-**Progress** — **0/1 engine tasks complete** (T856). **P0**
+**Progress** — **1/1 engine tasks complete** (T856). **P0**
 
-- [ ] **T856** *(TODO)* T854. Promote all eight masked cases. Check original block positions, counters, every state, raw logits and selected tokens with fresh full-prefix calls. Reject missing observations and isolated edits.
+- [x] **T856** *(DONE)* T854. Promote all eight masked cases. Check original block positions, counters, every state, raw logits and selected tokens with fresh full-prefix calls. Reject missing observations and isolated edits. — Each build matched 192 states, 24 batched logits and 48 tokens. All eight fault controls fired. [T856](calibration/verification.md#t856-results).
 
 ## P606 — Separate request reuse from window eviction
 

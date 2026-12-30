@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P605–P609](#p605p609-design-and-acceptance) — **4/5 tasks complete** (T856–T860).
+[P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
 [P610](#p610--check-odd-partial-rotary-dimensions) — **1/1 tasks complete** (T861).
 
@@ -5696,6 +5696,6 @@ to layer order. Keep raw logits independent of the score processor.
 
 ## P609 — Reconcile generation and configuration verification
 
-**Progress** — **0/1 engine tasks complete** (T860). **P1**
+**Progress** — **1/1 engine tasks complete** (T860). **P1**
 
-- [ ] **T860** *(TODO)* T856–T859. Repeat offline pin discovery, numerical reports, Rust exports and public and compute replays. Run both regression environments and record remaining evidence gaps, including the backend requirements for opaque costs.
+- [x] **T860** *(DONE)* T856–T859. Repeat offline pin discovery, numerical reports, Rust exports and public and compute replays. Run both regression environments and record remaining evidence gaps, including the backend requirements for opaque costs. — Each build passed 4,173 Python and 93 Rust tests. Frozen matrices and compute reports matched T854. All 16 local reports passed checksum verification. [T860](calibration/verification.md#t860-results).

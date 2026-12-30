@@ -3,7 +3,11 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P551–P554](#p551p554-design-and-acceptance) — **3/4 tasks complete** (T802–T805).
+[P551–P554](#p551p554-design-and-acceptance) — **4/4 tasks complete** (T802–T805).
+
+[T805 results](calibration/verification.md#t805-results) — Three inference links and nine
+retained inputs across nine releases. 18 declarations remain across
+14 releases. See the [next priorities](calibration/verification.md#priorities-after-t805).
 
 [P550](#p550--reject-reversed-olmo-qkv-limits) — **1/1 tasks complete** (T801).
 
@@ -5009,9 +5013,9 @@ can independently distinguish the inputs.
 
 ## P554 — Recount the frozen review inputs
 
-**Progress** — **0/1 engine tasks complete** (T805). **P1**
+**Progress** — **1/1 engine tasks complete** (T805). **P1**
 
-- [ ] **T805** *(TODO)* T803–T804. Replay both the original and regenerated matrices. Challenge null, types, identities, graph profiles and evidence. Compare every pointer and unaffected release, publish counts and prioritize remaining gaps.
+- [x] **T805** *(DONE)* T803–T804. Replay both the original and regenerated matrices. Challenge null, types, identities, graph profiles and evidence. Compare every pointer and unaffected release, publish counts and prioritize remaining gaps. — 291 pointers agree, 5,268 edits rejected per build. 18 inputs remain across 14 releases. [T805](calibration/verification.md#t805-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

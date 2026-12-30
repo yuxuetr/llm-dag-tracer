@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P585–P589](#p585p589-design-and-acceptance) — **3/5 tasks complete** (T836–T840).
+[P585–P589](#p585p589-design-and-acceptance) — **4/5 tasks complete** (T836–T840).
 
 [P590](#p590--require-connected-bias-operands) — **1/1 tasks complete** (T841).
 
@@ -5444,9 +5444,9 @@ and addmm. Preserve intact neighbors and existing matrix counters.
 
 ## P588 — Check temporal compute against independent counts
 
-**Progress** — **0/1 engine tasks complete** (T839). **P1**
+**Progress** — **1/1 engine tasks complete** (T839). **P1**
 
-- [ ] **T839** *(TODO)* T836–T837. Cross-check the recorded projection, padded convolution and grouped gate MACs against full-depth configuration formulas. Separate decode arithmetic from prefill MACs and preserve conditional or unknown costs. Exercise wrong counts and missing evidence.
+- [x] **T839** *(DONE)* T836–T837. Cross-check the recorded projection, padded convolution and grouped gate MACs against full-depth configuration formulas. Separate decode arithmetic from prefill MACs and preserve conditional or unknown costs. Exercise wrong counts and missing evidence. — All 12 graph replays per build matched the independent product counts. Eight matrix controls passed. [T839](calibration/verification.md#t839-results).
 
 ## P589 — Reconcile prefill and precision evidence
 

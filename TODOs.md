@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P579–P583](#p579p583-design-and-acceptance) — **3/5 tasks complete** (T830–T834).
+[P579–P583](#p579p583-design-and-acceptance) — **4/5 tasks complete** (T830–T834).
 
 [P578](#p578--check-recurrentgemma-final-normalization-and-capped-logits) — **1/1 tasks complete** (T829).
 
@@ -5361,9 +5361,9 @@ from synthetic graphs.
 
 ## P582 — Cross-check numerical sliding attention
 
-**Progress** — **0/1 engine tasks complete** (T833). **P1**
+**Progress** — **1/1 engine tasks complete** (T833). **P1**
 
-- [ ] **T833** *(TODO)* T831–T832. Compare an official CPU attention call with independent rotary, mask, grouped attention, output and cache calculations. Include padding, window rollover, differing positions and single-fault controls. State the numerical scope.
+- [x] **T833** *(DONE)* T831–T832. Compare an official CPU attention call with independent rotary, mask, grouped attention, output and cache calculations. Include padding, window rollover, differing positions and single-fault controls. State the numerical scope. — 135/135 comparisons per build passed, with six negative controls and 52 selected tests. [T833](calibration/verification.md#t833-results).
 
 ## P583 — Reconcile attention and residual evidence
 

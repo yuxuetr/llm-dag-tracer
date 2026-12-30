@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P556–P560](#p556p560-design-and-acceptance) — **1/5 tasks complete** (T807–T811).
+[P556–P560](#p556p560-design-and-acceptance) — **2/5 tasks complete** (T807–T811).
 
 [P555](#p555--reject-inconsistent-in-place-clipping) — **1/1 tasks complete** (T806).
 
@@ -5062,9 +5062,9 @@ Use existing offline audits and leave GraphIR and Model Evidence unchanged.
 
 ## P557 — Match quantized decoder parameters to archived owners
 
-**Progress** — **0/1 engine tasks complete** (T808). **P0**
+**Progress** — **1/1 engine tasks complete** (T808). **P0**
 
-- [ ] **T808** *(TODO)* T807. Compare dynamic and static pre-load models for rows 9, 14 and 15. Check dense and grouped weight and scale ownership, scalar and per-expert activation slots and exclusions. Require both controls and all archived pairs for layout-only credit.
+- [x] **T808** *(DONE)* T807. Compare dynamic and static pre-load models for rows 9, 14 and 15. Check dense and grouped weight and scale ownership, scalar and per-expert activation slots and exclusions. Require both controls and all archived pairs for layout-only credit. — Three layout controls matched 135,218 decoder pairs per build. No runtime credit. [T808](calibration/verification.md#t808-results).
 
 ## P558 — Check the V3.2 scale converter
 

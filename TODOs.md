@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P579–P583](#p579p583-design-and-acceptance) — **2/5 tasks complete** (T830–T834).
+[P579–P583](#p579p583-design-and-acceptance) — **3/5 tasks complete** (T830–T834).
 
 [P578](#p578--check-recurrentgemma-final-normalization-and-capped-logits) — **1/1 tasks complete** (T829).
 
@@ -5355,9 +5355,9 @@ from synthetic graphs.
 
 ## P581 — Follow both RecurrentGemma residuals
 
-**Progress** — **0/1 engine tasks complete** (T832). **P0**
+**Progress** — **1/1 engine tasks complete** (T832). **P0**
 
-- [ ] **T832** *(TODO)* T831. Verify the embedding scale path, temporal and channel offset RMSNorm, temporal handoffs, gated MLP and both residual joins through the final norm. Exercise wrong branches and missing sites in prefill and decode.
+- [x] **T832** *(DONE)* T831. Verify the embedding scale path, temporal and channel offset RMSNorm, temporal handoffs, gated MLP and both residual joins through the final norm. Exercise wrong branches and missing sites in prefill and decode. — Both builds passed 73 targeted tests covering the two joins and gated channel path. [T832](calibration/verification.md#t832-results).
 
 ## P582 — Cross-check numerical sliding attention
 

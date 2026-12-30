@@ -4,7 +4,7 @@ import math
 from collections.abc import Iterable
 from functools import cached_property
 
-from .schema import GraphIR, OpNode, TensorSpec, WeightSpec
+from .schema import GraphIR, OpNode, TensorSpec, WeightSpec, check_qkv_clip
 
 # Only these effective layer types run SDPA in their respective mixed stacks.
 HYBRID_ATTENTION_TYPES = {
@@ -678,6 +678,7 @@ class _Paths:
       )
     if self.family in ("olmo", "olmoe") and self.clip_qkv is not None:
       # OLMoE clips the flat normalized Q/K and the unnormalized V.
+      check_qkv_clip(self.family, self.clip_qkv)
       if not matches(source, tokens + [heads * width]) or source.namespace != head.namespace:
         return False
       source = self.unary(source, "clamp_.default", -self.clip_qkv, self.clip_qkv)
@@ -6423,6 +6424,11 @@ def check_paths(
         paths.attention(f"model.layers.{i}.{attention_module(family)}.", use_rope=rotary)
         for i, rotary in rotary_by_layer.items()
       )
+  elif family in ("olmo", "olmoe") and sum(n.op == "aten.clamp_.default" for n in graph.nodes) != (
+    0 if clip_qkv is None else 3 * paths.depth
+  ):
+    # Even an unused clamp result can mutate a projection read by a later view.
+    qkv_status = "mismatch"
   else:
     qkv_status = _status(
       qkv(p)

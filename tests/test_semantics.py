@@ -4874,3 +4874,48 @@ def test_clip_qkv_follows_each_projection(family, limit, mode, monkeypatch):
   plain = trace_model(dict(raw, clip_qkv=None), mode=mode, seq_len=3, cache_len=5, enrich=False)
   with pytest.raises(ValueError, match="qkv_rope"):
     verify.attention_geometry(model, plain)
+  with monkeypatch.context() as patch:
+    patch.setattr(model.config, "clip_qkv", None)
+    assert verify.attention_geometry(model, plain) == "gqa"
+    for node in clamps:
+      view = next(n for n in graph.nodes if any(t.source_node_id == node.id for t in n.inputs))
+      rewire(graph, view, 0, parent(graph, node))
+    # No view consumes a clamp result, but the in-place writes still run.
+    with pytest.raises(ValueError, match="qkv_rope"):
+      verify.attention_geometry(model, graph)
+
+
+@pytest.mark.parametrize("family", ["olmo", "olmoe"])
+def test_clip_qkv_standalone_rejects_matching_invalid_limits(family):
+  from llm_dag_tracer import trace_model
+
+  options = {"num_experts": 4, "num_experts_per_tok": 2} if family == "olmoe" else {}
+  graph = trace_model(
+    {
+      "model_type": family,
+      "clip_qkv": 1.0,
+      "hidden_size": 32,
+      "num_attention_heads": 4,
+      "num_key_value_heads": 2,
+      "num_hidden_layers": 2,
+      "intermediate_size": 64,
+      "vocab_size": 64,
+      **options,
+    },
+    seq_len=3,
+    enrich=False,
+  )
+  assert check_paths(graph, clip_qkv=1.0)["qkv_rope"] == "match"
+  invalid: tuple = (
+    (-1.0, "1.0"),
+    (float("inf"), "-inf"),
+    (float("nan"), "nan"),
+    (True, "-1"),
+    (1, "-1"),
+    ("1", "-1"),
+  )
+  for bad, lower in invalid:
+    for node in graph.nodes:
+      if node.op == "aten.clamp_.default":
+        node.attrs.update(arg_1=lower, arg_2=str(bad))
+    assert check_paths(graph, clip_qkv=bad)["qkv_rope"] == "mismatch"

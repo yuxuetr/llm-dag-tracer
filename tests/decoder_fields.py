@@ -976,10 +976,6 @@ def null_attention(raw, model, graphs, key):
       verify.layer_structure(task, graph)
       if not verify.attention_geometry(task, graph):
         raise ValueError(f"missing /{key} geometry")
-      if not phi:
-        clamps = [node for node in graph.nodes if node.op == "aten.clamp_.default"]
-        if len(clamps) != (0 if value is None else 3 * graph.layer_folding.traced_num_layers):
-          raise ValueError("unexpected clip_qkv count")
     if not phi:
       return [] if value is None else [-cfg.clip_qkv, cfg.clip_qkv]
     heads, lengths = live_cache(task, graphs[0].model.dtype, expected, hidden // n)

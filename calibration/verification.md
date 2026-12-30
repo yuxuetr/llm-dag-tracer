@@ -25453,3 +25453,27 @@ credit for the remaining declarations.
    evidence of the training partition for pretraining_tp or of the
    expert assignment under a concrete distributed configuration for
    ep_size. A single-process forward establishes neither.
+
+### T806 results
+
+On both [T802 builds](#t802-results), use the clipped control
+(limit 1.0) from rows 1 and 5 in both modes. For each head view,
+replace its input and matching edge with the original input to the
+clamp. Leave the in-place writes in the graph. At T805, comparing this
+edited graph with the unclipped model incorrectly returned MHA. In a
+separate copy, reverse all three sets of limits and pass −1.0 to
+check_paths. The standalone check incorrectly returned match.
+
+Both builds now reject both edits on every affected path. The shared
+path check requires zero in-place clamps for a null limit and three
+per traced block for an enabled limit. Each must also match the signed
+limits and lie on the required branch. The scalar domain applies at the
+projection check even without a config loader.
+
+Run `python -m pytest -q tests/test_semantics.py tests/test_config.py tests/test_decoder_fields.py tests/test_generative_cohort.py tests/test_verify.py -k 'olmo or clip_qkv or split_half or routed_normalization or attention_geometry or null_attention or falcon'`.
+The ten affected cases failed first. Each build then passed 149 tests
+with 1,541 deselected. Pyright passed on the changed files. Ruff lint
+and formatting passed on src and tests. Run decoder_fields on rows 1
+and 5 using the pinned requests and original full models. The checks
+and selectors including omitted, zero and positive controls matched
+T804 exactly. The full matrix was last replayed at [T805](#t805-results).

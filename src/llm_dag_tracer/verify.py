@@ -27,7 +27,6 @@ from llm_dag_tracer.schema import (
   TensorSpec,
   _mapping_token_prefix,
   check_config_scalars,
-  check_qkv_clip,
   check_smollm3_schedule,
   check_zamba_schedule,
   declared_label_count,
@@ -4376,7 +4375,6 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   mla = indexed or family in ("deepseek_v2", "deepseek_v3")
   clips = family in ("olmo", "olmoe")
   limit = cfg.clip_qkv if clips else None
-  check_qkv_clip(family, limit)
   falcon = family == "falcon"
   if falcon and (not cfg.new_decoder_architecture or cfg.alibi or cfg.bias):
     return None

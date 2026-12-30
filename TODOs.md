@@ -7,7 +7,7 @@ generative model verification, then completeness and breadth.
 
 [P610](#p610--check-odd-partial-rotary-dimensions) — **1/1 tasks complete** (T861).
 
-[P611](#p611--verify-greedy-scores-after-eos-suppression) — **0/1 tasks complete** (T862).
+[P611](#p611--verify-greedy-scores-after-eos-suppression) — **1/1 tasks complete** (T862).
 
 [P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
@@ -5685,14 +5685,14 @@ including the untouched suffix. Keep other families unchanged.
 
 ## P611 — Verify greedy scores after EOS suppression
 
-**Progress** — **0/1 engine tasks complete** (T862). **P0**
+**Progress** — **1/1 engine tasks complete** (T862). **P0**
 
 Run before T860. At f049a8d `check_greedy(64, 257, None, window=6)`
 rejects the second row on both builds. The raw maximum is EOS 1.
 The three-token minimum suppresses it, selecting 40 or 7 according
 to layer order. Keep raw logits independent of the score processor.
 
-- [ ] **T862** *(TODO)* T856–T857. Reconstruct the three-step EOS restriction, compare every processed score and test forbidden, changed and missing scores. Keep the fresh reference and reuse diagnostics distinct.
+- [x] **T862** *(DONE)* T856–T857. Reconstruct the three-step EOS restriction, compare every processed score and test forbidden, changed and missing scores. Keep the fresh reference and reuse diagnostics distinct. — Both builds passed 39 greedy controls and preserved the 40 previous profiles. [T862](calibration/verification.md#t862-results).
 
 ## P609 — Reconcile generation and configuration verification
 

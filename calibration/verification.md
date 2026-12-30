@@ -25708,3 +25708,24 @@ at T773. No remote model code or learned weights were used.
    Inspect the [scoped subtotals](#t770-results) and preserve unknown
    internal work on 36 profiles. All 36 involve top-k selection.
    The two search profiles and one indexed-write profile overlap them.
+
+### T813 results
+
+On each T811 matrix, select each of the 138 public profiles with
+`--model REPO --profile JSON --field FIELD --require-field compute.FIELD`.
+For traced_flops and full_flops, changing only the cell status to
+verified previously passed all 276 queries. The reader now checks the
+unique coverage comparison for the same component, typed profile and
+trace pointer, including when filters hide the coverage cell. Scalar
+and opaque work have no complete proof in v1. A genuine complete
+product graph is still eligible.
+
+Repeat with and without the original reason. Both builds rejected
+all 552 mutations and recovered every partial result. All T811 views
+loaded and the public summaries matched T773 byte for byte. The
+standalone reader checks internal consistency. Use [T770](#t770-results)
+to recalculate the actual coverage from the captured graphs.
+
+Four targeted tests first failed on the old reader. Running
+`python -m pytest -q tests/test_verification_matrix.py tests/test_attention_fields.py tests/test_operator_work.py`
+passed 164 tests per build. Ruff and focused Pyright passed.

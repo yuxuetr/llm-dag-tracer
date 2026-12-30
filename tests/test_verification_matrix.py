@@ -1095,6 +1095,63 @@ def mixed_matrix():
   }
 
 
+@pytest.mark.parametrize("field", ["traced_flops", "full_flops", "scalar_flops", "opaque_flops"])
+def test_verified_flops_need_matching_complete_coverage(field):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  path = "/components/0/traces/1/compute/"
+
+  def measured(key, value, unit, kind, locator):
+    source = {"kind": kind, "locator": locator}
+    doc = {"evidence": {path + key: {"state": "known", "sources": [source]}}}
+    check = matrix._row(doc, key, path + key, value, value, "GraphIR", unit)
+    return matrix.cell(doc, "text", "compute", [check], profile={"mode": "prefill"})
+
+  product = measured(field, 1024, "FLOPs", "graph", "summary")
+  coverage = measured("coverage", "complete", "coverage", "derived", "nodes.flops")
+  case["cells"] = [product, coverage]
+  options: dict = {"model": case["repo"], "field": field, "require_field": ["compute." + field]}
+
+  def reject():
+    with pytest.raises(ValueError, match="/cases/0/cells/0"):
+      view(data, **options)
+
+  if field in ("scalar_flops", "opaque_flops"):
+    reject()
+    return
+  assert not view(data, **options)["failures"]
+  product.update(status="partial", reason="recorded_products_only")
+  assert view(data, **options)["failures"]
+  product["status"] = "verified"
+  reject()
+  del product["reason"]
+  for rows in (
+    [],
+    [coverage, coverage],
+    [dict(coverage, status="unknown")],
+    [dict(coverage, component="vision")],
+    [dict(coverage, profile={"mode": "decode"})],
+    [dict(coverage, comparisons=[])],
+    [measured("coverage", "partial", "coverage", "derived", "nodes.flops")],
+    [measured("coverage", "complete", "coverage", "graph", "summary")],
+    [coverage, dict(product, field="opaque_flops", status="unknown")],
+  ):
+    case["cells"] = [product, *rows]
+    reject()
+  case["cells"] = [product, coverage]
+  for row in (coverage, product):
+    check = row["comparisons"][0]
+    for edit in ({"pointer": path.replace("/1/", "/0/") + row["field"]}, {"source": "config"}):
+      row["comparisons"] = [dict(check, **edit)]
+      reject()
+    row["comparisons"] = [check, check]
+    reject()
+    row["comparisons"] = [check]
+  assert not view(data, **options)["failures"]
+
+
 def test_matrix_views():
   from matrix_report import view
 

@@ -190,6 +190,52 @@ def backed_checkpoint(case: dict, row: dict) -> bool:
   )
 
 
+def complete_flops(case: dict, row: dict) -> bool:
+  # Only the two GraphIR product totals can be complete in v1. Inspect the
+  # whole request even when the query hides coverage and unsupported kernels.
+  field = row["field"]
+  if (
+    field not in ("full_flops", "traced_flops")
+    or row.get("reason")
+    or row["unit"] != "FLOPs"
+    or len(row["comparisons"]) != 1
+  ):
+    return False
+  check = row["comparisons"][0]
+  pointer = check["pointer"]
+  if (
+    type(check["observed"]) is not int
+    or not 0 <= check["observed"] < 2**64
+    or check["source"] != "GraphIR"
+    or {"kind": "graph", "locator": "summary"} not in check["evidence"]["sources"]
+    or not re.fullmatch(r"/components/\d+/traces/\d+/compute/" + field, pointer)
+  ):
+    return False
+  rows = [
+    r
+    for r in case["cells"]
+    if r["group"] == "compute"
+    and r["field"] in ("coverage", "opaque_flops")
+    and r["component"] == row["component"]
+    and canonical(r["profile"]) == canonical(row["profile"])
+  ]
+  if len(rows) != 1 or rows[0]["field"] != "coverage":
+    return False
+  coverage = rows[0]
+  proof = coverage.get("comparisons")
+  return (
+    coverage["status"] == "verified"
+    and coverage.get("unit") == "coverage"
+    and isinstance(proof, list)
+    and len(proof) == 1
+    and backed_match(coverage, proof[0])
+    and proof[0]["observed"] == "complete"
+    and proof[0]["pointer"] == pointer.removesuffix(field) + "coverage"
+    and proof[0]["source"] == "GraphIR"
+    and {"kind": "derived", "locator": "nodes.flops"} in proof[0]["evidence"]["sources"]
+  )
+
+
 def matches(scope: dict, profile: dict) -> bool:
   return all(k in scope and canonical(scope[k]) == canonical(v) for k, v in profile.items())
 
@@ -340,6 +386,11 @@ def view(
         or not row["comparisons"]
         or not all(backed_match(row, r) for r in row["comparisons"])
         or (row["group"] == "checkpoint" and not backed_checkpoint(case, row))
+        or (
+          row["group"] == "compute"
+          and row["field"].endswith("_flops")
+          and not complete_flops(case, row)
+        )
       ):
         raise ValueError(f"missing or conflicting evidence at /cases/{i}/cells/{j}")
       selected.append(row)

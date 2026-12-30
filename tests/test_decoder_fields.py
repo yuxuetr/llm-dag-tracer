@@ -507,3 +507,105 @@ def test_hybrid_mixer_settings_are_distinct_from_device_dispatch(hybrid, monkeyp
         decoder_fields(raw, model, graphs)
   with pytest.raises(ValueError, match="use_mamba_kernels"):
     decoder_fields(dict(raw, use_mamba_kernels=1), model, graphs)
+
+
+@pytest.fixture(scope="module")
+def falcon():
+  return paired(
+    {
+      "model_type": "falcon",
+      "architectures": ["FalconForCausalLM"],
+      "num_hidden_layers": 3,
+      "hidden_size": 32,
+      "num_attention_heads": 4,
+      "num_kv_heads": 2,
+      "vocab_size": 64,
+      "new_decoder_architecture": True,
+      "parallel_attn": True,
+      "apply_residual_connection_post_layernorm": False,
+      "alibi": False,
+    }
+  )
+
+
+def test_falcon_four_controls_bind_original_layers_and_paths(falcon):
+  from config_inventory import typed
+  from config_review import supported_scope
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = falcon
+  before = model.config.to_dict()
+  row = decoder_fields(raw, model, graphs)
+  row["architecture"] = "FalconForCausalLM"
+  inputs = {"/" + k: typed(v) for k, v in raw.items()}
+  selectors = row["selectors"]
+  assert len(selectors) == 4
+  arch = selectors["new_decoder_architecture"]
+  assert arch["effective"] == {"qkv_rows": 64, "kv_heads": 2}
+  assert arch["control_effective"] == {"qkv_rows": 48, "kv_heads": 1}
+  assert selectors["parallel_attn"]["legacy"] == ["parallel", "serial"]
+  assert selectors["alibi"]["control_effective"] == "alibi"
+  residual = "apply_residual_connection_post_layernorm"
+  assert selectors[residual]["scope"] == "stored_only"
+  for key, item in selectors.items():
+    if key != residual:
+      assert item["scope"] == "inference"
+    assert supported_scope("decoders", key, row, item, inputs)
+    for field in ("control", "control_effective", "effective", "scope", "legacy", "cache_lengths"):
+      if field in item:
+        assert not supported_scope(
+          "decoders", key, row, {k: v for k, v in item.items() if k != field}, inputs
+        )
+  assert not supported_scope(
+    "decoders", "new_decoder_architecture", row, arch, {**inputs, "/num_kv_heads": typed(True)}
+  )
+  assert model.config.to_dict() == before
+
+
+def test_falcon_rejects_stale_projection_residual_and_missing_mask(falcon, monkeypatch):
+  from decoder_fields import decoder_fields
+
+  raw, model, graphs = falcon
+  with monkeypatch.context() as patch:
+    patch.setattr(model.transformer.h[-1].self_attention, "num_kv_heads", 1)
+    with pytest.raises(ValueError, match="layer 2"):
+      decoder_fields(raw, model, graphs)
+  for op, port in (("aten.add_.Tensor", 1), ("aten.scaled_dot_product_attention.default", 3)):
+    graph = graphs[1].model_copy(deep=True)
+    node = next(n for n in graph.nodes if n.op == op)
+    node.inputs[port].source_node_id = "missing"
+    with pytest.raises(ValueError, match="decode|attention|mask"):
+      decoder_fields(raw, model, [graphs[0], graph])
+  for key in ("parallel_attn", "alibi", "apply_residual_connection_post_layernorm"):
+    with pytest.raises(ValueError, match=key):
+      decoder_fields({k: v for k, v in raw.items() if k != key}, model, graphs)
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_legacy_falcon_residual_layout_cannot_be_relabelled(falcon, parallel):
+  from llm_dag_tracer.semantics import _Paths
+
+  raw, model, graphs = paired(
+    dict(falcon[0], new_decoder_architecture=False, parallel_attn=parallel)
+  )
+  for graph in graphs:
+    paths = _Paths(graph)
+    paths.dense_variant(model.config)
+    other = type(model.config).from_dict(dict(raw, parallel_attn=not parallel))
+    with pytest.raises((KeyError, ValueError)):
+      paths.dense_variant(other)
+
+
+def test_falcon_alibi_requires_scaled_position_bias(falcon):
+  from decoder_fields import falcon_profile
+
+  raw, model, graphs = paired(dict(falcon[0], alibi=True))
+  falcon_profile(raw, model, graphs)
+  for op, key, value in (
+    ("aten.div.Tensor", "arg_1", "1.0"),
+    ("aten.cumsum.default", "arg_1", "0"),
+  ):
+    graph = graphs[1].model_copy(deep=True)
+    next(n for n in graph.nodes if n.op == op).attrs[key] = value
+    with pytest.raises(ValueError, match="decode"):
+      falcon_profile(raw, model, [graphs[0], graph])

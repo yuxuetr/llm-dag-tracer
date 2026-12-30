@@ -142,6 +142,14 @@ def _status(results: Iterable[bool | None]) -> str:
   return "match" if checks and all(checks) else "unsupported"
 
 
+_MASK_MIN = {
+  "float16": "-65504.0",
+  "bfloat16": "-3.3895313892515355e+38",
+  "float32": "-3.4028234663852886e+38",
+  "float64": "-1.7976931348623157e+308",
+}
+
+
 class _Paths:
   def __init__(self, graph: GraphIR):
     self.graph = graph
@@ -1102,12 +1110,7 @@ class _Paths:
   def additive_mask(self, mask: OpNode, stack: str, frames: int, cross: bool) -> None:
     batch, tokens = self.trace.batch_size, self.trace.seq_len
     dtype = self.model.dtype
-    lower = {
-      "float16": "-65504.0",
-      "bfloat16": "-3.3895313892515355e+38",
-      "float32": "-3.4028234663852886e+38",
-      "float64": "-1.7976931348623157e+308",
-    }[dtype]
+    lower = _MASK_MIN[dtype]
     if (
       mask.op != "aten.where.ScalarOther" or mask.attrs != {"arg_2": lower} or len(mask.inputs) != 2
     ):
@@ -2225,7 +2228,52 @@ class _Paths:
       )
     )
 
-  def causal_mask(self, graph: GraphIR, call: OpNode, window: int | None) -> bool:
+  def falcon_alibi_mask(self, mask: OpNode, keys: int) -> OpNode:
+    """Walk the power-of-two Falcon bias back to the underlying boolean mask."""
+    n, width = self.model.num_attention_heads, self.model.head_dim
+    dtype, batch = self.model.dtype, self.trace.batch_size
+    if not n or n & (n - 1) or not width:
+      raise ValueError("unsupported ALiBi dimensions")
+    bias, excluded = self.parents(mask)
+    condition = self.unary(excluded, "lt.Scalar", -1)
+    allowed, zero = self.parents(condition)
+    if (
+      mask.op != "aten.masked_fill.Scalar"
+      or condition.op != "aten.where.ScalarOther"
+      or mask.attrs != {"arg_2": _MASK_MIN[dtype]}
+      or mask.attrs != condition.attrs
+      or zero.op != "aten.full.default"
+      or zero.attrs.get("arg_1") != "0.0"
+    ):
+      raise ValueError("ALiBi causal mask")
+    value = self.unary(bias, "div.Tensor", math.sqrt(width))
+    value = self.unary(value, "reshape.default", [batch, -1, 1, keys])
+    value = self.unary(value, "to.dtype", dtype)
+    product = self.unary(value, "reshape.default", [batch * n, 1, keys])
+    slopes, positions = self.parents(product)
+    power = self.unary(self.unary(slopes, "to.dtype", "bfloat16"), "unsqueeze.default", 1)
+    base, exponents = self.parents(power)
+    positions = self.unary(positions, "unsqueeze.default", 1)
+    offset, padding = self.parents(positions)
+    counts = self.unary(offset, "sub.Tensor", 1)
+    if (
+      product.op != "aten.mul.Tensor"
+      or power.op != "aten.pow.Tensor_Tensor"
+      or base.op != "aten.full.default"
+      or base.attrs.get("arg_1") != str(2 ** (-8 / n))
+      or exponents.op != "aten.arange.start"
+      or exponents.attrs.get("arg_0") != "1"
+      or exponents.attrs.get("arg_1") != str(n + 1)
+      or positions.op != "aten.mul.Tensor"
+      or padding is not self.slot("input", "attention_mask")
+      or self.unary(counts, "cumsum.default", -1) is not padding
+    ):
+      raise ValueError("ALiBi slopes or positions")
+    return allowed
+
+  def causal_mask(
+    self, graph: GraphIR, call: OpNode, window: int | None, *, alibi: bool = False
+  ) -> bool:
     """Follow the live padding lookup and absolute key bounds in a causal SDPA call."""
     batch, length = graph.trace.batch_size, graph.trace.seq_len
     past = graph.trace.cache_len if graph.trace.mode == "decode" else 0
@@ -2235,8 +2283,9 @@ class _Paths:
     offset = past + length - keys
     if (
       len(call.inputs) != 4
-      or call.inputs[3].shape != [batch, 1, length, keys]
-      or call.inputs[3].dtype != "bool"
+      or call.inputs[3].shape
+      != [batch, self.model.num_attention_heads if alibi else 1, length, keys]
+      or call.inputs[3].dtype != (self.model.dtype if alibi else "bool")
       or call.inputs[0].shape[2:3] != [length]
       or any(t.shape[2:3] != [keys] for t in call.inputs[1:3])
     ):
@@ -2266,9 +2315,10 @@ class _Paths:
       operands(node, "arange.default", 0, arg_0=str(size), device="meta", pin_memory="False")
 
     try:
-      (joined,) = operands(
-        self.source(call, 3), "expand.default", 1, arg_1=str([batch, -1, length, keys])
-      )
+      mask = self.source(call, 3)
+      if alibi:
+        mask = self.falcon_alibi_mask(mask, keys)
+      (joined,) = operands(mask, "expand.default", 1, arg_1=str([batch, -1, length, keys]))
       limits, padding = operands(joined, "__and__.Tensor", 2)
       initial, allowed = operands(limits, "__and__.Tensor", 2)
       seeds = [initial]
@@ -4668,17 +4718,29 @@ class _Paths:
       mid, tail = terms(state)
       if falcon:
         prefix = f"transformer.h.{i}."
-        combined = self.unary(tail, "dropout.default", cfg.hidden_dropout, False)
-        if combined.op != "aten.add_.Tensor" or combined.attrs or len(combined.inputs) != 2:
-          raise ValueError(prefix + "parallel addition")
-        ff, attention = self.parents(combined)
+        ff = self.unary(tail, "dropout.default", cfg.hidden_dropout, False)
+        separate = cfg.new_decoder_architecture and cfg.num_ln_in_parallel_attn == 2
+        if cfg.parallel_attn:
+          if ff.op != "aten.add_.Tensor" or ff.attrs or len(ff.inputs) != 2:
+            raise ValueError(prefix + "parallel addition")
+          ff, attention = self.parents(ff)
+          mlp_skip = mid
+          mlp_norm = "ln_mlp" if separate else "input_layernorm"
+        else:
+          mlp_skip = mid
+          mid, drop = terms(mid)
+          attention = self.unary(drop, "dropout.default", cfg.attention_dropout, False)
+          mlp_norm = "post_attention_layernorm"
         packed = self.falcon_linear(prefix + "self_attention.query_key_value")
         first = self.falcon_linear(prefix + "mlp.dense_h_to_4h")
         if (
           packed is None
           or first is None
-          or norm_input(self.source(packed), prefix + "ln_attn") is not mid
-          or norm_input(self.source(first), prefix + "ln_mlp") is not mid
+          or norm_input(
+            self.source(packed), prefix + ("ln_attn" if separate else "input_layernorm")
+          )
+          is not mid
+          or norm_input(self.source(first), prefix + mlp_norm) is not mlp_skip
           or attention is not self.falcon_linear(prefix + "self_attention.dense")
           or ff is not self.falcon_linear(prefix + "mlp.dense_4h_to_h")
           or self.unary(self.source(ff), "gelu.default") is not first

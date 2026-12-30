@@ -12,6 +12,7 @@ import cache_profiles
 import config_inventory
 from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
 from decoder_fields import (
+  FALCON_SWITCHES,
   LFM2_EXTRAS,
   MAMBA_EXTRAS,
   MIXER_EXTRAS,
@@ -38,6 +39,7 @@ PAIRED = {
   "recurrent": recurrent_fields,
 }
 DECODERS = {
+  "FalconForCausalLM": set(FALCON_SWITCHES),
   "BambaForCausalLM": {"num_logits_to_keep", "use_mamba_kernels"},
   "NemotronHForCausalLM": {"num_logits_to_keep", "mamba_hidden_act", *MIXER_EXTRAS},
   "ZambaForCausalLM": {
@@ -218,6 +220,35 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     and not _same_value(observed, inputs.get("/num_hidden_layers", {}).get("value"), "")
   ):
     return False
+  if architecture == "FalconForCausalLM":
+    if value is not FALCON_SWITCHES[key] or control is not (not value):
+      return False
+    if key == "parallel_attn":
+      return (
+        scope == "inference"
+        and effective == ["ln_attn", "ln_mlp"]
+        and alternate == ["input_layernorm", "post_attention_layernorm"]
+        and check.get("legacy") == ["parallel", "serial"]
+      )
+    if not _same_value(check.get("cache_lengths"), [8, 13, 14], ""):
+      return False
+    if key == "alibi":
+      return scope == "inference" and effective == "rope" and alternate == "alibi"
+    if key == "apply_residual_connection_post_layernorm":
+      return scope == "stored_only" and effective == alternate == "pre_norm_skip"
+    h, n, kv = (
+      inputs.get("/" + k, {}).get("value")
+      for k in ("hidden_size", "num_attention_heads", "num_kv_heads")
+    )
+    return (
+      scope == "inference"
+      and all(type(x) is int and x > 0 for x in (h, n, kv))
+      and h % n == 0
+      and n % kv == 0
+      and 1 < kv < n
+      and _same_value(effective, {"qkv_rows": h + 2 * kv * (h // n), "kv_heads": kv}, "")
+      and _same_value(alternate, {"qkv_rows": h + 2 * (h // n), "kv_heads": 1}, "")
+    )
   if key in ("mamba_hidden_act", "hidden_mamba_act"):
     return scope == "inference" and value == effective == "silu" and control == alternate == "relu"
   if key in MIXER_EXTRAS:

@@ -10,8 +10,14 @@ from torch.overrides import TorchFunctionMode
 from llm_dag_tracer import GraphIR, trace_model, verify
 from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import check_config_scalars, granite_routing_disabled
-from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES
+from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES, _Paths
 
+FALCON_SWITCHES = {
+  "alibi": False,
+  "new_decoder_architecture": True,
+  "parallel_attn": True,
+  "apply_residual_connection_post_layernorm": False,
+}
 LFM2_EXTRAS = {
   "block_dim": "hidden_size",
   "conv_dim": "conv.in_proj",
@@ -708,11 +714,189 @@ def hybrid_fields(raw, model, graphs):
   }
 
 
+def falcon_norms(model):
+  names = {
+    tuple(name for name, module in layer.named_children() if isinstance(module, torch.nn.LayerNorm))
+    for layer in model.transformer.h
+  }
+  if len(names) != 1:
+    raise ValueError("inconsistent Falcon layer norms")
+  return sorted(names.pop())
+
+
+def falcon_profile(raw, model, graphs):
+  cfg = model.config
+  modern, parallel, alibi = (raw[k] for k in ("new_decoder_architecture", "parallel_attn", "alibi"))
+  for key in FALCON_SWITCHES:
+    if getattr(cfg, key, None) is not raw[key]:
+      raise ValueError(f"wrong Falcon /{key}")
+  n, h = raw["num_attention_heads"], raw["hidden_size"]
+  kv = raw["num_kv_heads"] if modern else 1
+  width = h // n
+  rows = (n + 2 * kv) * width
+  layers = model.transformer.h
+  norms = falcon_norms(model)
+  expected = ["ln_attn", "ln_mlp"] if modern else ["input_layernorm"]
+  if not parallel:
+    expected.append("post_attention_layernorm")
+  if (
+    norms != expected
+    or len(layers) != raw["num_hidden_layers"]
+    or model.transformer.use_alibi is not alibi
+    or cfg.num_key_value_heads != kv
+  ):
+    raise ValueError("wrong Falcon stack")
+  for i, layer in enumerate(layers):
+    a = layer.self_attention
+    if (
+      a.layer_idx != i
+      or a.new_decoder_architecture is not modern
+      or a.num_heads != n
+      or a.num_kv_heads != kv
+      or a.head_dim != width
+      or a.query_key_value.weight.shape != (rows, h)
+    ):
+      raise ValueError(f"wrong Falcon projection at layer {i}")
+  for request, graph in zip(PUBLIC_REQUESTS, graphs, strict=True):
+    mode = graph.trace.mode
+    if (
+      graph.model.dtype != graphs[0].model.dtype
+      or graph.model.num_key_value_heads != kv
+      or any(not verify._same_value(getattr(graph.trace, k), v, "") for k, v in request.items())
+    ):
+      raise ValueError(f"{mode} Falcon request or geometry")
+    verify.layer_structure(model, graph)
+    if modern and not alibi and verify.attention_geometry(model, graph) != "gqa":
+      raise ValueError(f"{mode} Falcon grouping")
+    paths = _Paths(graph)
+    try:
+      if not modern or alibi:
+        paths.dense_variant(cfg)
+      for i in range(paths.depth):
+        prefix = f"transformer.h.{i}.self_attention."
+        call = paths.unique(
+          node
+          for node in graph.nodes
+          if node.namespace.replace("/", ".") == prefix[:-1]
+          and node.op == "aten.scaled_dot_product_attention.default"
+        )
+        packed = paths.falcon_linear(prefix + "query_key_value")
+        if (
+          packed is None
+          or packed.outputs[0].shape[-1] != rows
+          or (not modern and paths.attention_output(prefix, call) is not True)
+          or (alibi and paths.attention(prefix, use_rope=False) is not True)
+          or not paths.causal_mask(graph, call, None, alibi=alibi)
+        ):
+          raise ValueError("attention or mask")
+    except (KeyError, ValueError) as exc:
+      raise ValueError(f"{mode} Falcon path: {exc}") from exc
+  if modern and not alibi:
+    verify.dense_decoder_paths(model, graphs)
+  lengths = []
+  with torch.device("meta"), torch.no_grad():
+    task = deepcopy(model).eval().to(dtype=getattr(torch, graphs[0].model.dtype))
+    cache = None
+    for length in (8, 13, 1):
+      ids = torch.ones(1, length, dtype=torch.long)
+      previous = cache if length == 1 else None
+      out = task(input_ids=ids, use_cache=True, cache=previous)
+      cache = out.cache
+      end = length if previous is None else 14
+      if (
+        cache is None
+        or (previous is not None and cache is not previous)
+        or len(cache.layers) != len(layers)
+        or out.logits.shape != (1, length, cfg.vocab_size)
+        or any(
+          t is None or t.shape != (1, kv, end, width)
+          for owner in cache.layers
+          for t in (owner.keys, owner.values)
+        )
+      ):
+        raise ValueError("wrong Falcon cache or logits")
+      lengths.append(cache.layers[0].keys.shape[-2])
+  return {
+    "new_decoder_architecture": {
+      "qkv_rows": layers[0].self_attention.query_key_value.weight.shape[0],
+      "kv_heads": cache.layers[0].keys.shape[1],
+    },
+    "parallel_attn": norms,
+    "alibi": "alibi" if alibi else "rope",
+    "apply_residual_connection_post_layernorm": "pre_norm_skip",
+    "cache_lengths": lengths,
+  }
+
+
+def falcon_fields(raw, model, graphs):
+  for key, value in FALCON_SWITCHES.items():
+    if raw.get(key) is not value:
+      raise ValueError(f"expected pinned Falcon /{key}")
+  original = falcon_profile(raw, model, graphs)
+
+  def rerun(**changes):
+    data = dict(raw, **changes)
+    return falcon_profile(data, full_model(data).eval(), control_graphs(data, graphs))
+
+  rows = {}
+  controls = {
+    "new_decoder_architecture": rerun(new_decoder_architecture=False),
+    "alibi": rerun(alibi=True),
+    "apply_residual_connection_post_layernorm": rerun(
+      apply_residual_connection_post_layernorm=True
+    ),
+  }
+  for key, changed in controls.items():
+    scope = "stored_only" if key == "apply_residual_connection_post_layernorm" else "inference"
+    if scope == "stored_only" and changed != original:
+      raise ValueError("unexpected Falcon residual control effect")
+    rows[key] = selector(
+      raw,
+      key,
+      getattr(model.config, key),
+      scope,
+      original[key],
+      not raw[key],
+      changed[key],
+      cache_lengths=original["cache_lengths"],
+    )
+
+  # Observe only the constructor for the incompatible combination. A valid
+  # serial forward is possible on the old architecture with the same widths.
+  key = "parallel_attn"
+  alternate = full_model(dict(raw, parallel_attn=False))
+  legacy = rerun(new_decoder_architecture=False, parallel_attn=False)
+  if (
+    alternate.config.parallel_attn is not False
+    or controls["new_decoder_architecture"][key] != ["input_layernorm"]
+    or len(alternate.transformer.h) != len(model.transformer.h)
+    or falcon_norms(alternate) != ["input_layernorm", "post_attention_layernorm"]
+    or legacy[key] != ["input_layernorm", "post_attention_layernorm"]
+  ):
+    raise ValueError("wrong Falcon parallel control")
+  rows[key] = selector(
+    raw,
+    key,
+    model.config.parallel_attn,
+    "inference",
+    original[key],
+    False,
+    falcon_norms(alternate),
+    legacy=["parallel", "serial"],
+  )
+  return {
+    "selectors": rows,
+    "checks": {"layers": {"observed": len(model.transformer.h), "status": "verified"}},
+  }
+
+
 def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
   if raw["model_type"] != model.config.model_type:
     raise ValueError("wrong decoder family")
+  if raw["model_type"] == "falcon":
+    return falcon_fields(raw, model, graphs)
   if raw["model_type"] in ("bamba", "nemotron_h", "zamba"):
     return hybrid_fields(raw, model, graphs)
   if raw["model_type"] == "granitemoehybrid":

@@ -25068,3 +25068,37 @@ request misses ln_attn or leaves the MLP input unassigned. The loader
 and comparison now reject these combinations and invalid types before
 export. Constructed configurations are checked at load and folding.
 The 60-layer row 65 and the original Falcon-7B layout remain valid.
+
+### T798 results
+
+Repeat the [decoder command](../README.md#per-release-field-verification)
+with the [T797 builds](#t797-results). Each produced 16 layer or width
+summaries and 78 verified selectors. Only row 65 changed from T795.
+Use `jq '.cases[] | select(.row==65) | .selectors'` on each report.
+
+Falcon-40B ran on meta in BF16 with 60 layers and 128 query heads of
+width 64. Both paths used the pinned graphs and eight new graphs per
+build for the four valid control pairs. The paired graph checks follow
+the live residual joins backwards from logits to the embedding.
+
+| Input | Observed | Contrast | Scope |
+| --- | --- | --- | --- |
+| new_decoder_architecture | (128 + 2 × 8) × 64 = 9,216 packed rows | (128 + 2 × 1) × 64 = 8,320 | inference |
+| parallel_attn | ln_attn and ln_mlp receive the same skip input | disabling creates input_layernorm and post_attention_layernorm | inference |
+| alibi | RoPE and boolean mask | scaled per-head additive bias into SDPA, no Q/K rotation | inference |
+| apply_residual_connection_post_layernorm | skip comes from before the norms | same with the extra flag enabled | stored only |
+
+All K and V owners had sequence lengths 8, 13 and 14 in the full
+models. Switching architectures changed cached heads from eight to
+one. Changing only parallel_attn under the new layout was tested at
+construction. The two norms consumed by the pinned graph disappear.
+The working parallel versus serial forward contrast used the legacy
+layout, where sharing the first norm changes to normalizing the first
+residual before the MLP. The [new-layout failure](#t797-results)
+contributes no forward observation. The ALiBi check is limited to
+power-of-two head counts and validates the slope sequence, positions,
+scaling, causal and padding mask ancestry on both paths.
+
+Run `python -m pytest -q tests/test_decoder_fields.py tests/test_config_inventory.py tests/test_semantics.py tests/test_generative_cohort.py -k 'not test_generative_cohort or falcon or causal_mask'`.
+All five new cases initially failed. Both environments subsequently
+passed 605 tests with 199 deselected, plus Pyright and Ruff.

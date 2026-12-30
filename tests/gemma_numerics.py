@@ -195,6 +195,87 @@ def check_stages(key, block, captured, positions, state, dtype, record):
   return errors
 
 
+@torch.no_grad()
+def check_native_timing(width: int, length: int, masked_id: int) -> dict:
+  """Compare cached steps with a fresh prefix under the positions actually consumed."""
+  cfg = tiny_config("recurrent_gemma")
+  cfg.lru_width = width
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(813)
+    model = AutoModelForCausalLM.from_config(cfg).eval().float()
+    ids = torch.randint(1, cfg.vocab_size, (2, length + 2))
+  mask = torch.ones_like(ids)
+  mask[1, : length // 2] = 0
+  ids[mask == 0] = masked_id
+  per_row = (mask.cumsum(-1) - 1).clamp_min(0)
+  absolute = torch.arange(ids.size(1)).expand_as(ids)
+  positions, errors, differences = {}, {}, {}
+  baseline = {}
+  for name, timing in (("absolute", absolute), ("implicit", None), ("per_row", per_row)):
+    native, cache = deepcopy(model), DynamicCache(config=cfg)
+    seen = []
+    for layer in native.model.layers:
+      layer.temporal_block.register_forward_pre_hook(
+        lambda m, args, kw, rows=seen: rows.append(kw["position_ids"].clone()), with_kwargs=True
+      )
+    history = []
+    for step, stage in enumerate(("prefill", "decode.1", "decode.2")):
+      end = length + step
+      start = end - 1 if step else 0
+      tokens, padding = ids[:, start:end], mask[:, :end]
+      requested = timing[:, start:end] if timing is not None else None
+      seen.clear()
+      actual = native(
+        tokens, cache=cache, use_cache=True, position_ids=requested, attention_mask=padding
+      ).logits
+      if (
+        len(seen) != cfg.num_hidden_layers
+        or any(t.dtype != torch.long or not torch.equal(t, seen[0]) for t in seen)
+        or seen[0].shape not in ((1, tokens.size(1)), tokens.shape)
+        or (requested is not None and not torch.equal(seen[0], requested))
+      ):
+        raise NumericalConflict(f"{stage}.{name}: inconsistent block positions")
+      history.append(seen[0].expand_as(tokens))
+      prefix_positions = torch.cat(history, dim=1)
+      fresh, empty = deepcopy(model), DynamicCache(config=cfg)
+      target = fresh(
+        ids[:, :end],
+        cache=empty,
+        use_cache=True,
+        position_ids=prefix_positions,
+        attention_mask=padding,
+      ).logits[:, start:]
+      values, reference = gemma_states(native, cache), gemma_states(fresh, empty)
+      for row in range(2):
+        live = padding[row, start:].bool()
+        values[f"row_{row}"] = actual[row, live]
+        reference[f"row_{row}"] = target[row, live]
+      if values.keys() != reference.keys() or len(values) != 2 * cfg.num_hidden_layers + 2:
+        raise ValueError(f"{stage}.{name}: incomplete native histories")
+      for key, value in values.items():
+        label = f"{stage}.{name}.{key}"
+        errors[label] = compare(label, value, reference[key])
+        if timing is absolute:
+          baseline[stage, key] = value.clone()
+          continue
+        pair = "implicit_vs_absolute" if timing is None else "absolute_vs_per_row"
+        label = f"{stage}.{pair}.{key}"
+        other = baseline[stage, key]
+        a, b = (value, other) if timing is None else (other, value)
+        delta, close = measure(label, a, b, torch.float32)
+        differences[label] = {"max_abs": delta.max().item(), "within_fp32_tolerance": close}
+    positions[name] = torch.cat(history, dim=1).tolist()
+  return {
+    "lru_width": width,
+    "prefix_length": length,
+    "masked_id": masked_id,
+    "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
+    "positions": positions,
+    "prefix_errors": errors,
+    "differences": differences,
+  }
+
+
 def padded_inputs(dtype: torch.dtype, masked_id: int):
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(813)
@@ -608,6 +689,14 @@ if __name__ == "__main__":
     "seed": 813,
     "prefix_lengths": [6, 3],
     "decode_steps": 2,
+    "native_timing": {
+      "dtype": "torch.float32",
+      "profiles": [
+        check_native_timing(width, length, pad)
+        for width, length in ((48, 2), (64, 6))
+        for pad in (0, 77)
+      ],
+    },
     "sliding_attention": {
       "seed": 833,
       "window": 6,

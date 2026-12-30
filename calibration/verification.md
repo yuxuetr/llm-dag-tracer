@@ -26820,3 +26820,32 @@ A changed byte count still mismatches. A missing count remains
 unknown. Unrelated exceptions propagate. With history two at
 width 48 or either history at width 64 the native step and cache
 fields passed. These observations cover shape and storage only.
+
+### T844 results
+
+Both T843 builds produced identical measurements. Run
+`python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k gemma_native_timing`
+and repeat the [T822 command](#t822-results). All eight controls
+failed before implementation and passed afterwards, including
+missing convolution history, an altered accumulator, shifted explicit
+positions and changed second-row logits. Two JSON runs per build
+matched byte for byte. Removing `native_timing` recovered T840.
+
+The synthetic FP32 CPU models use seed 813 and four layers
+(R,R,A,R). For widths 48 and 64 use prefixes of two and six tokens
+respectively. Mask the first half of the second row, filling those
+IDs with zero or 77. Observe every temporal block. Compare the two
+rows of real logits and eight histories at prefill and two decode
+steps with a fresh full prefix using the actual consumed positions.
+All 360 comparisons passed the existing FP32 tolerance, with maximum
+absolute error 1.431e-6.
+
+The implicit cache chose positions zero and zero on both decode
+steps. Absolute continuation used [2,3] or [6,7]. Per-row timing
+used [1,2] or [3,4] on the shorter row. The implicit timing reset
+the first recurrent accumulator and altered the retained attention
+keys and logits. Relative to absolute continuation the largest
+real-token logit difference was 0.301667. Of 240 comparisons across
+timing choices, 168 exceeded tolerance. The observed-time replay
+isolates this from errors updating the cache. No wrapper or upstream
+model was changed.

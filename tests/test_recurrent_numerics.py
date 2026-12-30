@@ -892,3 +892,56 @@ def test_gemma_recurrent_only_cpu():
     history = {k: actual["present_" + k] for k in target}
     for name, tensor in target.items():
       compare(name, history[name], tensor)
+
+
+@pytest.mark.parametrize("pad", [0, 77])
+@pytest.mark.parametrize("width,length", [(48, 2), (64, 6)])
+def test_gemma_native_timing(width, length, pad):
+  from gemma_numerics import check_native_timing
+
+  rng = torch.get_rng_state()
+  result = check_native_timing(width, length, pad)
+  assert torch.equal(torch.get_rng_state(), rng)
+  assert result["positions"]["absolute"] == [list(range(length + 2))] * 2
+  assert result["positions"]["per_row"][1][-2:] == [length // 2, length // 2 + 1]
+  assert result["positions"]["implicit"] == [list(range(length)) + [0, 0]] * 2
+  errors = result["prefix_errors"]
+  assert len(errors) == 3 * 3 * 10 and max(errors.values()) < 1e-5
+  drift = result["differences"]
+  for stage in ("prefill", "decode.1", "decode.2"):
+    for name in ("row_0", "row_1", "recurrent_0", "key_2", "value_2", "conv_3"):
+      assert f"{stage}.absolute_vs_per_row.{name}" in drift
+    for name in ("row_0", "row_1", "key_2", "recurrent_0"):
+      entry = drift[f"{stage}.implicit_vs_absolute.{name}"]
+      assert entry["within_fp32_tolerance"] == (stage == "prefill")
+    assert drift[f"{stage}.absolute_vs_per_row.row_0"]["within_fp32_tolerance"]
+    assert not drift[f"{stage}.absolute_vs_per_row.row_1"]["within_fp32_tolerance"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "state", "position", "logits"])
+def test_gemma_native_timing_fault(monkeypatch, fault):
+  import gemma_numerics as n
+  from transformers.models.recurrent_gemma.modeling_recurrent_gemma import RecurrentGemmaForCausalLM
+
+  original = RecurrentGemmaForCausalLM.forward
+
+  def corrupt(self, ids, **kwargs):
+    step = ids.size(1) == 1 and kwargs.get("position_ids") is not None
+    if step and fault == "position":
+      kwargs["position_ids"] = kwargs["position_ids"] + 1
+    out = original(self, ids, **kwargs)
+    if step:
+      block = self.model.layers[3].temporal_block
+      if fault == "missing":
+        block.conv1d_state = None
+      if fault == "state":
+        block.rg_lru.recurrent_states += 1
+      if fault == "logits":
+        assert out.logits is not None
+        out.logits[1] += 1
+    return out
+
+  monkeypatch.setattr(RecurrentGemmaForCausalLM, "forward", corrupt)
+  clue = {"missing": "conv_3", "state": "recurrent_3", "position": "position", "logits": "row_1"}
+  with pytest.raises(ValueError, match=clue[fault]):
+    n.check_native_timing(64, 6, 0)

@@ -1870,6 +1870,13 @@ FP32, FP16 and BF16.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/gemma_numerics.py > gemma.json
 ```
 
+[`native_timing.profiles`](calibration/verification.md#t844-results)
+records positions consumed by the original temporal blocks with
+implicit, absolute and per-row timing. `prefix_errors` compares
+each cached result against a fresh prefix at those observed positions.
+`differences` isolates the effects of changing the timing. A successful
+prefix replay can still involve a reset at the wrong position.
+
 `sliding_attention` contains a separate [first-block FP32 check](calibration/verification.md#t833-results).
 For each KV head count and prefix length, inspect the mask, retained
 keys and values, attention output and second residual against a

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P573–P577](#p573p577-design-and-acceptance) — **0/5 tasks complete** (T824–T828).
+[P573–P577](#p573p577-design-and-acceptance) — **1/5 tasks complete** (T824–T828).
 
 [P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
@@ -5252,9 +5252,9 @@ per comparison. Leave the T818 external evidence requirements intact.
 
 ## P573 — Trace both RecurrentGemma decode state updates
 
-**Progress** — **0/1 engine tasks complete** (T824). **P0**
+**Progress** — **1/1 engine tasks complete** (T824). **P0**
 
-- [ ] **T824** *(TODO)* T823. Follow convolution history, grouped gates, reset positions, FP32 update, returned states and logits on module and ATen exports. Test identical-shape substitutions, missing links, renumbering, mixed precision and an empty convolution tail.
+- [x] **T824** *(DONE)* T823. Follow convolution history, grouped gates, reset positions, FP32 update, returned states and logits on module and ATen exports. Test identical-shape substitutions, missing links, renumbering, mixed precision and an empty convolution tail. — Six originals passed per build. Detected 708 rewires and 756 missing edges. [T824](calibration/verification.md#t824-results).
 
 ## P574 — Verify each original temporal owner
 

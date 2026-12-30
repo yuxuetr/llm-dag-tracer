@@ -244,3 +244,126 @@ def test_dense_control(monkeypatch):
     with pytest.raises(ValueError, match="missing parameter breakdown"):
       router_fields(raw, model, graphs)
   assert router_fields(raw, model, graphs) == result
+
+
+@pytest.mark.parametrize(
+  "op,attribute,bad",
+  [
+    ("aten.expand.default", "arg_1", "[-1, 1, 4]"),
+    ("aten.unsqueeze.default", "arg_1", "1"),
+    ("aten.reshape.default", "arg_1", "[-1, 2]"),
+  ],
+)
+def test_group_mask_must_follow_expert_order(routers, op, attribute, bad):
+  from llm_dag_tracer.semantics import check_paths
+
+  _, model, graphs = routers
+  for original in graphs:
+    edited = original.model_copy(deep=True)
+    node = next(n for n in edited.nodes if n.namespace.endswith("/gate") and n.op == op)
+    assert node.attrs[attribute] != bad
+    node.attrs[attribute] = bad
+    assert check_paths(edited, router_config=model.config)["expert_routing"] == "mismatch"
+    assert check_paths(original, router_config=model.config)["expert_routing"] == "match"
+
+
+@pytest.fixture(scope="module")
+def greedy_v2():
+  raw = json.loads((Path(__file__).parent / "fixtures/configs/deepseek_v2.json").read_text())
+  raw.update(
+    n_routed_experts=8,
+    n_group=1,
+    topk_group=1,
+    topk_method="greedy",
+    scoring_func="softmax",
+    norm_topk_prob=False,
+    routed_scaling_factor=1.5,
+  )
+  model = full_model(raw).eval()
+  return (
+    raw,
+    model,
+    [
+      trace_model(model.config, mode="prefill", seq_len=8, enrich=False),
+      trace_model(model.config, mode="decode", seq_len=1, cache_len=13, enrich=False),
+    ],
+  )
+
+
+def test_greedy_v2_group_controls_need_grouped_contrast(greedy_v2):
+  from config_inventory import typed
+  from config_review import supported_scope
+
+  raw, model, graphs = greedy_v2
+  last = model.model.layers[-1].mlp.gate
+  weight = last.weight
+  row = router_fields(raw, model, graphs)
+  row["architecture"] = "DeepseekV2ForCausalLM"
+  assert last.weight is weight and last.weight.is_meta
+  assert row["expert_ids"] is None
+  inputs = {"/" + k: typed(v) for k, v in raw.items()}
+  for key, pairs, enabled in (
+    ("n_group", [[1, 1], [2, 1]], [[0, 7], [0, 3]]),
+    ("topk_group", [[2, 1], [2, 2]], [[0, 3], [0, 7]]),
+  ):
+    item = row["selectors"][key]
+    assert item["scope"] == "inactive"
+    assert item["pairs"] == pairs
+    assert item["synthetic"] == {"greedy": [[0, 7], [0, 7]], "group_limited_greedy": enabled}
+    assert supported_scope("routers", key, row, item, inputs)
+    for edit in (
+      {"scope": "inference"},
+      {"pairs": pairs[::-1]},
+      {"synthetic": None},
+      {"synthetic": {**item["synthetic"], "group_limited_greedy": [[0, 7], [0, 7]]}},
+      {"synthetic": {**item["synthetic"], "greedy": [[False, 7], [0, 7]]}},
+    ):
+      assert not supported_scope("routers", key, row, {**item, **edit}, inputs)
+    for changed in (
+      dict(row, architecture="DeepseekV3ForCausalLM"),
+      dict(
+        row,
+        representatives={
+          **row["representatives"],
+          "3": dict.fromkeys(("prefill", "decode"), "model/layers.0/mlp/gate"),
+        },
+      ),
+      dict(
+        row,
+        checks={
+          **row["checks"],
+          "3/topk_method": dict(row["checks"]["3/topk_method"], module="group_limited_greedy"),
+        },
+      ),
+      dict(
+        row, representatives={**row["representatives"], "3": {"prefill": "model/layers.1/mlp/gate"}}
+      ),
+      dict(row, checks={k: v for k, v in row["checks"].items() if k != "3/" + key}),
+    ):
+      assert not supported_scope("routers", key, changed, item, inputs)
+    for k, v in (
+      ("topk_method", "group_limited_greedy"),
+      ("num_experts_per_tok", True),
+      ("n_group", True),
+    ):
+      assert not supported_scope("routers", key, row, item, {**inputs, "/" + k: typed(v)})
+
+
+def test_greedy_v2_rejects_late_gate_and_declaration_drift(greedy_v2, monkeypatch):
+  raw, model, graphs = greedy_v2
+  for key in ("n_group", "topk_group"):
+    with pytest.raises(ValueError, match=key):
+      router_fields(dict(raw, **{key: True}), model, graphs)
+    with pytest.raises(ValueError, match=key):
+      router_fields({k: v for k, v in raw.items() if k != key}, model, graphs)
+  gate = model.model.layers[-1].mlp.gate
+  with monkeypatch.context() as patch:
+    patch.setattr(gate, "num_group", 2)
+    with pytest.raises(ValueError, match="layer 3"):
+      router_fields(raw, model, graphs)
+
+  def wrong_ids(module, args, out):
+    return out[0], out[1], out[2].roll(1, -1)
+
+  with gate.register_forward_hook(wrong_ids), pytest.raises(ValueError, match="layer 3"):
+    router_fields(raw, model, graphs)

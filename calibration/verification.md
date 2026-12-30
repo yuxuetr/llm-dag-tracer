@@ -25102,3 +25102,40 @@ scaling, causal and padding mask ancestry on both paths.
 Run `python -m pytest -q tests/test_decoder_fields.py tests/test_config_inventory.py tests/test_semantics.py tests/test_generative_cohort.py -k 'not test_generative_cohort or falcon or causal_mask'`.
 All five new cases initially failed. Both environments subsequently
 passed 605 tests with 199 deselected, plus Pyright and Ruff.
+
+### T799 results
+
+On both [T797 builds](#t797-results) run
+`python tests/attention_fields.py "$BASE" "$EXPANSION_CACHE" "$GRAPHS" --routers`.
+Each report contained 7,672 verified checks, including the same 52
+stored per-layer values as T779, and 38 verified selectors. Only
+row 13 gained selectors. Its two declarations are inactive in greedy
+routing. Each is counted once across 26 routed layers (1–26). Both
+original graph representatives and ten control graphs per build
+passed the routing checks.
+
+Read `jq '.cases[12].selectors | {n_group,topk_group}'`. Each pair
+is [number of groups, retained groups]. With n_group fixed at one,
+retaining two groups would be invalid on the grouped path. Isolate
+topk_group with n_group fixed at two on both sides.
+
+| Pair | Greedy synthetic expert IDs | Group-limited synthetic expert IDs |
+| --- | --- | --- |
+| [1, 1] | 0, 59–63 | 0, 59–63 |
+| [2, 1] | 0, 59–63 | 0, 27–31 |
+| [2, 2] | 0, 59–63 | 0, 59–63 |
+
+The CPU probe calls the official router at each original depth using
+a temporary synthetic FP32 weight and a unit vector at channel zero.
+Logits are i/100 except expert zero at 1. Verify logits, sorted top-six
+IDs and the unsorted index-to-probability association including the
+routing scale. This gives 156 calls per build. The model stays on meta.
+Expert IDs on released weights remain unknown.
+
+Before the fix, changing the grouped V2 mask expansion from
+[-1, 2, 32] to [-1, 32, 2] still returned match in prefill and decode.
+Follow the selected group indices through scatter, unsqueeze, expand,
+reshape, boolean conversion and inversion to the mask. The tests also
+reject a mislabeled representative, a stale last gate and swapped IDs.
+Run `python -m pytest -q tests/test_router_fields.py tests/test_config_inventory.py tests/test_generative_cohort.py -k 'not test_generative_cohort or expert or router or grouped_arithmetic or deepseek'`.
+Both builds passed 56 tests with 222 deselected. Ruff and Pyright passed.

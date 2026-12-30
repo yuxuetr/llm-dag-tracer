@@ -5046,35 +5046,34 @@ class _Paths:
     if len(split) != 1 or len(operands) != 2 or operands[1].op != "aten.bitwise_not.default":
       return False
     ranked = operands[0]
-    if corrected:
-      if (
-        not self.unit_add(ranked)
-        or self.by_weight.get(prefix + "gate.e_score_correction_bias") is not ranked
-        or ranked.inputs[1].role != "buffer"
-        or ranked.inputs[1].shape != [experts]
-        or ranked.inputs[1].dtype != "float32"
-        or self.parents(ranked) != scores
-      ):
+    if corrected and (
+      not self.unit_add(ranked)
+      or self.by_weight.get(prefix + "gate.e_score_correction_bias") is not ranked
+      or ranked.inputs[1].role != "buffer"
+      or ranked.inputs[1].shape != [experts]
+      or ranked.inputs[1].dtype != "float32"
+      or self.parents(ranked) != scores
+    ):
+      return False
+    # Both grouped routers must apply the selected groups in expert order.
+    shape = [-1, cfg.n_group, experts // cfg.n_group]
+    try:
+      keep = self.unary(operands[1], "bitwise_not.default")
+      flat = self.unary(keep, "to.dtype", "bool")
+      expanded = self.unary(flat, "reshape.default", [-1, experts])
+      column = self.unary(expanded, "expand.default", shape)
+      if self.unary(column, "unsqueeze.default", -1) is not scatters[0]:
         return False
-      # Group indices must control the actual keep mask in expert order.
-      shape = [-1, cfg.n_group, experts // cfg.n_group]
-      try:
-        keep = self.unary(operands[1], "bitwise_not.default")
-        flat = self.unary(keep, "to.dtype", "bool")
-        expanded = self.unary(flat, "reshape.default", [-1, experts])
-        column = self.unary(expanded, "expand.default", shape)
-        if self.unary(column, "unsqueeze.default", -1) is not scatters[0]:
-          return False
-        zeros = self.source(scatters[0])
-        if zeros.op != "aten.zeros_like.default" or self.parents(zeros) != self.parents(group):
-          return False
-        if self.unary(split[0], "view.default", shape) is not ranked:
-          return False
-      except (KeyError, ValueError):
+      zeros = self.source(scatters[0])
+      if zeros.op != "aten.zeros_like.default" or self.parents(zeros) != self.parents(group):
         return False
+      if self.unary(split[0], "view.default", shape) is not ranked:
+        return False
+    except (KeyError, ValueError):
+      return False
     return (
       (corrected or ranked == scores[0])
-      and self.parents(split[0]) == [ranked]
+      and group.inputs[0].source_output_index == 0
       and reduction.inputs[0].shape[-2:] == [cfg.n_group, experts // cfg.n_group]
     )
 

@@ -100,6 +100,8 @@ CONTROLS = {
     "attn_rotary_emb",
   },
   "routers": {
+    "n_group",
+    "topk_group",
     "output_router_logits",
     "first_k_dense_replace",
     "num_dense_layers",
@@ -426,11 +428,71 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
   )
 
 
+def greedy_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
+  def value(name):
+    return inputs.get("/" + name, {}).get("value")
+
+  experts, k = value("n_routed_experts"), value("num_experts_per_tok")
+  first, depth = value("first_k_dense_replace"), value("num_hidden_layers")
+  if (
+    row.get("architecture") != "DeepseekV2ForCausalLM"
+    or check.get("scope") != "inactive"
+    or value("topk_method") != "greedy"
+    or not _same_value([value("n_group"), value("topk_group")], [1, 1], "")
+    or not all(type(x) is int for x in (experts, k, first, depth))
+    or not 0 <= first < depth
+    or experts % 2
+    or not 1 < k <= experts // 2
+  ):
+    return False
+  checks = row.get("checks", {})
+  schedule = checks.get("sparse_layers", {})
+  if schedule.get("status") != "verified" or not _same_value(
+    schedule.get("observed"), list(range(first, depth)), ""
+  ):
+    return False
+  # The folded V2 stack has at most one dense representative before the router.
+  site = f"model/layers.{int(first > 0)}/mlp/gate"
+  for i in range(first, depth):
+    if row.get("representatives", {}).get(str(i)) != {"prefill": site, "decode": site}:
+      return False
+    for field, wanted in (
+      ("topk_method", "greedy"),
+      (key, 1),
+      ("num_experts", experts),
+      ("num_experts_per_tok", k),
+    ):
+      observed = checks.get(f"{i}/{field}", {})
+      if (
+        observed.get("status") != "verified"
+        or not _same_value(observed.get("expected"), wanted, "")
+        or not _same_value(observed.get("observed"), wanted, "")
+        or (field == key and observed.get("scope") != "stored_only")
+        or (field != key and not _same_value(observed.get("module"), wanted, ""))
+      ):
+        return False
+  all_ids = [0, *range(experts - k + 1, experts)]
+  limited = [0, *range(experts // 2 - k + 1, experts // 2)]
+  groups = key == "n_group"
+  return _same_value(
+    check.get("pairs"), [[1, 1], [2, 1]] if groups else [[2, 1], [2, 2]], ""
+  ) and _same_value(
+    check.get("synthetic"),
+    {
+      "greedy": [all_ids, all_ids],
+      "group_limited_greedy": [all_ids, limited] if groups else [limited, all_ids],
+    },
+    "",
+  )
+
+
 def supported_scope(name: str, key: str, row: dict, check: dict, inputs: dict) -> bool:
   """Limit credit to the observation available for this pinned review input."""
   scope = check.get("scope")
   if name == "decoders":
     return decoder_scope(key, row, check, inputs)
+  if name == "routers" and key in ("n_group", "topk_group"):
+    return greedy_scope(key, row, check, inputs)
   if name == "storage":
     return (
       scope == "storage"

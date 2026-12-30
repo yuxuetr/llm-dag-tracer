@@ -425,7 +425,7 @@ if __name__ == "__main__":
       int(
         result["counts"] != {"verified": 7672}
         or result["stored_only"] != 52
-        or result["selector_counts"] != {"verified": 36}
+        or result["selector_counts"] != {"verified": 38}
       )
     )
   raise SystemExit(int(result["counts"] != {"verified": 308}))

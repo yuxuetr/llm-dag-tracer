@@ -3,10 +3,12 @@
 from contextlib import ExitStack
 
 import torch
+from decoder_fields import control_graphs
 from generative_cohort import expert_activity
 from operator_gaps import check_router_work
 
 from llm_dag_tracer import GraphIR, verify
+from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.semantics import check_paths
 
 
@@ -184,6 +186,82 @@ def router_outputs(raw: dict, model, graphs: list[GraphIR], gates: list) -> dict
   }
 
 
+def greedy_groups(raw, model, graphs, routed):
+  """Isolate each inactive knob with the same scores on the grouped path."""
+  for key in ("n_group", "topk_group"):
+    if (
+      type(raw.get(key)) is not int
+      or raw[key] != 1
+      or not verify._same_value(raw[key], getattr(model.config, key), "")
+    ):
+      raise ValueError(f"expected pinned greedy /{key}")
+  experts, k, width = raw["n_routed_experts"], raw["num_experts_per_tok"], raw["hidden_size"]
+  if raw.get("topk_method") != "greedy" or experts % 2 or not 1 < k <= experts // 2:
+    raise ValueError("unsupported greedy contrast")
+  # Expert zero wins. The other k-1 highest scores are in the second half.
+  weight = torch.zeros(experts, width, dtype=torch.float32, device="cpu")
+  weight[:, 0] = torch.arange(experts, dtype=torch.float32) / max(100, experts)
+  weight[0, 0] = 1
+  hidden = weight[:1].clone()
+  probabilities = weight[:, 0].softmax(0) * raw["routed_scaling_factor"]
+
+  def observe(method, groups, keep):
+    original = (method, groups, keep) == ("greedy", 1, 1)
+    data = dict(raw, topk_method=method, n_group=groups, topk_group=keep)
+    task = model if original else full_model(data).eval()
+    limit = experts // 2 if method == "group_limited_greedy" and groups > keep else experts
+    wanted = [0, *range(limit - k + 1, limit)]
+    ids = []
+    for i in routed:
+      gate = task.model.layers[i].mlp.gate
+      if (
+        gate.topk_method != method
+        or not verify._same_value(gate.num_group, groups, "")
+        or not verify._same_value(gate.topk_group, keep, "")
+        or gate.weight.shape != weight.shape
+        or gate.top_k != k
+      ):
+        raise ValueError(f"wrong group settings at layer {i}")
+      with torch.no_grad():
+        logits, values, indices = torch.func.functional_call(
+          gate, {"weight": weight}, (hidden,), strict=True
+        )
+      ids = indices.flatten().sort().values.tolist()
+      if (
+        ids != wanted
+        or logits.shape != (1, experts)
+        or not torch.equal(logits[0], weight[:, 0])
+        or indices.shape != (1, k)
+        or values.shape != indices.shape
+        or not torch.allclose(values, probabilities[indices])
+      ):
+        raise ValueError(f"wrong synthetic group selection at layer {i}")
+    if not original:
+      for graph in control_graphs(data, graphs):
+        verify.layer_structure(task, graph)
+        if check_paths(graph, router_config=task.config)["expert_routing"] != "match":
+          raise ValueError(f"{graph.trace.mode} wrong {method} control")
+    return ids
+
+  pairs = [[1, 1], [2, 1], [2, 2]]
+  results = {
+    method: [observe(method, *pair) for pair in pairs]
+    for method in ("greedy", "group_limited_greedy")
+  }
+  return {
+    key: {
+      "source": "/" + key,
+      "expected": raw[key],
+      "observed": getattr(model.config, key),
+      "scope": "inactive",
+      "status": "verified",
+      "pairs": pairs[i : i + 2],
+      "synthetic": {method: choices[i : i + 2] for method, choices in results.items()},
+    }
+    for i, key in enumerate(("n_group", "topk_group"))
+  }
+
+
 def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if [g.trace.mode for g in graphs] != ["prefill", "decode"]:
     raise ValueError("expected prefill and decode")
@@ -269,6 +347,8 @@ def router_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
         reps[str(i)][mode] = site
   if not routed or any(len(paths) != 2 for paths in reps.values()):
     raise ValueError("missing router paths")
+  if family == "deepseek_v2" and cfg.topk_method == "greedy":
+    selectors.update(greedy_groups(raw, model, graphs, routed))
 
   corrected = family in ("deepseek_v3", "deepseek_v32", "dots1")
   lfm = family == "lfm2_moe"

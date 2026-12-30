@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **0/1 tasks complete** (T818).
+[P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
 [P562–P566](#p562p566-design-and-acceptance) — **5/5 tasks complete** (T813–T817).
 
@@ -5165,7 +5165,7 @@ deployment evidence or an actual kernel is available.
 
 ## P567 — Bind RWKV output measurements to the decode request
 
-**Progress** — **0/1 engine tasks complete** (T818). **P0**
+**Progress** — **1/1 engine tasks complete** (T818). **P0**
 
 On both T811 builds, copying each observed RWKV shape over its
 expectation and relabeling the two mismatches made the strict query
@@ -5176,7 +5176,7 @@ Fail closed when that evidence is missing, ambiguous or contradicted.
 A trusted baseline is still needed to detect replacement of the actual
 observation by a plausible value.
 
-- [ ] **T818** *(TODO)* T817. Preserve the batch-one match, expose both batch conflicts and reject false promotions in filtered queries. Exercise dtype, missing vocabulary, source, axis and request edits in both environments.
+- [x] **T818** *(DONE)* T817. Preserve the batch-one match, expose both batch conflicts and reject false promotions in filtered queries. Exercise dtype, missing vocabulary, source, axis and request edits in both environments. — Rejected 56 edits per build across four matrices and retained both native mismatches. [T818](calibration/verification.md#t818-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P579–P583](#p579p583-design-and-acceptance) — **0/5 tasks complete** (T830–T834).
+[P579–P583](#p579p583-design-and-acceptance) — **1/5 tasks complete** (T830–T834).
 
 [P578](#p578--check-recurrentgemma-final-normalization-and-capped-logits) — **1/1 tasks complete** (T829).
 
@@ -5343,9 +5343,9 @@ from synthetic graphs.
 
 ## P579 — Verify RecurrentGemma rotary and projection paths
 
-**Progress** — **0/1 engine tasks complete** (T830). **P0**
+**Progress** — **1/1 engine tasks complete** (T830). **P0**
 
-- [ ] **T830** *(TODO)* T829. Follow each observed attention layer from its local Q/K/V projections and position source through partial RoPE, ordered history concatenation and repeated heads to the output projection. Check both modes, missing links, swapped operands and folded coverage.
+- [x] **T830** *(DONE)* T829. Follow each observed attention layer from its local Q/K/V projections and position source through partial RoPE, ordered history concatenation and repeated heads to the output projection. Check both modes, missing links, swapped operands and folded coverage. — Both builds rejected 494 substitutions and 560 missing links per build. [T830](calibration/verification.md#t830-results).
 
 ## P580 — Check sliding attention against the full model
 

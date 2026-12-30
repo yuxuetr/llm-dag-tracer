@@ -1868,6 +1868,12 @@ For each KV head count and prefix length, inspect the mask, retained
 keys and values, attention output and second residual against a
 full-prefix FP64 calculation. All inputs and parameters are synthetic.
 
+For FP16 and BF16, inspect [`reduced_attention.profiles`](calibration/verification.md#t838-results).
+Each `replay` value must be zero when reconstructing the observed
+CPU path at its original precision. Under `drift`, compare `.local.`
+errors from measured inputs with `.prefix.` errors from an independent
+FP64 calculation over the entire prefix. Both use the FP32 threshold.
+
 `export_max_absolute_errors` compares each program with the native
 call using the same inputs. The initial decode histories come from
 an explicitly timed native prefill. `drift` reports maximum absolute
@@ -1885,6 +1891,11 @@ the FP32 accumulator and rounded reads from the observed decay and
 drive. `padding_bias` isolates the [effect of masked projections](calibration/verification.md#t827-results)
 in a synthetic FP32 model. Zeroing those projections is an experiment
 in this test only.
+
+The [cache checks](calibration/verification.md#t840-results) distinguish
+decode with supplied history from native initialization. On both
+tested Transformers builds, a one-token cold start can fail when
+the recurrent width differs from the hidden width.
 
 ### Offline configuration and counting gate
 

@@ -26718,3 +26718,86 @@ This check runs a real native prefill before decode. The T819
 one-token cold start with unequal widths remains outside its
 verified scope. The one-token supplied history in T839 is a meta
 compute measurement with preconstructed histories.
+
+### T840 results
+
+Use the [T834 environment](#t834-results) offline with one CPU
+thread. Results below are per build, Transformers 5.26.0 and
+5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The source checkout remained clean. No pretrained weights or
+remote model code were used.
+
+**Synthetic interoperability.** Repeat the [T834 exports and
+edits](#t834-results) with the separate T837 prefill and decode
+verdicts. Both prefill edits now fail individually. The six mixed
+and four recurrent-only Rust reports passed strict Python checks
+on the selected fields. The reader detected all 448 changed ports,
+112 missing ports, 50 storage changes and 60 position changes or
+omissions. Repeat the two FP32 mixed layouts with a single KV head
+for the [T842 MQA controls](#t842-results).
+
+For each export pair run `verification_matrix.runtime_cells` with
+the original config, Rust document and both graphs. Run
+`compute_cells` on each graph with the original full meta model
+and check `compute_subtotals`. The mixed, recurrent-only and MQA
+pairs verified 126, 76 and 42 runtime rows respectively. Of 168
+compute cells replayed across the 24 graphs, 96 were verified and
+72 stayed partial. See [T839](#t839-results) for the arithmetic
+scope and conditional work.
+
+**Native initialization.** Start with
+`recurrent_numerics.tiny_config("recurrent_gemma")`, kernel two,
+alternating recurrent and attention blocks in that order, window
+six and batch two. Trace decode with history one or two. Compare
+`verify.recurrent_geometry` on supplied state with
+`generative_cohort.check_cache_step` on a fresh full-depth model.
+All four supplied histories match. Native initialization with
+one token and recurrent width 48 still fails concatenating 64
+and 48 channels as in [T819](#t819-results). Two tokens at width
+48 and either length at width 64 pass. Fixed bytes per sequence
+are 768 and 1,024 respectively, with 1,024 growing bytes per token.
+
+**Numerics.** Two runs of `python tests/gemma_numerics.py`
+produced identical JSON. Removing `reduced_attention` recovered
+the T834 data. All 114 export comparisons were exact. For the
+scan, 54 FP32 comparisons passed and 108 reduced precision
+comparisons exceeded the FP32 tolerance. For attention, all 432
+same-precision replays were exact while each of the 378 independent
+FP64 comparisons exceeded the FP32 threshold on at least one
+element. See [T838](#t838-results) for the per-stage errors.
+
+**Public evidence.** Repeat the [T817 commands](#t817-results)
+on the frozen T773 inputs. The matrix and compute reports match
+T834 byte for byte and public summaries match T773. After T842,
+re-export each archived graph pair, check the report digest and
+compare all 1,377 runtime rows with the saved cells. All 690 trace,
+345 cache, 339 path and three runtime entries matched their prior
+results, including the existing RWKV conflicts. Of 5,673 applicable
+cells on the 69 native passes, 5,197 are verified. Of 476 open
+cells, 450 concern compute (414 partial and 36 unknown). Six other
+releases remain blocked. No release out of 75 has every applicable
+field verified. Synthetic controls receive no public credit.
+Check the six local reports with `shasum -a 256 --check SHA256SUMS`
+in `out/verification-matrix/t840`.
+
+**Regression.** Across the [T823 test groups](#t823-results)
+during development, including the two final MQA cases, the passed
+IDs matched all 4,053 collected IDs exactly once. The loopback
+Gloo test passed separately outside the sandbox. The warning guard
+accepted 17 tensor assignments and one legacy weight norm warning.
+Pyright passed for src and tests. Ruff lint and format passed on
+106 files. The T823 Rust command passed all 93 CLI and PyO3 tests
+with the same macOS SDK discovery warnings.
+
+#### Priorities after T840
+
+1. Preserve the native cold-start failure as a distinct diagnostic
+   when supplied state works. Exercise one- and two-token prefixes,
+   equal and unequal widths, then compare padded implicit and
+   explicit positions where native initialization succeeds.
+2. Check for an immutable public RecurrentGemma configuration in
+   the offline inventory. If available, reconcile its original
+   declarations and defaults with the architecture and field
+   checks. Keep missing config and native runtime evidence visible.
+3. Retain the [T818 evidence requirements](#priorities-after-t818)
+   for backend compute, input-dependent FP8, RWKV and topology.

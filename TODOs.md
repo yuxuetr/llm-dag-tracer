@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P605–P609](#p605p609-design-and-acceptance) — **3/5 tasks complete** (T856–T860).
+[P605–P609](#p605p609-design-and-acceptance) — **4/5 tasks complete** (T856–T860).
 
 [P610](#p610--check-odd-partial-rotary-dimensions) — **0/1 tasks complete** (T861).
 
@@ -5659,7 +5659,7 @@ backend assumptions. Keep synthetic checks out of public coverage.
 
 ## P608 — Replay grouped sparse captures with the official model
 
-**Progress** — **0/1 engine tasks complete** (T859). **P0**
+**Progress** — **1/1 engine tasks complete** (T859). **P0**
 
 At 5805708 both official builds accept an explicit head_dim of 12
 with ten query heads and 160 hidden channels. The verifier rejects
@@ -5667,7 +5667,7 @@ the [120,160] query projection by imposing the default quotient on
 that override. Check the actual module dimensions, projection shapes
 and scales. Exercise grouped RG-LRU gates at original layer indices.
 
-- [ ] **T859** *(TODO)* T858. Verify grouped captures with and without pinned graphs. Test omitted declarations, corrupted original modules, changed ports, missing evidence and restoration. Keep raw and module-backed outcomes distinct.
+- [x] **T859** *(DONE)* T858. Verify grouped captures with and without pinned graphs. Test omitted declarations, corrupted original modules, changed ports, missing evidence and restoration. Keep raw and module-backed outcomes distinct. — undefined [T859](calibration/verification.md#t859-results).
 
 ## P610 — Check odd partial rotary dimensions
 

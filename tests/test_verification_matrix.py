@@ -3362,3 +3362,30 @@ def test_full_qwen2_equal_heads(capture, mode):  # noqa: F811
   q.remove()
   k.remove()
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["q_proj", "k_proj", "cos", "sin"])
+def test_full_qwen2_rotary_layout(capture, mode, site):  # noqa: F811
+  model = matrix.full_model(json.loads(capture[0]))
+  graph = matrix.GraphIR.model_validate_json(capture[3][mode])
+  clean = matrix.expanded_products(model, graph)
+  attn = model.model.layers[-1].self_attn
+
+  def overlap(t):
+    # Keep the same base and extents but broadcast the first column over every frequency.
+    return t.as_strided(t.shape, (*t.stride()[:-1], 0))
+
+  if site in ("q_proj", "k_proj"):
+    hook = getattr(attn, site).register_forward_hook(lambda _, args, out: overlap(out))
+  else:
+
+    def replace(_, args, kwargs):
+      cos, sin = kwargs["position_embeddings"]
+      kwargs["position_embeddings"] = (overlap(cos), sin) if site == "cos" else (cos, overlap(sin))
+
+    hook = attn.register_forward_pre_hook(replace, with_kwargs=True)
+  with pytest.raises(ValueError, match=r"rotary.*layers\.1"):
+    matrix.expanded_products(model, graph)
+  hook.remove()
+  assert matrix.expanded_products(model, graph) == clean

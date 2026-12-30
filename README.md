@@ -1637,8 +1637,9 @@ The replay also checks [direct Linear weights](calibration/verification.md#t898-
 [convolution views](calibration/verification.md#t900-results).
 Bias-free projections participate in the same call comparison.
 For [Qwen2](calibration/verification.md#t901-results) it follows the
-live skip and branch tensors into both residual joins, and checks
-the cosine and sine operands of the original layers' rotary products.
+live skip and branch tensors into both residual joins. At rotary
+products it checks the [view layouts](calibration/verification.md#t903-results)
+of the original query, key, cosine and sine operands.
 These checks establish selected tensor origins on meta. They do
 not verify checkpoint values or every intermediate activation.
 Scalar-base powers, floating clamps and elementwise maxima have

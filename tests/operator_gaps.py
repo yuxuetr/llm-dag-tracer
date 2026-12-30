@@ -507,6 +507,15 @@ def _check_full_calls(paths: _Paths, root: str, observed: Counter) -> None:
     raise ValueError(f"wrong {kind} call at {bad}")
 
 
+def _same_layout(actual, expected) -> bool:
+  return (
+    actual.shape == expected.shape
+    and actual.dtype == expected.dtype
+    and actual.stride() == expected.stride()
+    and actual.storage_offset() == expected.storage_offset()
+  )
+
+
 def _full_products(model, paths: _Paths) -> dict[str, int]:
   """Execute the full official stack. Do not charge history generation to decode."""
   from copy import deepcopy
@@ -545,12 +554,21 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       else:
         for key in (owner + ".q_proj", owner + ".k_proj"):
           if key in projections and args[0]._base is projections[key]:
-            del projections[key]
+            projection = projections.pop(key)
+            width = model.get_submodule(owner.partition(".")[2]).head_dim
+            heads = projection.unflatten(-1, (-1, width)).transpose(1, 2)
+            if not _same_layout(args[0], heads):
+              raise ValueError(f"wrong rotary head layout at {key}")
             break
         else:
           raise ValueError(f"wrong rotary input at {owner}")
         expected = "aten.cos.default"
-      if angles.get(getattr(args[1], "_base", None)) != expected:
+      table = getattr(args[1], "_base", None)
+      if (
+        table is None
+        or angles.get(table) != expected
+        or not _same_layout(args[1], table.unsqueeze(1))
+      ):
         raise ValueError(f"wrong rotary table at {owner} for {expected}")
     elif owner.endswith(".self_attn") and op == "aten.cat.default" and args[1:] == (-1,):
       projections[owner + ".rotated"] = result
@@ -591,12 +609,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       # All meta tensors can share a null data pointer. Check the object and its layout.
       base = weight if weight._base is None else weight._base
       name = next((n for n, p in module.named_parameters() if p is base), None)
-      if (
-        name is None
-        or weight.shape != base.shape
-        or weight.stride() != base.stride()
-        or weight.storage_offset() != base.storage_offset()
-      ):
+      if name is None or not _same_layout(weight, base):
         raise ValueError(f"wrong convolution weight at {owner}")
       attrs["weight_parameter"] = name
       for i, value in enumerate((stride, padding, dilation), 3):

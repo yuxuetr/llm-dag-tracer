@@ -28873,3 +28873,42 @@ and no release is complete. Both compute exports reproduced T896
 byte for byte. The operator files add the bias-free calls above.
 Run `shasum -a 256 --check SHA256SUMS` in the ignored directory
 `out/verification-matrix/t902` to check all twelve files.
+
+### T903 results
+
+A tensor can keep its base object while every channel reads
+the same column. All eight [T902 controls](#t902-results) failed
+to raise on both builds before this change. Compare each direct
+Q/K input against the projection split by the original attention
+module's head width and transposed to head-major order. Compare
+each angle operand against the scaled and cast table with a
+singleton head axis. Require matching shape, dtype, strides and
+storage offset in addition to the base object. Conv1d uses the
+same layout comparison.
+
+Both builds rejected all eight synthetic substitutions. Separately
+apply a zero final stride to one input on the last original layer
+of each pinned Qwen2 model. In public row order 11 and 42 through
+48, repeat the sequence query, key, sine, cosine twice. All 16
+requests per build rejected the edit at the expected layer.
+After removing the hook, every product subtotal matched again.
+Replaying all 138 clean requests gave byte-identical T902 compute
+exports, including the convolution and router paths.
+
+The 221 matrix and request-profile tests replaced their 213 T902
+counterparts. The combined passing IDs matched all 4,375 collected
+Python tests per build. Ruff and both full Pyright checks passed.
+The T902 matrix, Rust suite and numerical controls were unchanged
+and were not rerun for this final layout check.
+
+#### Priorities after T903
+
+1. Test the two halves and sign of the Qwen2 rotation before
+   concatenation. Check the rotated pair and value at the SDPA
+   boundary, especially when query and KV head counts agree.
+2. Probe the same live producer checks on Llama and Mistral.
+   Require the original projection, norm, angle and residual paths
+   to agree in both modes before sharing checks across families.
+3. Keep the [open fields](#t902-results) separate from this work.
+   Reassess opaque costs with independent kernel evidence and
+   revisit checkpoint or position fields when pinned evidence changes.

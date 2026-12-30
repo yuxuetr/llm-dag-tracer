@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P626–P629](#p626p629-design-and-acceptance) — **1/4 tasks complete** (T877–T880).
+[P626–P629](#p626p629-design-and-acceptance) — **2/4 tasks complete** (T877–T880).
 
 [P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
@@ -5903,9 +5903,9 @@ release, fixtures and synthetic controls outside its denominator.
 
 ## P627 — Recompute active parameter counts
 
-**Progress** — **0/1 engine tasks complete** (T878). **P0**
+**Progress** — **1/1 engine tasks complete** (T878). **P0**
 
-- [ ] **T878** *(TODO)* T877. Subtract inactive routed slots using the two verified expert declarations and exact division. Account for the embedding once. Check dense, routed, shared and tied cases, all three expert count spellings and missing evidence.
+- [x] **T878** *(DONE)* T877. Subtract inactive routed slots using the two verified expert declarations and exact division. Account for the embedding once. Check dense, routed, shared and tied cases, all three expert count spellings and missing evidence. — Both builds preserved 138 active counts and rejected 690 value and 360 expert evidence edits per matrix. [T878](calibration/verification.md#t878-results).
 
 ## P628 — Rebuild native evidence from the original graphs
 

@@ -6400,3 +6400,105 @@ def test_nemotron_h_ignores_unused_rotary_settings():
     "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "config"}]}},
   }
   assert fields((raw, doc))["rope_theta"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("dtype,size", [("float32", 4), ("bfloat16", 2)])
+def test_recurrent_gemma_cache_uses_temporal_owners(pair, dtype, size):
+  _, doc = pair
+  cfg = {
+    "model_type": "recurrent_gemma",
+    "num_hidden_layers": 4,
+    "hidden_size": 64,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "attention_window_size": 6,
+    "block_types": ["recurrent", "recurrent", "attention"],
+  }
+  item = doc["components"][0]
+  item["layers"] = [
+    {"index": i, "stack": "layers", "type": "sliding_attention" if i == 2 else "linear_attention"}
+    for i in range(4)
+  ]
+  trace = item["traces"][0]
+  trace.update(
+    folded=False,
+    dtype=dtype,
+    cache_len=7,
+    batch_size=2,
+    cache={
+      "cache_kind": "hybrid",
+      "per_layer_elems_per_token": [0, 0, 64, 0],
+      "total_elems_per_token": 64,
+      "total_bytes_per_token": 64 * size,
+      "fixed_state_bytes": 3 * 64 * (3 * size + 4),
+    },
+  )
+  for side, prefix in (("inputs", "past_"), ("outputs", "present_")):
+    trace[side] = []
+    for i in range(4):
+      if i == 2:
+        for role in ("key", "value"):
+          trace[side].append({"name": prefix + role + "_2", "shape": [2, 2, 5, 16], "dtype": dtype})
+      else:
+        trace[side].extend(
+          [
+            {"name": prefix + f"conv_{i}", "shape": [2, 64, 3], "dtype": dtype},
+            {"name": prefix + f"recurrent_{i}", "shape": [2, 64], "dtype": "float32"},
+          ]
+        )
+
+  def result(**settings):
+    return fields(({**cfg, **settings}, doc))
+
+  clean = result()
+  assert clean["layer_types"]["status"] == "match"
+  for name in ("cache_input", "cache_output", "cache_storage"):
+    assert clean[name]["status"] == "match"
+    assert result(lru_width=None, conv1d_width=4)[name]["status"] == "match"
+    assert result(lru_width=32)[name]["status"] == "mismatch"
+  assert result(block_types=["attention", "recurrent"])["layer_types"]["status"] == "mismatch"
+  assert result(attention_window_size=8)["cache_input"]["status"] == "mismatch"
+  for side in ("inputs", "outputs"):
+    ports = trace[side]
+    field = "cache_" + side[:-1]
+    for index, edit in [
+      (0, {"shape": [2, 64, 3.0]}),
+      (1, {"dtype": "float16"}),
+      (4, {"shape": [2, 2, 6, 16]}),
+    ]:
+      original = ports[index]
+      ports[index] = {**original, **edit}
+      assert result()[field]["status"] == "mismatch"
+      ports[index] = original
+    missing = ports.pop(1)
+    assert result()[field]["status"] == "unknown"
+    ports[0]["shape"][-1] = 4
+    assert result()[field]["status"] == "mismatch"
+    ports[0]["shape"][-1] = 3
+    ports.insert(1, missing)
+  del cfg["block_types"]
+  assert result()["layer_types"]["status"] == "unknown"
+  assert result()["cache_input"]["status"] == "match"
+  trace["cache"]["fixed_state_bytes"] += 1
+  assert result()["cache_storage"]["status"] == "mismatch"
+
+
+@pytest.mark.parametrize(
+  "key,bad",
+  [
+    ("block_types", []),
+    ("block_types", ["unknown"]),
+    ("lru_width", False),
+    ("conv1d_width", 0),
+    ("attention_window_size", 6.0),
+    ("sliding_window", 7),
+  ],
+)
+def test_recurrent_gemma_raw_cache_dimensions(pair, key, bad):
+  from llm_dag_tracer.meta_loader import load_config_json
+
+  cfg = {"model_type": "recurrent_gemma", "attention_window_size": 6, key: bad}
+  with pytest.raises(ValueError, match=key):
+    fields((cfg, pair[1]))
+  with pytest.raises(ValueError, match=key):
+    load_config_json(json.dumps(cfg))

@@ -278,6 +278,14 @@ def _declared_schedule(scope: dict) -> tuple[str, list[str] | None]:
   """Expand only consumed raw declarations, without inferring depth from the graph."""
   family = scope.get("model_type")
   key = "layer_types"
+  if family == "recurrent_gemma":
+    pattern, depth = scope.get("block_types"), scope.get("num_hidden_layers")
+    if pattern is None or depth is None:
+      return "block_types", None
+    if type(depth) is not int or not 0 < depth <= 100_000:
+      raise ValueError("invalid num_hidden_layers for schedule expansion")
+    kinds = {"recurrent": "linear_attention", "attention": "sliding_attention"}
+    return "block_types", [kinds[pattern[i % len(pattern)]] for i in range(depth)]
   if family == "gpt_neo" and key not in scope:
     key = "attention_layers"
   if family in ("nemotron_h", "zamba") and scope.get(key) is None:
@@ -618,7 +626,7 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         rows.append(_indexed_cache_row(doc, scope, item, trace, location))
       elif decode and (
         family in SEPARATE_QKV_FAMILIES
-        or family == "qwen4_moe_text"
+        or family in ("qwen4_moe_text", "recurrent_gemma")
         or family in HYBRID_ATTENTION_TYPES
         or family
         in ("phi3", "falcon", "gpt2", "deepseek_v2", "deepseek_v3", "mamba", "falcon_mamba", "rwkv")
@@ -2162,7 +2170,7 @@ def _attention_schedule(cfg: dict, depth: int) -> tuple[list[str], int | None]:
   """Resolve effective windows from the installed config class, independent of reported labels."""
   family = cfg["model_type"]
   cls = CONFIG_MAPPING[family]
-  if family in ("qwen2", "qwen3", "qwen2_moe", "dots1", "smollm3", "olmo3"):
+  if family in ("qwen2", "qwen3", "qwen2_moe", "dots1", "smollm3", "olmo3", "recurrent_gemma"):
     # Only pass keys that select cache geometry. Bound expansion by the actual layer table.
     keys = (
       "layer_types",
@@ -2172,6 +2180,8 @@ def _attention_schedule(cfg: dict, depth: int) -> tuple[list[str], int | None]:
       "no_rope_layers",
       "no_rope_layer_interval",
     )
+    if family == "recurrent_gemma":
+      keys = ("block_types", "attention_window_size", "sliding_window")
     try:
       args = {k: cfg[k] for k in keys if k in cfg}
       args["num_hidden_layers"] = depth
@@ -2179,6 +2189,8 @@ def _attention_schedule(cfg: dict, depth: int) -> tuple[list[str], int | None]:
     except (IndexError, TypeError, ZeroDivisionError) as exc:
       raise ValueError(f"invalid {family} attention schedule") from exc
     kinds, window = effective.layer_types, effective.sliding_window
+    if family == "recurrent_gemma" and "sliding_attention" in kinds and window == 1:
+      raise ValueError("invalid recurrent_gemma attention_window_size for decode")
   else:
     window = None
     if family in ("mistral", "mixtral", "starcoder2", "phi3") or (
@@ -2207,7 +2219,12 @@ def _fixed_states(cfg: dict, dtype: str | None) -> list[tuple]:
     ]
   if family in ("lfm2", "lfm2_moe"):
     return [("conv_{}", dtype, [dim("hidden_size"), dim("conv_L_cache")])]
-  if family in ("mamba", "falcon_mamba"):
+  if family == "recurrent_gemma":
+    channels = dim("lru_width") or dim("hidden_size")
+    width = dim("conv1d_width") or getattr(CONFIG_MAPPING[family], "conv1d_width", None)
+    kernel = width - 1 if width else None
+    state = [channels]
+  elif family in ("mamba", "falcon_mamba"):
     # A serialized intermediate_size overrides expand, e.g. Falcon Mamba.
     channels = dim("intermediate_size")
     if channels is None and dim("hidden_size") and dim("expand"):
@@ -2295,7 +2312,7 @@ def _cache_rows(
     family == "falcon" and not cfg.get("new_decoder_architecture") and cfg.get("multi_query", True)
   ):
     heads = 1
-  elif heads is None and family in ("phi", "llama", "gpt2", "falcon"):
+  elif heads is None and family in ("phi", "llama", "gpt2", "falcon", "recurrent_gemma"):
     heads = dims.get("num_attention_heads")
   depth = dims.get("num_hidden_layers")
   layers = item.get("layers") or []
@@ -2545,8 +2562,13 @@ def _ordered_ports(
     missing |= not dtype or actual is None or axes is None
     if axes is None:
       continue
-    if len(axes) != len(shape) or any(
-      want is not None and got not in (want, -1) for got, want in zip(axes, shape)
+    if (
+      not isinstance(axes, list)
+      or len(axes) != len(shape)
+      or any(
+        type(got) is not int or (want is not None and got not in (want, -1))
+        for got, want in zip(axes, shape)
+      )
     ):
       return dict(row, status="mismatch", reason="wrong_shape", tensor=name)
     missing |= -1 in axes or None in shape

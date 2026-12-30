@@ -25794,3 +25794,42 @@ the native step errors below 5e-7 against batched prefixes.
 Keep the nine direct-call conflicts separate from the explicit
 tracer path. These tests do not certify native generation, other
 precisions, learned weights or a public release.
+
+### T816 results
+
+Eight new cases failed on the old reader. RecurrentGemma had no
+cache comparison and an explicit repeated block_types pattern yielded
+an unknown layer schedule. The verifier now distinguishes the raw
+pattern from the installed configuration's effective schedule. When
+block_types is absent its declaration stays unknown. The effective
+schedule still constrains the cache. Reject unrecognized labels before
+they can silently select attention. Validate width and window types
+during loading and verification. A floating-point axis such as 3.0
+can no longer match a three-position tail in ordered ports.
+
+Run `python tests/check_warnings.py -q tests/test_verify.py tests/test_archive_graphs.py tests/test_cache_profiles.py`.
+Both builds passed 618 tests without warnings plus Ruff and focused
+Pyright. Use the [T814](#t814-results) dimensions with two KV heads,
+batch two, window six, explicit block_types and architectures set to
+RecurrentGemmaForCausalLM. Trace prefill at length six and decode with
+folding enabled, serialize each GraphIR and run
+`"$BIN" evidence export prefill.json decode.json`. Pass the JSON to
+`verify.compare_config(raw, doc, "text")`.
+
+| Repeated pattern over four layers | History | LRU width / kernel | Traced layers | FP32 / BF16 fixed bytes |
+| --- | ---: | ---: | ---: | ---: |
+| recurrent, recurrent, attention | 6 | 64 / 4 | 4 | 3,072 / 1,920 |
+| attention, recurrent | 3 | 48 / 2 | 2 | 768 / 576 |
+
+Both builds matched the layer schedule, both ordered cache boundaries
+and all five summary values on all four Rust reports. On each of 48
+ports change its name, dtype, last axis or integer batch type. All
+192 changes were mismatches. All 48 deletions yielded unknown and all
+48 restorations recovered the original result. All 20 summary edits
+were mismatches. The previous FP32 layout fails on its ports even
+with unchanged storage. No public schema change was required.
+
+As an extra CPU check, set the [T815](#t815-results) fixture's
+attention_window_size to six before model creation. Prefix lengths
+4, 5, 6 and 7 at batch two passed both explicit decode steps with
+a maximum absolute error below 1.20e-6 in each build.

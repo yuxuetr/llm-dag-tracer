@@ -320,6 +320,26 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   family = data.get("model_type")
   if family == "falcon":
     check_falcon_layout(data, prefix)
+  if family == "recurrent_gemma":
+    # The official schedule maps every unrecognized label to attention.
+    if "block_types" in data:
+      pattern = data["block_types"]
+      if (
+        not isinstance(pattern, (list, tuple))
+        or not pattern
+        or any(kind not in ("recurrent", "attention") for kind in pattern)
+      ):
+        raise ValueError(f"Invalid {prefix}block_types")
+    for key in ("conv1d_width", "lru_width", "attention_window_size", "sliding_window"):
+      if key not in data or (key == "lru_width" and data[key] is None):
+        continue
+      if type(data[key]) is not int or data[key] < 1:
+        raise ValueError(f"Invalid {prefix}{key}")
+    if (
+      "sliding_window" in data
+      and data.get("attention_window_size", data["sliding_window"]) != data["sliding_window"]
+    ):
+      raise ValueError(f"Conflicting {prefix}sliding_window and attention_window_size")
   if "clip_qkv" in data:
     check_qkv_clip(family, data["clip_qkv"], prefix)
   if "num_logits_to_keep" in data:

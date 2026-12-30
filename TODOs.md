@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P592–P596](#p592p596-design-and-acceptance) — **1/5 tasks complete** (T843–T847).
+[P592–P596](#p592p596-design-and-acceptance) — **2/5 tasks complete** (T843–T847).
 
 [P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
@@ -5503,9 +5503,9 @@ RWKV on a new upstream version or a changed frozen replay.
 
 ## P593 — Compare padded native timing across decode steps
 
-**Progress** — **0/1 engine tasks complete** (T844). **P0**
+**Progress** — **1/1 engine tasks complete** (T844). **P0**
 
-- [ ] **T844** *(TODO)* T843. Compare implicit and explicit per-row positions, all histories and real-token logits through two CPU decode steps. Separate timing drift from cached execution errors and reject missing or changed observations.
+- [x] **T844** *(DONE)* T843. Compare implicit and explicit per-row positions, all histories and real-token logits through two CPU decode steps. Separate timing drift from cached execution errors and reject missing or changed observations. — Both builds passed all 360 observed-time prefix checks. Implicit decode consumed zero twice. [T844](calibration/verification.md#t844-results).
 
 ## P594 — Verify RecurrentGemma dense defaults and ownership
 

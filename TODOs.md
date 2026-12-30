@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P631–P634](#p631p634-design-and-acceptance) — **1/4 tasks complete** (T882–T885).
+[P631–P634](#p631p634-design-and-acceptance) — **2/4 tasks complete** (T882–T885).
 
 [P626–P629](#p626p629-design-and-acceptance) — **4/4 tasks complete** (T877–T880).
 
@@ -5963,9 +5963,9 @@ Retain native replay for substitutions across all sources.
 
 ## P632 — Recompute token growth from paired ports
 
-**Progress** — **0/1 engine tasks complete** (T883). **P0**
+**Progress** — **1/1 engine tasks complete** (T883). **P0**
 
-- [ ] **T883** *(TODO)* T882. Pair decode inputs and outputs, check ownership and expand the rates and growing bytes per sequence. Test balanced edits, invalid shapes, broken pairs, MLA index keys, unfolded layers and the state-free Nemotron MLP owner.
+- [x] **T883** *(DONE)* T882. Pair decode inputs and outputs, check ownership and expand the rates and growing bytes per sequence. Test balanced edits, invalid shapes, broken pairs, MLA index keys, unfolded layers and the state-free Nemotron MLP owner. — Both builds retained 207 clean queries and rejected 189 balanced transfers and 1,242 port edits per matrix. [T883](calibration/verification.md#t883-results).
 
 ## P633 — Verify fixed states and cache layout
 

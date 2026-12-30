@@ -27127,3 +27127,25 @@ under row-local timing. The [T843](#t843-results) single-token
 initialization failure at 64/48 persisted for both alternating
 orders with kernel two. The other three width/history pairs passed
 in each order. No upstream source or generation behavior changed.
+
+### T855 results
+
+Run `python tests/check_warnings.py -q tests/test_verify.py -k causal_request_evidence`
+on both T847 builds. The nine API controls failed at b9380d6.
+All passed within 196 targeted checks per build after the change.
+A second run with nullable inputs passed all 18 request and port
+evidence tests. A separate logits width conflict remained visible
+with any one missing request source. Restoring evidence recovered
+the exact original result.
+
+**Boundary.** Use the Qwen3 example and
+`tests/fixtures/upstream/qwen3-8b.json`. With direct Python calls,
+overriding only a child's evidence state could previously leave a
+matching derived measurement. This also applies to the [T850](#t850-results)
+mutation tests. These are defensive API controls. The existing Rust
+`evidence validate -` already rejects an unknown marker on a non-null
+value. With both the marker and a null value, the Rust reader
+accepted batch size, sequence length, history and dtype separately.
+Python strict evaluation rejected each incomplete report. Folding
+cannot be null on the wire. Storage still compares independently
+of request batch size, history length and folding.

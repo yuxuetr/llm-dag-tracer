@@ -2221,6 +2221,16 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
   return rows
 
 
+def _check_trace_sources(doc: dict, row: dict, trace: dict, path: str, keys: Iterable[str]) -> None:
+  if row["status"] != "match":
+    return
+  for key in keys:
+    pointer = f"{path}/{key}"
+    if not _known_field(doc, pointer, trace.get(key)):
+      row.update(status="unknown", reason="missing_trace_evidence", missing=pointer)
+      return
+
+
 def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) -> list[dict]:
   """The prompt predicts every position. A cached step predicts exactly one."""
   mode = trace["mode"]
@@ -2294,6 +2304,10 @@ def _causal_rows(doc: dict, trace: dict, path: str, scope: dict, prefix: str) ->
         row.update(status="unknown", reason="missing_step_length")
       if tensor:
         _check_port_sources(doc, row, [(names.index(name), tensor)])
+      keys = ("mode", "batch_size", "seq_len")
+      if decode and role == "mask":
+        keys += ("cache_len",)
+      _check_trace_sources(doc, row, trace, path, keys)
       rows.append(row)
   return rows
 
@@ -2524,6 +2538,9 @@ def _cache_rows(
     if any(v is not None and (type(v) is not int or v <= 0) for v in pairs.values()):
       raise ValueError("invalid compressed cache width")
   source = f"derived:{family} state dimensions,batch_size,cache_len,dtype,layer ownership"
+  request = ("mode", "batch_size", "dtype", "folded")
+  if any(k in growing for k in schedule):
+    request += ("cache_len",)
   for side, prefix, step in (("inputs", "past_", 0), ("outputs", "present_", 1)):
     ports = []
     for owner, kind in owners.items():
@@ -2543,6 +2560,7 @@ def _cache_rows(
     tensors = [t for _, t in indexed]
     row = _ordered_ports(doc, "cache_" + side[:-1], f"{path}/{side}", tensors, ports, source)
     _check_port_sources(doc, row, indexed)
+    _check_trace_sources(doc, row, trace, path, request)
     if invalid:
       row.update(status="mismatch", reason="invalid_cache_owner")
     elif missing and (row["status"] == "match" or not owners and row["status"] == "mismatch"):
@@ -2581,7 +2599,9 @@ def _cache_rows(
   }
   origin = f"derived:{family} per-layer growth and fixed states,dtype_bytes"
   row = _row(doc, "cache_storage", path + "/cache", trace.get("cache"), expected, origin, "cache")
-  rows.append(_cache_measurements(doc, row))
+  storage = _cache_measurements(doc, row)
+  _check_trace_sources(doc, storage, trace, path, ("mode", "dtype"))
+  rows.append(storage)
   return rows
 
 
@@ -9402,10 +9422,7 @@ def _ocr_replay_rows(doc: dict, cfg: dict, index: int) -> list[dict]:
           not decode and ((n is not None and n not in layouts) or trace.get("cache") is not None)
         ):
           row.update(status="mismatch", reason="invalid_parent_trace")
-        elif row["status"] == "match" and any(
-          not _known_field(doc, f"{path}/{key}", trace.get(key)) for key in fields
-        ):
-          row.update(status="unknown", reason="missing_trace_evidence")
+        _check_trace_sources(doc, row, trace, path, fields)
       _check_port_sources(doc, row, enumerate(row["observed"]))
       rows.append(row)
   return rows

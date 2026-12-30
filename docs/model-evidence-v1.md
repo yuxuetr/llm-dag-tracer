@@ -1381,6 +1381,15 @@ indices, including the non-cache arguments. The same rule applies to
 individual growth rates at original layer indices. An explicit evidence
 gap prevents a match. A separate contradictory value still fails.
 
+Trace comparisons also depend on the source of the request values.
+Token ports use mode, batch and sequence length. A decode mask and
+growing state depend on history length. State ports require dtype
+and folding evidence, while per-sequence cache storage uses the
+trace dtype independently of batch and folding. On the wire,
+unknown measurements must be null where the schema allows null.
+Rust validation rejects a non-null value marked unknown. Direct
+Python comparisons also withhold credit on such evidence overrides.
+
 Window selection follows the installed Transformers configuration for
 the selected family and layer. For a dynamic sliding window W greater
 than one, past and present physical lengths are min(H, W − 1) and

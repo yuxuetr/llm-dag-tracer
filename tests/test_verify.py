@@ -3905,6 +3905,67 @@ def test_causal_descendant_proof(pair, suffix, field):
   assert check() == clean
 
 
+@pytest.mark.parametrize(
+  "mode,key",
+  [
+    ("prefill", "mode"),
+    ("prefill", "batch_size"),
+    ("prefill", "seq_len"),
+    ("decode", "mode"),
+    ("decode", "batch_size"),
+    ("decode", "seq_len"),
+    ("decode", "cache_len"),
+    ("decode", "dtype"),
+    ("decode", "folded"),
+  ],
+)
+def test_causal_request_evidence(pair, mode, key):
+  cfg, doc = pair
+  add_causal_prompt(pair)
+  raw = json.dumps(cfg).encode()
+
+  def check():
+    return verify.verify_sources(raw, doc, "text")
+
+  clean = check()
+  assert verify.evaluate(clean, strict=True)["passed"]
+  i = int(mode == "prefill")
+  trace = doc["components"][0]["traces"][i]
+  path = f"/components/0/traces/{i}/{key}"
+  original = doc["evidence"].get(path)
+  # Exercise a direct in-memory override first. The wire reader requires a null value.
+  doc["evidence"][path] = {"state": "unknown", "reason": "unavailable_metadata"}
+  rows = check()
+  assert verify.evaluate(rows)["passed"]
+  required = set()
+  if key in ("mode", "batch_size", "seq_len"):
+    required.update(mode + "_" + role for role in ("input", "mask", "output"))
+    if not i:
+      required.add("decode_position")
+  if key == "cache_len":
+    required.update(("decode_mask", "decode_history"))
+  if not i and key != "seq_len":
+    required.update(("cache_input", "cache_output"))
+  if not i and key in ("mode", "dtype"):
+    required.add("cache_storage")
+  failures = {"field:" + k for k in required}
+  assert set(verify.evaluate(rows, strict=True)["failures"]) == failures
+  assert all(row["status"] == "unknown" for row in rows["rows"] if row["field"] in required)
+  if key not in ("mode", "folded"):
+    value = trace[key]
+    trace[key] = None
+    assert set(verify.evaluate(check(), strict=True)["failures"]) == failures
+    trace[key] = value
+  trace["outputs"][0]["shape"][-1] += 1
+  assert verify.evaluate(check())["failures"] == ["field:" + mode + "_output"]
+  trace["outputs"][0]["shape"][-1] -= 1
+  if original is None:
+    del doc["evidence"][path]
+  else:
+    doc["evidence"][path] = original
+  assert check() == clean
+
+
 def test_decode_output_requires_one_step_and_known_evidence(pair):
   cfg, doc = pair
   trace = doc["components"][0]["traces"][0]

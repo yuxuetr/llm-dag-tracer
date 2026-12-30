@@ -1890,6 +1890,16 @@ each cached result against a fresh prefix at those observed positions.
 `differences` isolates the effects of changing the timing. A successful
 prefix replay can still involve a reset at the wrong position.
 
+[`greedy.profiles`](calibration/verification.md#t856-results) checks
+the actual `generate()` inputs, block positions, all original histories,
+raw logits and chosen tokens against fresh full prefixes. Inspect
+[`greedy.window_profiles`](calibration/verification.md#t857-results)
+for the six-token window. A non-null `prior_input_ids` identifies a
+reused instance. Read each step's `mismatches` even if the generated
+tokens agree. On the tested builds a new single-token prompt can
+consume convolution history left by the preceding request. Use a
+fresh instance for independent reference runs.
+
 `sliding_attention` contains a separate [first-block FP32 check](calibration/verification.md#t833-results).
 For each KV head count and prefix length, inspect the mask, retained
 keys and values, attention output and second residual against a

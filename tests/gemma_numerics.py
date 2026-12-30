@@ -222,9 +222,13 @@ def cache_lengths(cache: DynamicCache, kinds: list[str], end: int) -> dict:
   return {"layers": slots, "default": default}
 
 
-def timing_inputs(width: int, length: int, masked_id: int, attention_first: bool):
+def timing_inputs(
+  width: int, length: int, masked_id: int | None, attention_first: bool, window: int | None = None
+):
   cfg = tiny_config("recurrent_gemma")
   cfg.lru_width = width
+  if window is not None:
+    cfg.attention_window_size = window
   if attention_first:
     cfg.block_types = ["attention", "recurrent", "recurrent", "recurrent"]
   with torch.random.fork_rng(devices=[]):
@@ -232,12 +236,13 @@ def timing_inputs(width: int, length: int, masked_id: int, attention_first: bool
     model = AutoModelForCausalLM.from_config(cfg).eval().float()
     ids = torch.randint(1, cfg.vocab_size, (2, length + 2))
   mask = torch.ones_like(ids)
-  mask[1, : length // 2] = 0
-  ids[mask == 0] = masked_id
+  if masked_id is not None:
+    mask[1, : length // 2] = 0
+    ids[mask == 0] = masked_id
   return model, ids, mask
 
 
-def generate_steps(model, ids: Tensor, mask: Tensor):
+def generate_steps(model, ids: Tensor, mask: Tensor | None):
   """Snapshot a request before the next forward overwrites its live histories."""
   calls, positions = [], {}
   cfg = model.config
@@ -267,23 +272,38 @@ def generate_steps(model, ids: Tensor, mask: Tensor):
     hooks.enter_context(model.register_forward_hook(snapshot, with_kwargs=True))
     output = model.generate(
       input_ids=ids,
-      attention_mask=mask,
       min_new_tokens=3,
       max_new_tokens=3,
       do_sample=False,
       use_cache=True,
       return_dict_in_generate=True,
       output_logits=True,
+      **({} if mask is None else {"attention_mask": mask}),
     )
   return output, calls
 
 
 @torch.no_grad()
-def check_greedy(width: int, length: int, masked_id: int, *, attention_first: bool = False) -> dict:
-  model, ids, mask = timing_inputs(width, length, masked_id, attention_first)
+def check_greedy(
+  width: int,
+  length: int,
+  masked_id: int | None,
+  *,
+  attention_first: bool = False,
+  window: int | None = None,
+  reuse: bool = False,
+) -> dict:
+  model, ids, mask = timing_inputs(width, length, masked_id, attention_first, window)
   ids, mask = ids[:, :length], mask[:, :length]
   cfg = model.config
-  output, calls = generate_steps(deepcopy(model), ids.clone(), mask.clone())
+  native = deepcopy(model)
+  if reuse:
+    # Change the preceding request without changing batch size. Only the
+    # tested instance receives it, never the full-prefix reference.
+    generate_steps(native, ids.flip(0), mask.flip(0) if masked_id is not None else None)
+  output, calls = generate_steps(
+    native, ids.clone(), mask.clone() if masked_id is not None else None
+  )
   stages = ("prefill", "decode.1", "decode.2")
   if (
     len(calls) != len(stages)
@@ -322,14 +342,34 @@ def check_greedy(width: int, length: int, masked_id: int, *, attention_first: bo
     actual = call["states"]
     if len(expected) != cfg.num_hidden_layers * 2 or expected.keys() != actual.keys():
       raise ValueError(f"{stage}: incomplete histories {sorted(expected.keys() ^ actual.keys())}")
-    errors = {k: compare(f"{stage}.{k}", actual[k], v) for k, v in expected.items()}
+    retained = min(end, cfg.attention_window_size - 1)
+    for name, value in actual.items():
+      if name.startswith(("key_", "value_")) and value.shape != (
+        ids.size(0),
+        cfg.num_key_value_heads,
+        retained,
+        cfg.head_dim,
+      ):
+        raise NumericalConflict(f"{stage}.{name}: wrong sliding history")
     logits = deepcopy(model)(
       prefix, attention_mask=padding, position_ids=timing, use_cache=False
     ).logits[:, -1]
-    errors["logits"] = compare(f"{stage}.logits", output.logits[i], logits)
+    errors, mismatches = {}, []
+    for key, target in {**expected, "logits": logits}.items():
+      observed = output.logits[i] if key == "logits" else actual[key]
+      delta, close = measure(f"{stage}.{key}", observed, target, torch.float32)
+      errors[key] = delta.max().item()
+      if not close:
+        mismatches.append(key)
     if not torch.equal(output.sequences[:, end], logits.argmax(-1)):
-      raise NumericalConflict(f"{stage}.token")
+      mismatches.append("token")
+    # A reused request is a diagnostic control. Report its divergences
+    # through both decode steps even when the first logits already differ.
+    if mismatches and not reuse:
+      raise NumericalConflict(f"{stage}.{mismatches[0]}")
     steps[stage] = {
+      "kv_length": retained,
+      "mismatches": mismatches,
       "positions": call["positions"][0].tolist(),
       "cache_lengths": call["cache_lengths"],
       "errors": errors,
@@ -338,8 +378,10 @@ def check_greedy(width: int, length: int, masked_id: int, *, attention_first: bo
     "config_sha256": hashlib.sha256(cfg.to_json_string(use_diff=False).encode()).hexdigest(),
     "layer_types": cfg.layer_types,
     "lru_width": width,
+    "window": cfg.attention_window_size,
+    "prior_input_ids": ids.flip(0).tolist() if reuse else None,
     "input_ids": ids.tolist(),
-    "attention_mask": mask.tolist(),
+    "attention_mask": mask.tolist() if masked_id is not None else None,
     "continuation": output.sequences[:, length:].tolist(),
     "steps": steps,
   }
@@ -850,6 +892,13 @@ if __name__ == "__main__":
     "decode_steps": 2,
     "greedy": {
       "dtype": "torch.float32",
+      "window_profiles": [
+        check_greedy(64, length, pad, attention_first=first, window=6, reuse=reuse)
+        for first in (False, True)
+        for length in (1, 5, 6, 8)
+        for pad in (None, 77)
+        for reuse in (False, True)
+      ],
       "profiles": [
         check_greedy(width, length, pad, attention_first=first)
         for first in (False, True)

@@ -27271,3 +27271,34 @@ and 7.153e-7 respectively. All 48 token choices matched. Checks
 detected a wrong row position, wrong input, missing history, changed
 tail or value, altered logit, altered token and dropped step. This
 covers synthetic greedy selection only.
+
+### T857 results
+
+Repeat [T856](#t856-results) with the same commands. Seventeen
+new cases first failed. Both builds then passed 48 targeted tests
+and reproduced each numerical JSON twice byte for byte. Removing
+`greedy` recovers the T854 numerical data. A fault that shortened
+the same value tensor on both sides failed the independent
+`min(prefix length, window - 1)` shape check.
+
+The 32 new synthetic CPU FP32 profiles cross both layer orders,
+lengths 1, 5, 6 and 8, an explicit mask or no mask argument, and
+fresh or reused generation. Omitted masks use unpadded inputs.
+The explicit mask covers the first floor(length / 2) tokens of
+row two. In the reuse control, run a complete request first with
+both rows reversed, including their masks. Start a new generation
+on the same instance with the original rows and no supplied cache.
+Reference models never see the earlier request.
+
+Per build all 48 fresh steps and 36 reused multi-token steps passed.
+All 12 reused single-token steps matched positions, counters and
+selected tokens but differed on logits and 80 of 96 state tensors.
+The maximum logit errors were 0.130938 with recurrence first and
+0.060189 with attention first. The original attention slot diverged
+only downstream of a recurrent block. The first recurrent tail
+already differed during prefill. In the official recurrent forward
+path a one-column position tensor selects the decode branch, and
+the module keeps its previous convolution samples at unchanged
+batch size. Persistent KV lengths remained capped at five. The
+separate width-48, hidden-64, kernel-two cold-start control still
+raised GemmaColdStartError at one token and passed at two.

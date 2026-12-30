@@ -1065,3 +1065,51 @@ def test_gemma_greedy_fault(monkeypatch, fault, clue):
   monkeypatch.setattr(n, "generate_steps", damaged)
   with pytest.raises(ValueError, match=clue):
     n.check_greedy(64, 6, 77)
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("length", [1, 5, 6, 8])
+@pytest.mark.parametrize("pad", [None, 77])
+def test_gemma_greedy_window(first, length, pad):
+  from gemma_numerics import check_greedy
+
+  fresh, reused = [
+    check_greedy(64, length, pad, attention_first=first, window=6, reuse=repeat)
+    for repeat in (False, True)
+  ]
+  for key in ("input_ids", "attention_mask", "continuation"):
+    assert fresh[key] == reused[key]
+  assert (fresh["attention_mask"] is None) == (pad is None)
+  assert fresh["prior_input_ids"] is None
+  assert reused["prior_input_ids"] == fresh["input_ids"][::-1]
+  for i, (stage, baseline) in enumerate(fresh["steps"].items()):
+    step = reused["steps"][stage]
+    assert step["positions"] == baseline["positions"]
+    assert step["cache_lengths"] == baseline["cache_lengths"]
+    assert step["kv_length"] == baseline["kv_length"] == min(length + i, 5)
+    assert not baseline["mismatches"]
+    if length > 1:
+      assert not step["mismatches"]
+    else:
+      assert "logits" in step["mismatches"]
+      assert "token" not in step["mismatches"]
+      assert "recurrent_3" in step["mismatches"]
+      if not i:
+        assert ("conv_1" if first else "conv_0") in step["mismatches"]
+      assert ("key_2" in step["mismatches"]) is (not first)
+      assert "key_0" not in step["mismatches"]
+
+
+def test_gemma_greedy_window_shared_fault(monkeypatch):
+  import gemma_numerics as n
+
+  states = n.gemma_states
+
+  def truncated(*args):
+    values = states(*args)
+    values["value_2"] = values["value_2"][:, :, 1:]
+    return values
+
+  monkeypatch.setattr(n, "gemma_states", truncated)
+  with pytest.raises(n.NumericalConflict, match="prefill.value_2"):
+    n.check_greedy(64, 8, 77, window=6)

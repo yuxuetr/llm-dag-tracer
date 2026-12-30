@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P573–P577](#p573p577-design-and-acceptance) — **2/5 tasks complete** (T824–T828).
+[P573–P577](#p573p577-design-and-acceptance) — **3/5 tasks complete** (T824–T828).
 
 [P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
@@ -5264,9 +5264,9 @@ per comparison. Leave the T818 external evidence requirements intact.
 
 ## P575 — Locate lower precision drift in the recurrent scan
 
-**Progress** — **0/1 engine tasks complete** (T826). **P1**
+**Progress** — **1/1 engine tasks complete** (T826). **P1**
 
-- [ ] **T826** *(TODO)* T825. Observe the native convolution and scan boundaries. Recompute gates, normalized update, FP32 recurrence and rounded readout with independent controls. Separate errors local to a stage from whole-prefix differences over both decode steps.
+- [x] **T826** *(DONE)* T825. Observe the native convolution and scan boundaries. Recompute gates, normalized update, FP32 recurrence and rounded readout with independent controls. Separate errors local to a stage from whole-prefix differences over both decode steps. — 108 scan replays were exact per build. Measured 324 local differences. [T826](calibration/verification.md#t826-results).
 
 ## P576 — Isolate the effect of masked history
 

@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P585–P589](#p585p589-design-and-acceptance) — **3/5 tasks complete** (T836–T840).
 
-[P590](#p590--require-connected-bias-operands) — **0/1 tasks complete** (T841).
+[P590](#p590--require-connected-bias-operands) — **1/1 tasks complete** (T841).
 
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
@@ -5431,7 +5431,7 @@ No new GraphIR fields, loaders or changes to downstream cards.
 
 ## P590 — Require connected bias operands
 
-**Progress** — **0/1 engine tasks complete** (T841). **P0**
+**Progress** — **1/1 engine tasks complete** (T841). **P0**
 
 Run before T839. On the folded T836 kernel-two graph, removing
 the activation edge to Conv1d still credits 480 traced and 960
@@ -5439,7 +5439,7 @@ expanded bias additions on both builds. Reuse the existing fused
 operator input guard for biased linear and convolution calls
 and addmm. Preserve intact neighbors and existing matrix counters.
 
-- [ ] **T841** *(TODO)* T836. Require bound operands for bias work. Reject missing and duplicate activation edges and absent weights, and replay intact controls.
+- [x] **T841** *(DONE)* T836. Require bound operands for bias work. Reject missing and duplicate activation edges and absent weights, and replay intact controls. — 80 tests passed per build. Removing the T836 convolution edge now removes all 960 expanded additions. [T841](calibration/verification.md#t841-results).
 
 
 ## P588 — Check temporal compute against independent counts

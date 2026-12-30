@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P637–P640](#p637p640-design-and-acceptance) — **2/4 tasks complete** (T888–T891).
+[P637–P640](#p637p640-design-and-acceptance) — **3/4 tasks complete** (T888–T891).
 
 [P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
 
@@ -6054,9 +6054,9 @@ measurements. Preserve both build-specific paths and the T885 outputs.
 
 ## P639 — Check normalization and reduction calls
 
-**Progress** — **0/1 engine tasks complete** (T890). **P0**
+**Progress** — **1/1 engine tasks complete** (T890). **P0**
 
-- [ ] **T890** *(TODO)* T889. Reconcile LayerNorm, powers, reciprocal roots, explicit softmax and reductions with dispatch. Test equal-volume substitutions and missing calls. Distinguish explicit softmax from fused attention. Document count scope and exclusions.
+- [x] **T890** *(DONE)* T889. Reconcile LayerNorm, powers, reciprocal roots, explicit softmax and reductions with dispatch. Test equal-volume substitutions and missing calls. Distinguish explicit softmax from fused attention. Document count scope and exclusions. — Each build matched 50,626 additional calls and rejected 3,192 edits across all monitored operators. [T890](calibration/verification.md#t890-results).
 
 ## P640 — Replay the operator evidence
 

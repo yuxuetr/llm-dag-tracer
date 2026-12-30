@@ -27052,3 +27052,39 @@ reported layers while leaving totals unknown. Both homogeneous
 schedules detect a changed last rate. Omitting vocabulary leaves
 the logits width unknown but still detects a changed token axis.
 Known cache lengths and convolution tails remain checked.
+
+### T852 results
+
+On both T847 builds, run `python tests/check_warnings.py -q tests/test_archive_graphs.py -k gemma`.
+The four omissions and two corrupted original modules failed their
+new assertions before implementation. All passed within 33 targeted
+checks per build. The comparison reuses the original full stack's
+depth, projections, local schedule and convolution and RG-LRU
+ownership checks. A changed last convolution group or output head
+invalidates the reference. A version mismatch cannot yield an
+effective match. The recurrent-only control does not gain attention
+fields when the query head count is absent.
+
+Repeat [T849](#t849-results) with the four dimensions at the
+[T847 values](#t847-results). Run the full declaration, four single
+omissions and the minimal raw input through Rust export. Test both
+source-only and paired graph locks with the same captured reports.
+Each build produced the following results for both lock types.
+
+| Omitted from raw input | Matched effective rows | Unresolved raw trace checks |
+| --- | ---: | --- |
+| None | 7 | None |
+| Vocabulary | 10 | Both logits |
+| Depth | 11 | Cache inputs, outputs and storage |
+| Hidden width | 12 | Cache inputs, outputs and storage |
+| Query head count | 12 | Cache inputs, outputs and storage |
+| All four | 17 | Both logits and all three cache checks |
+
+The default strict request also requires raw depth and hidden width.
+For the minimal input request their effective counterparts to
+isolate the five trace failures. Exploratory checks accepted all
+12 clean reports and rejected 32 individual increments to logits
+width, past or present key width and total bytes per token, even
+when the corresponding raw width was unresolved. Each failure
+identified the affected effective measurement. These are synthetic
+identities. The results do not verify a released checkpoint.

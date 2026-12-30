@@ -1002,6 +1002,18 @@ attention, it also checks head counts, head width and rotary settings.
 matrix additionally requires both runtime paths before confirming
 the effective rotation. A window size supplies no maximum context.
 
+For sparse RecurrentGemma configurations the locked verifier also
+compares affected trace measurements with the full local model.
+A missing vocabulary adds `effective.prefill_output` or
+`effective.decode_output` for each recorded mode after checking
+the embedding table and output head. Missing depth, hidden width
+or active attention head count triggers `effective.cache_input`,
+`effective.cache_output` and `effective.cache_storage` for decode.
+The same port and storage formulas apply to the independent module
+dimensions. These comparisons can expose a contradiction even
+without archived graphs. They leave the original trace checks in
+force, including strict failures for missing raw dimensions.
+
 For Qwen2-Audio text, request `--require-field effective.hidden_size`
 and `--require-field effective.num_hidden_layers` when the nested Qwen2
 declaration omits both. The locked verifier reads width from the input

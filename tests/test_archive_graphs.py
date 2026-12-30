@@ -41,14 +41,10 @@ def causal_capture(cfg, *, cache_len=5):
   item = {
     "id": "text",
     "model_type": cfg["model_type"],
-    "architecture": cfg,
+    "architecture": cfg.copy(),
     "architectures": cfg["architectures"],
     "resolved_class": cfg["architectures"][0],
     "traces": [],
-    "layers": [
-      {"index": i, "stack": "layers", "type": "full_attention", "representative": 0}
-      for i in range(cfg["num_hidden_layers"])
-    ],
   }
   graphs = {}
   for mode in ("decode", "prefill"):
@@ -71,6 +67,11 @@ def causal_capture(cfg, *, cache_len=5):
     )
     item["traces"].append(t)
   lock["graph_sha256"] = {mode: digest(data) for mode, data in graphs.items()}
+  assert g.model.num_hidden_layers is not None
+  item["layers"] = [
+    {"index": i, "stack": "layers", "type": "full_attention", "representative": 0}
+    for i in range(g.model.num_hidden_layers)
+  ]
   summary = g.summary
   assert summary.param_breakdown and summary.buffers
   item["parameters"] = {
@@ -433,8 +434,7 @@ def test_longt5_block_attention_contractions():
     arithmetic.graph_totals(graph)
 
 
-@pytest.mark.parametrize("blocks", [None, ["recurrent"], ["attention"]])
-def test_gemma_locked_defaults(blocks):
+def gemma_capture(blocks=None, drop=None):
   cfg = {
     "model_type": "recurrent_gemma",
     "architectures": ["RecurrentGemmaForCausalLM"],
@@ -447,6 +447,9 @@ def test_gemma_locked_defaults(blocks):
   }
   if blocks:
     cfg.update(block_types=blocks, rms_norm_eps=1e-5)
+  if drop:
+    cfg.update(hidden_size=160, num_attention_heads=10)
+    del cfg[drop]
   raw, doc, lock, graphs = causal_capture(cfg)
   item = doc["components"][0]
   graph = json.loads(graphs["decode"])
@@ -460,6 +463,8 @@ def test_gemma_locked_defaults(blocks):
       if not graph["layer_folding"]["folded"]:
         del item["layers"][index]["representative"]
   arch = item["architecture"]
+  if drop:
+    arch[drop] = graph["model"][drop]
   for key in (
     "activation",
     "norm_eps",
@@ -469,6 +474,13 @@ def test_gemma_locked_defaults(blocks):
     "rope_scaling",
   ):
     arch[key] = graph["model"][key]
+  return raw, doc, lock, graphs
+
+
+@pytest.mark.parametrize("blocks", [None, ["recurrent"], ["attention"]])
+def test_gemma_locked_defaults(blocks):
+  raw, doc, lock, graphs = gemma_capture(blocks)
+  arch = doc["components"][0]["architecture"]
   expected: dict = {"activation": "relu"}
   if not blocks:
     expected.update(norm_eps=0.01)
@@ -506,3 +518,89 @@ def test_gemma_locked_defaults(blocks):
       assert "field:effective.rope_scaling" in check()["failures"]
       del doc["evidence"][pointer]
     assert check()["passed"]
+
+
+@pytest.mark.parametrize(
+  "drop", ["vocab_size", "hidden_size", "num_hidden_layers", "num_attention_heads"]
+)
+def test_gemma_locked_sparse_trace(drop):
+  raw, doc, lock, graphs = gemma_capture(drop=drop)
+  item = doc["components"][0]
+  decode, prompt = item["traces"]
+  assert drop not in json.loads(raw)
+  if drop == "vocab_size":
+    edits = {
+      "prefill_output": (prompt["outputs"][0]["shape"], 2),
+      "decode_output": (decode["outputs"][0]["shape"], 2),
+    }
+    proof = "outputs/0/shape/2"
+  else:
+    # Locate the actual folded attention owner, independently of the recurrent order.
+    key = next(i for i, t in enumerate(decode["outputs"]) if t["name"].startswith("present_key_"))
+    past = next(t for t in decode["inputs"] if t["name"].startswith("past_key_"))
+    edits = {
+      "cache_input": (past["shape"], 3),
+      "cache_output": (decode["outputs"][key]["shape"], 3),
+      "cache_storage": (decode["cache"], "total_bytes_per_token"),
+    }
+    proof = f"outputs/{key}/shape/3"
+  for pair in (None, graphs):
+    bound = lock if pair else {k: v for k, v in lock.items() if k != "graph_sha256"}
+
+    def check(bound=bound, pair=pair):
+      return verify.verify_sources(raw, doc, "text", bound, graphs=pair)
+
+    clean = check()
+    rows = {r["field"]: r for r in clean["rows"]}
+    assert rows[drop]["status"] == "unknown"
+    assert rows["effective." + drop]["status"] == "match"
+    assert verify.evaluate(clean)["passed"]
+    strict = verify.evaluate(clean, strict=True, fields=("effective." + drop,))
+    assert set(strict["failures"]) == {"field:" + k for k in edits}
+    for key, (values, index) in edits.items():
+      assert rows[key]["status"] == "unknown"
+      effective = "effective." + key
+      assert rows[effective]["status"] == "match"
+      assert rows[effective]["source"].startswith("framework_model:")
+      values[index] += 1
+      changed = verify.evaluate(check())
+      assert "field:" + effective in changed["failures"]
+      values[index] -= 1
+    pointer = "/components/0/traces/0/" + proof
+    doc["evidence"][pointer] = {"state": "unknown"}
+    field = "effective.decode_output" if drop == "vocab_size" else "effective.cache_output"
+    assert "field:" + field in verify.evaluate(check(), strict=True)["failures"]
+    del doc["evidence"][pointer]
+    assert check() == clean
+  doc["provenance"]["transformers_version"] = "0.0.0"
+  result = verify.verify_sources(
+    raw, doc, "text", {k: v for k, v in lock.items() if k != "graph_sha256"}
+  )
+  assert not any(
+    r["field"].startswith("effective.") and r["status"] == "match" for r in result["rows"]
+  )
+
+
+def test_gemma_locked_sparse_inactive_heads():
+  raw, doc, lock, graphs = gemma_capture(["recurrent"], drop="num_attention_heads")
+  result = verify.verify_sources(raw, doc, "text", lock, graphs=graphs)
+  assert verify.evaluate(result, strict=True)["passed"]
+  assert not any(
+    r["field"].startswith(("effective.cache_", "effective.num_attention_heads"))
+    for r in result["rows"]
+  )
+
+
+@pytest.mark.parametrize("drop", ["vocab_size", "hidden_size"])
+def test_gemma_sparse_requires_original_modules(drop):
+  from llm_dag_tracer.causal_inventory import full_model
+
+  raw, doc, _, _ = gemma_capture(drop=drop)
+  cfg = json.loads(raw)
+  model = full_model(cfg)
+  if drop == "vocab_size":
+    model.lm_head.weight = model.model.layers[0].temporal_block.linear_x.weight
+  else:
+    model.model.layers[-1].temporal_block.conv_1d.groups = 1
+  rows = verify._effective_causal_rows(model, doc, verify.compare_config(cfg, doc, "text"))
+  assert next(r for r in rows if r["field"] == "effective." + drop)["status"] == "unsupported"

@@ -3746,8 +3746,6 @@ def _mamba_states(model, graph: GraphIR) -> None:
 
 
 def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
-  from torch import nn
-
   cfg = model.config
   layers = model.model.layers
   schedule = cfg.layer_types
@@ -3759,9 +3757,22 @@ def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
     or graph.model.activation != cfg.hidden_activation
   ):
     raise ValueError("wrong RecurrentGemma schedule or dimensions")
+  recurrent = _gemma_state_owners(model)
+  # Compare each original parameter layout with the actual representative.
+  layer_structure(model, graph)
+  for group in graph.layer_folding.mappings:
+    if any(group.archetype != schedule[i] + "|dense" for i in group.original_layer_indices):
+      raise ValueError(f"wrong RecurrentGemma layer type at {group.traced_layer_idx}")
+  return recurrent
+
+
+def _gemma_state_owners(model) -> bool:
+  from torch import nn
+
+  cfg = model.config
   width, heads, kernel = cfg.lru_width, cfg.num_attention_heads, cfg.conv1d_width
   owners = set()
-  for i, (layer, kind) in enumerate(zip(layers, schedule, strict=True)):
+  for i, (layer, kind) in enumerate(zip(model.model.layers, cfg.layer_types, strict=True)):
     block = getattr(layer, "temporal_block", None)
     lru = getattr(block, "rg_lru", None)
     if kind == "sliding_attention":
@@ -3791,11 +3802,6 @@ def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
     ):
       raise ValueError(f"layer {i}: wrong RecurrentGemma convolution or RG-LRU owner")
     owners.update((lru, conv))
-  # Compare each original parameter layout with the actual representative.
-  layer_structure(model, graph)
-  for group in graph.layer_folding.mappings:
-    if any(group.archetype != schedule[i] + "|dense" for i in group.original_layer_indices):
-      raise ValueError(f"wrong RecurrentGemma layer type at {group.traced_layer_idx}")
   return bool(owners)
 
 
@@ -8911,6 +8917,42 @@ def _qwen4_ple_rows(doc: dict, item: dict, scope: dict, index: int) -> list[dict
   return rows
 
 
+def _gemma_trace_defaults(model, doc: dict, gaps: set[str], references: dict) -> list[dict]:
+  """Replay only the affected contracts, without filling in the raw declaration."""
+  logits = "vocab_size" in gaps
+  cache = bool(gaps & {"num_hidden_layers", "hidden_size", "num_attention_heads"})
+  if not logits and not cache:
+    return []
+  dims = {key: row["expected"] for key, row in references.items()}
+  if logits and tuple(model.get_output_embeddings().weight.shape) != (
+    dims["vocab_size"],
+    dims["hidden_size"],
+  ):
+    raise ValueError("wrong RecurrentGemma output head")
+  if cache:
+    _gemma_state_owners(model)
+  cfg = model.config.to_dict()
+  index, item = next((i, c) for i, c in enumerate(doc["components"]) if c["id"] == "text")
+  rows = []
+  for i, trace in enumerate(item["traces"]):
+    path = f"/components/{index}/traces/{i}"
+    if logits:
+      rows.extend(
+        r for r in _causal_rows(doc, trace, path, cfg, "") if r["field"].endswith("_output")
+      )
+    if cache and trace["mode"] == "decode":
+      rows.extend(_cache_rows(doc, cfg, dims, dims["layer_types"], item, trace, path))
+  return [
+    dict(
+      row,
+      field="effective." + row["field"],
+      source=references["hidden_size"]["source"],
+      resolution="framework_default",
+    )
+    for row in rows
+  ]
+
+
 def _effective_causal_rows(model, doc: dict, declarations: list[dict]) -> list[dict]:
   """Keep the declaration unknown when the local implementation supplies the value."""
   family = model.config.model_type
@@ -8950,13 +8992,15 @@ def _effective_causal_rows(model, doc: dict, declarations: list[dict]) -> list[d
   if not gaps:
     return []
   origin = "module" if family in ("lfm2", "lfm2_moe", "rwkv", "olmo") else "framework_default"
+  rows = []
   try:
     references = {r["field"]: r for r in compare_framework_fields(model, doc, "text")}
+    if family == "recurrent_gemma":
+      rows = _gemma_trace_defaults(model, doc, {gap["field"] for gap in gaps}, references)
     reason = "unresolved_framework_field"
   except (ValueError, AttributeError, TypeError, KeyError) as error:
     references = {}
     reason = str(error)
-  rows = []
   for gap in gaps:
     key = gap["field"]
     row = references.get(key)

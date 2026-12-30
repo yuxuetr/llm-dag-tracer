@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P599–P603](#p599p603-design-and-acceptance) — **2/5 tasks complete** (T850–T854).
+[P599–P603](#p599p603-design-and-acceptance) — **3/5 tasks complete** (T850–T854).
 
 [P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
@@ -5586,9 +5586,9 @@ limits and cold-start controls. No new wire format or upstream edits.
 
 ## P601 — Reconcile sparse captures with framework dimensions
 
-**Progress** — **0/1 engine tasks complete** (T852). **P0**
+**Progress** — **1/1 engine tasks complete** (T852). **P0**
 
-- [ ] **T852** *(TODO)* T851. Replay original raw bytes with and without both pinned graphs. Check affected logits, state ports and storage separately against the full local RecurrentGemma model. Require clean controls, single edits and missing evidence. Keep raw strict failures and avoid credit for inactive settings.
+- [x] **T852** *(DONE)* T851. Replay original raw bytes with and without both pinned graphs. Check affected logits, state ports and storage separately against the full local RecurrentGemma model. Require clean controls, single edits and missing evidence. Keep raw strict failures and avoid credit for inactive settings. — Each build accepted 12 clean exploratory replays and detected all 32 edits. Strict raw gaps remain. [T852](calibration/verification.md#t852-results).
 
 ## P602 — Identify native decode position ownership
 

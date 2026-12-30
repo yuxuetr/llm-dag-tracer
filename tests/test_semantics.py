@@ -4919,3 +4919,88 @@ def test_clip_qkv_standalone_rejects_matching_invalid_limits(family):
       if node.op == "aten.clamp_.default":
         node.attrs.update(arg_1=lower, arg_2=str(bad))
     assert check_paths(graph, clip_qkv=bad)["qkv_rope"] == "mismatch"
+
+
+@pytest.mark.parametrize(
+  "dtype,kernel,fold,granularity",
+  [("float32", 4, False, "aten"), ("bfloat16", 2, True, "module"), ("float16", 1, False, "module")],
+)
+def test_gemma_state_paths(dtype, kernel, fold, granularity):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.conv1d_width, cfg.lru_width = kernel, 48
+  graph = trace_model(
+    cfg,
+    mode="decode",
+    batch_size=2,
+    cache_len=5,
+    dtype=dtype,
+    granularity=granularity,
+    fold_layers=fold,
+    enrich=False,
+  )
+  path = "recurrent_gemma_state"
+  assert check_paths(graph).get(path) == "match"
+  assert_renumbering_preserves_paths(graph)
+  slots = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+
+  def local(op):
+    return next(
+      n
+      for n in graph.nodes
+      if n.namespace.startswith("model/layers.0/temporal_block") and n.op == "aten." + op
+    )
+
+  cat = local("cat.default")
+  reset = local("eq.Scalar")
+  state = local("add_.Tensor")
+  out = find(graph, "0.temporal_block.linear_out.weight")
+  read = parent(graph, out)
+  reject_rewire(graph, path, parent(graph, reset), 0, slots["input_ids"])
+  keep = parent(graph, parent(graph, parent(graph, state)))
+  reject_rewire(graph, path, keep, 1, local("bitwise_not.default"))
+  reject_rewire(
+    graph, path, parent(graph, cat, 1), 0, find(graph, "0.temporal_block.linear_y.weight")
+  )
+  reject_rewire(graph, path, state, 1, parent(graph, state))
+  reject_rewire(graph, path, read, 0, parent(graph, read, 1))
+  reject_rewire(graph, path, read, 1, parent(graph, read))
+  reject_rewire(graph, path, local("exp.default"), 0, local("sigmoid.default"))
+  reject_rewire(graph, path, slots["present_conv_0"], 0, slots["past_conv_0"])
+  reject_rewire(graph, path, slots["present_recurrent_0"], 0, slots["past_recurrent_0"])
+  skip = next(n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == out.id)
+  reject_rewire(graph, path, skip, 0, parent(graph, skip, 1))
+  if not fold:
+    past = parent(graph, parent(graph, parent(graph, state), 1))
+    second = next(
+      n
+      for n in graph.nodes
+      if n.namespace == "model/layers.1/temporal_block/rg_lru" and n.op == "aten.eq.Scalar"
+    )
+    reject_rewire(graph, path, second, 0, parent(graph, reset))
+    reject_rewire(graph, path, past, 0, slots["past_recurrent_1"])
+    reject_rewire(graph, path, cat, 0, slots["past_conv_1"])
+    for role in ("conv", "recurrent"):
+      reject_rewire(
+        graph, path, slots[f"present_{role}_1"], 0, parent(graph, slots[f"present_{role}_0"])
+      )
+  for node, key, bad in (
+    (reset, "arg_1", "1"),
+    (local("permute.default"), "arg_1", "[0, 1, 2]"),
+    (parent(graph, slots["present_conv_0"]), "arg_2", "0"),
+    (parent(graph, state, 1), "arg_1", "float16"),
+  ):
+    old = node.attrs[key]
+    node.attrs[key] = bad
+    assert check_paths(graph)[path] == "mismatch"
+    node.attrs[key] = old
+  edge = next(e for e in graph.edges if e.dst_node == cat.id)
+  graph.edges.remove(edge)
+  assert check_paths(graph)[path] == "unsupported"
+  graph.edges.append(edge)
+  assert check_paths(graph)[path] == "match"
+  graph.trace.mode = "prefill"
+  assert check_paths(graph)[path] == "unsupported"

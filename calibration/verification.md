@@ -26125,3 +26125,34 @@ in that directory. Repeating T822 reproduced both files byte for byte.
    builds. This synthetic bias test gives no checkpoint accuracy claim.
 3. Retain [T818's external evidence requirements](#priorities-after-t818)
    for RWKV, FP8 kernels, selection costs and deployment topology.
+
+### T824 results
+
+Use the two T819 environments offline. Run
+`python tests/check_warnings.py -q tests/test_semantics.py -k gemma`.
+The three tests failed before implementation and passed on both builds.
+Ruff and Pyright passed on the changed files. The new
+`check_paths(graph)["recurrent_gemma_state"]` follows decode edges on
+the default tanh GELU lowering. It checks both grouped projections,
+the width-K window and K−1 tail, reset and decay arithmetic, FP32
+update, rounded read, output projection and its reachability from
+logits. FP32 saves from the identity cast. Reduced precision saves
+from the update itself. This checks connectivity on traced blocks.
+It does not certify the entire residual stack or prefill.
+
+For a wider mutation sweep use the T823 four-layer config and batch
+two in FP32 and BF16. Trace ATen unfolded R,A,R,A at K=1 with
+history three and R,R,A,R at K=4 with history six, both width 64.
+Use folded module A,R,A,R at K=2, width 48 and history three. For
+each activation input in a recurrent temporal block or returned
+recurrent/conv port, remove its edge and restore it. Then substitute
+the nearest earlier distinct single-output producer with matching
+shape and dtype, if available, updating both edge and descriptor.
+Exclude output nodes as replacement sources.
+
+Each build matched all six originals, returned unsupported on all
+756 removals and flagged all 708 substitutions. The first sweep
+accepted 20 structural substitutions of equivalent position views
+or complement masks. Tests now require the observed per-owner view
+and the two separate complements. A different compiler lowering may
+need a new check. A graph mismatch alone cannot prove numeric drift.

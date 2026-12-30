@@ -3620,6 +3620,159 @@ class _Paths:
     ):
       raise ValueError("rwkv.blocks.0.pre_ln")
 
+  def recurrent_gemma_state(self, i: int) -> bool | None:
+    """Follow one decode from both histories to the saved states and the temporal read."""
+    src, one, pair = self.source, self.unary, self.binary
+    batch, dtype = self.trace.batch_size, self.model.dtype
+    heads, hidden = self.model.num_attention_heads, self.model.hidden_size
+    if not heads or not hidden or self.model.activation != "gelu_pytorch_tanh":
+      return None
+    base = f"model.layers.{i}.temporal_block."
+
+    def parameter(node, port, name, shape):
+      t = node.inputs[port]
+      if (
+        self.by_weight[base + name] is not node
+        or self.weights[t.weight_id].fqn != base + name
+        or t.shape != shape
+        or t.dtype != dtype
+        or t.role != "weight"
+      ):
+        raise ValueError(name)
+
+    def linear(name, inputs, outputs):
+      node = self._condition_linear(base + name)
+      parameter(node, 1, name + ".weight", [outputs, inputs])
+      parameter(node, 2, name + ".bias", [outputs])
+      self.require_activation(node, [batch, 1, outputs])
+      return node
+
+    def history(role, shape, precision):
+      label = f"{role}_{i}"
+      past = self.state_slot(self.graph, "input", "past_" + label, shape, precision)
+      saved = self.state_slot(self.graph, "output", "present_" + label, shape, precision)
+      return past, src(saved)
+
+    try:
+      conv = self.by_weight[base + "conv_1d.weight"]
+      width, _, kernel = conv.inputs[0].shape
+      if min(width, kernel, heads) < 1 or width % heads or self.trace.seq_len != 1:
+        return False
+      axes = [batch, 1, width]
+      x = linear("linear_x", hidden, width)
+      y = linear("linear_y", hidden, width)
+      out = linear("linear_out", width, hidden)
+      norm = src(x)
+      read, act = pair(src(out), "mul.Tensor")
+      self.require_activation(norm, [batch, 1, hidden])
+      self.require_activation(read, axes)
+      self.require_activation(act, axes)
+      if (
+        src(y) is not norm
+        or norm.namespace != f"model/layers.{i}/temporal_pre_norm"
+        or act.op != "aten.gelu.default"
+        or act.attrs != {"approximate": "'tanh'"}
+        or len(act.inputs) != 1
+        or src(act) is not y
+        or out.id not in self.logits_path
+      ):
+        return False
+
+      past, tail = history("conv", [batch, width, kernel - 1], dtype)
+      window = one(tail, "slice.Tensor", 2, 1, 2**63 - 1)
+      parameter(conv, 0, "conv_1d.weight", [width, 1, kernel])
+      biased = self.by_weight[base + "conv_1d.bias"]
+      parameter(biased, 1, "conv_1d.bias", [width])
+      if (
+        window.op != "aten.cat.default"
+        or window.attrs != {"arg_1": "-1"}
+        or len(window.inputs) != 2
+        or src(window) is not past
+        or one(src(window, 1), "transpose.int", 1, 2) is not x
+        or conv.op != "aten.select.int"
+        or len(conv.inputs) != 1
+        or conv.attrs != {"arg_1": "1", "arg_2": "0"}
+        or biased.op != "aten.add.Tensor"
+        or biased.attrs
+        or len(biased.inputs) != 2
+        or pair(one(src(biased), "sum.dim_IntList", [-1]), "mul.Tensor") != (window, conv)
+      ):
+        return False
+
+      previous, saved = history("recurrent", [batch, width], "float32")
+      update = one(read, "to.dtype", dtype)
+      # A no-op FP32 cast aliases the accumulator. Reduced precision reads cannot feed it.
+      if one(saved, "select.int", 1, -1) is not (read if dtype == "float32" else update):
+        return False
+      carry, drive = pair(update, "add_.Tensor")
+      decay, prior = pair(carry, "mul.Tensor")
+      for node in (update, carry, drive, decay, prior):
+        if (
+          len(node.outputs) != 1
+          or node.outputs[0].shape != axes
+          or node.outputs[0].dtype != "float32"
+        ):
+          return False
+      if (
+        prior.op != "aten.to.dtype_layout"
+        or len(prior.inputs) != 1
+        or prior.attrs != {"dtype": "float32", "layout": "torch.strided", "device": "meta"}
+        or one(src(prior), "unsqueeze.default", 1) is not previous
+      ):
+        return False
+      a, keep = pair(one(decay, "to.dtype", "float32"), "mul.Tensor")
+      gated, scale = pair(one(drive, "to.dtype", "float32"), "mul.Tensor")
+      reset, normalized = pair(one(scale, "to.dtype", dtype), "add.Tensor")
+      mask, gamma = pair(normalized, "mul.Tensor")
+      positions = self.state_slot(self.graph, "input", "position_ids", [batch, 1], "int64")
+      log_a = one(a, "exp.default")
+      square = one(one(gamma, "sqrt.default"), "rsub.Scalar", 1)
+      # The recorded lowering builds both masks separately in this layer.
+      position_view = one(reset, "eq.Scalar", 0)
+      if (
+        position_view.namespace != f"model/layers.{i}/temporal_block/rg_lru"
+        or one(position_view, "unsqueeze.default", 2) is not positions
+        or mask is keep
+        or one(keep, "bitwise_not.default") is not reset
+        or one(mask, "bitwise_not.default") is not reset
+        or one(one(square, "exp.default"), "mul.Tensor", 2) is not log_a
+      ):
+        return False
+      rate, param = pair(log_a, "mul.Tensor")
+      parameter(param, 0, "rg_lru.recurrent_param", [width])
+      filtered, input_gate = pair(gated, "mul.Tensor")
+      if (
+        param.op != "aten.softplus.default"
+        or param.attrs
+        or len(param.inputs) != 1
+        or one(one(filtered, "transpose.int", 1, 2), "unsqueeze.default", -1) is not biased
+      ):
+        return False
+
+      size = width // heads
+      for role, gate in (("input", input_gate), ("recurrent", one(rate, "mul.Tensor", -8.0))):
+        name = f"rg_lru.{role}_gate_"
+        view = one(one(gate, "sigmoid.default"), "reshape.default", axes)
+        mm = one(view, "transpose.int", 0, 1)
+        if mm.op != "aten.baddbmm.default" or mm.attrs or len(mm.inputs) != 3:
+          return False
+        bias = src(mm)
+        parameter(mm, 2, name + "weight", [heads, size, size])
+        parameter(bias, 0, name + "bias", [heads, size])
+        parts = one(src(mm, 1), "permute.default", [1, 0, 2])
+        if (
+          bias.op != "aten.unsqueeze.default"
+          or bias.attrs != {"arg_1": "1"}
+          or len(bias.inputs) != 1
+          or one(parts, "reshape.default", [batch, heads, size]) is not filtered
+        ):
+          return False
+      return True
+    except (KeyError, IndexError):
+      return None
+    except ValueError:
+      return False
+
   def rwkv_state(self, graph: GraphIR, i: int) -> bool | None:
     """RWKV writes two shifts and three accumulator planes through selected views."""
     if self.model.hidden_size is None:
@@ -6443,7 +6596,7 @@ def check_paths(
   bias = list(t5_self)
   if t5_self and not long_encoder and t5_config is not None:
     bias.append(paths.t5_bias(t5_config))
-  return {
+  results = {
     "t5_block": _status([paths.t5_block(t5_config)]) if t5_self else "unsupported",
     "relative_position_bias": _status(bias) if t5_config is not None else "unsupported",
     "pre_norm_residual": _status(
@@ -6521,3 +6674,10 @@ def check_paths(
     ),
     "qkv_rope": qkv_status,
   }
+  if family == "recurrent_gemma":
+    results["recurrent_gemma_state"] = _status(
+      paths.recurrent_gemma_state(m.traced_layer_idx)
+      for m in graph.layer_folding.mappings
+      if graph.trace.mode == "decode" and m.archetype.startswith("linear_attention|")
+    )
+  return results

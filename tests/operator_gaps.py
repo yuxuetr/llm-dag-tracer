@@ -396,6 +396,7 @@ _FULL_CALLS = (
 def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
   """Compare original calls, including multiple selections by the same router."""
   origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
+  parameters = {w.id: w for w in graph.weights if w.kind == "param"}
   expected = Counter()
   for node in graph.nodes:
     op = _DISPATCH.get(node.op, node.op)
@@ -424,10 +425,21 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
     inputs = [(tuple(t.shape), t.dtype) for t in node.inputs]
     attrs = node.attrs.copy()
     if op in _BIAS_CALLS.values():
+      scope = node.namespace.replace("/", ".")
       if node.op in _BIAS_CALLS:
         if attrs.pop("aten_op", None) != op:
           raise ValueError(f"wrong bias operator at {node.id}")
+        scope = f"{scope}.{node.label}" if scope else node.label
         owners = [f"{owner}/{node.label}" if owner else node.label for owner in owners]
+      # The representative and each original layer have different absolute paths.
+      param = parameters.get(node.inputs[2].weight_id or "")
+      prefix = scope + "." if scope else ""
+      if param is None or node.inputs[2].role != "weight":
+        raise ValueError(f"missing bias at {scope} for {node.id}")
+      paths = [p for p in (param.fqn, *param.tied_aliases) if p.startswith(prefix)]
+      if not paths:
+        raise ValueError(f"wrong bias at {scope} for {node.id}")
+      attrs["bias_parameter"] = paths[0].removeprefix(prefix)
       # The entire convolution result receives bias, even if the caller crops it.
       inputs.extend((tuple(t.shape), t.dtype) for t in node.outputs)
       if op == "aten.conv1d.default":
@@ -472,10 +484,15 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
     if bias is None:
       return
     owner = max(counter.mod_tracker.parents, key=len)
+    module = model.get_submodule(owner.partition(".")[2])
+    # Functional Mamba convolutions run on the parent and read a child's bias.
+    path = next((name for name, p in module.named_parameters() if p is bias), None)
+    if path is None:
+      raise ValueError(f"unregistered bias at {owner} for {op}")
     tensors = tuple(
       (tuple(t.shape), str(t.dtype).removeprefix("torch.")) for t in (input, weight, bias, output)
     )
-    attrs = {}
+    attrs = {"bias_parameter": path}
     if op == "aten.conv1d.default":
       for i, value in enumerate((stride, padding, dilation), 3):
         attrs[f"arg_{i}"] = str([value] if isinstance(value, int) else list(value))

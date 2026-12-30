@@ -28668,3 +28668,49 @@ scan comparisons within tolerance and 108 lower precision ones
 outside it. Run `shasum -a 256 --check SHA256SUMS` in the ignored
 `out/verification-matrix/t896` directory to check the 12 files,
 including per-request operators and their matrix digests.
+
+### T897 results
+
+The [T896 swaps](#t896-results) failed to raise in all four
+regression cases per build. The two unchanged convolution
+geometry controls still caught the padding and dilation edits.
+The replay copies the model, so test overrides use partial
+application to retain references to the copied parameters.
+
+For a biased functional call, find the argument by object identity
+among parameters registered under the active module. Compare its
+relative name to the parameter referenced by the graph, resolving
+the representative namespace and leaf label before expanding
+the layer. This admits the root head, folded projections and
+the parent calling its child's convolution. An unregistered bias
+or missing parameter reference fails. This check covers direct
+bias parameters. It makes no claim about weight views, numerical
+values or arbitrary transformed bias tensors.
+
+Both builds replayed 138 public paths. In each mode 1,849 calls
+used `bias` and 476 used `conv1d.bias`. The 200,721 original
+signatures matched T896 after removing the new internal bias
+path. The compute export and the [T896](#t896-results) operator
+totals reproduced byte for byte. Remove the third operand's
+weight ID at each of 274 biased graph sites, then separately
+change its parameter path. Both builds rejected all 548 edits,
+plus all 8,892 previous controls. Every restored path matched.
+
+With the 173 matrix tests replacing the T896 group of 171,
+the combined passing IDs exactly match the 4,337 collected
+tests per build. Ruff and both Pyright runs passed. The Rust
+code, public schemas and [open checks](#t891-results) are unchanged.
+
+#### Priorities after T897
+
+1. Test equal-shape substitutions of projection **weights** in the
+   original forward, including bias-free and tied projections.
+   Check direct object identity only where independently supported.
+   Probe Mamba convolution views and RWKV rescaling separately.
+2. Check whether equal-size operands from a different producer
+   can evade the existing residual and rotary wiring checks.
+   Keep occurrence counts and tensor provenance distinct.
+3. Revisit the 36 opaque cost fields only with independent kernel
+   evidence. New pinned headers or authoritative position limits
+   warrant a fresh field comparison. Preserve the unresolved
+   numerical and checkpoint differences until then.

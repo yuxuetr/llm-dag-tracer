@@ -3005,6 +3005,8 @@ def test_full_binary_complex_rotation():
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 def test_full_linear_bias(capture, mode):  # noqa: F811
+  from functools import partial
+
   import torch
 
   raw, _, _, graphs = capture
@@ -3018,14 +3020,21 @@ def test_full_linear_bias(capture, mode):  # noqa: F811
   query.forward = lambda x: torch.nn.functional.linear(x, query.weight, None)
   with pytest.raises(ValueError, match=r"layers\.1.*q_proj.*linear"):
     matrix.expanded_products(model, graph)
-  query.forward = lambda x: torch.nn.functional.linear(
-    input=x, weight=query.weight, bias=query.bias
-  )
+  # Partial keeps the references tied to the parameters when replay copies the model.
+  linear = torch.nn.functional.linear
+  query.forward = partial(linear, weight=query.weight, bias=query.bias)
   assert matrix.expanded_products(model, graph) == clean
-  attn.o_proj.forward = lambda x: torch.nn.functional.linear(x, attn.o_proj.weight, query.bias)
+  attn.o_proj.forward = partial(linear, weight=attn.o_proj.weight, bias=query.bias)
   with pytest.raises(ValueError, match=r"layers\.1.*o_proj.*linear"):
     matrix.expanded_products(model, graph)
   del attn.o_proj.forward, query.forward
+  key, value = attn.k_proj, attn.v_proj
+  assert key.bias.shape == value.bias.shape and key.bias is not value.bias
+  key.forward = partial(linear, weight=key.weight, bias=value.bias)
+  value.forward = partial(linear, weight=value.weight, bias=key.bias)
+  with pytest.raises(ValueError, match=r"bias.*layers\.1.*k_proj"):
+    matrix.expanded_products(model, graph)
+  del key.forward, value.forward
   site = next(n for n in graph.nodes if n.label == "q_proj")
   shape = site.outputs[0].shape
   shape[-2], shape[-1] = shape[-1], shape[-2]
@@ -3037,6 +3046,8 @@ def test_full_linear_bias(capture, mode):  # noqa: F811
 
 @pytest.mark.parametrize("fold", [False, True])
 def test_full_conv_bias(fold):
+  from functools import partial
+
   import torch
   from recurrent_numerics import tiny_config
 
@@ -3059,10 +3070,10 @@ def test_full_conv_bias(fold):
   with pytest.raises(ValueError, match=r"layers\.3.*conv_1d.*conv1d"):
     matrix.expanded_products(model, graph)
   # Preserve the padded width of six, hence all products and bias additions.
-  conv.forward = lambda x: torch.conv1d(
-    x, conv.weight, conv.bias, padding=3, dilation=2, groups=conv.groups
+  conv.forward = partial(
+    torch.conv1d, weight=conv.weight, bias=conv.bias, padding=3, dilation=2, groups=conv.groups
   )
-  with pytest.raises(ValueError, match=r"layers\.3.*conv_1d.*conv1d"):
+  with pytest.raises(ValueError, match=r"full-depth.*layers\.3.*conv_1d.*conv1d"):
     matrix.expanded_products(model, graph)
   del conv.forward
   assert matrix.expanded_products(model, graph) == clean
@@ -3122,4 +3133,24 @@ def test_full_clamp_bounds():
   with pytest.raises(ValueError, match="mamba.*clamp"):
     matrix.expanded_products(model, graph)
   bounds.attrs["arg_2"] = "inf"
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_conv_bias_owner(mode):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("bamba")
+  model = matrix.full_model(dict(cfg.to_dict(), architectures=["BambaForCausalLM"]))
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, fold_layers=False, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  left, right = [n.inputs[2] for n in graph.nodes if n.op == "aten.conv1d.default"]
+  assert left.shape == right.shape and left.weight_id != right.weight_id
+  a, b = left.weight_id, right.weight_id
+  for left.weight_id, right.weight_id in ((b, a), (None, b)):
+    with pytest.raises(ValueError, match="bias.*layers.0.*mamba"):
+      matrix.expanded_products(model, graph)
+  left.weight_id, right.weight_id = a, b
   assert matrix.expanded_products(model, graph) == clean

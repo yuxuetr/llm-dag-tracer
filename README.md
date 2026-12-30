@@ -1629,7 +1629,9 @@ Explicit softmax is checked after its input cast. Mask additions
 and softmax inside fused attention stay in the SDPA reference.
 The [bias check](calibration/verification.md#t893-results) observes
 functional linear and Conv1d with their actual operands and full
-output shapes before cropping. It counts bias separately from MACs.
+output shapes before cropping. It [matches the registered bias](calibration/verification.md#t897-results)
+by its path within the original module, including a child convolution
+called by its parent. It counts bias separately from MACs.
 Scalar-base powers, floating clamps and elementwise maxima have
 [function or comparison counts](calibration/verification.md#t895-results)
 even when their explicit scalar FLOP entries are zero.
@@ -1640,6 +1642,11 @@ so the measured call includes first-use setup. RWKV weight divisions
 are checked separately and excluded from request arithmetic.
 The replay checks call counts without observing expert IDs, input
 values or kernel instructions.
+
+The [69 public pairs](calibration/verification.md#t896-results)
+reproduced every recorded explicit scalar subtotal in both builds.
+This result covers those requests only. Conditional work remains
+bounded and the cost of opaque kernels remains unknown.
 
 To [rebuild all native fields](calibration/verification.md#t879-results)
 without a baseline matrix, use the original graph directory, matching

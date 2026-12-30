@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P573–P577](#p573p577-design-and-acceptance) — **0/5 tasks complete** (T824–T828).
+
 [P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
@@ -5229,6 +5231,54 @@ until a changed implementation or independent observations are available.
 **Progress** — **1/1 engine tasks complete** (T823). **P1**
 
 - [x] **T823** *(DONE)* T819–T822. Recheck real Rust exports, earlier matrices, both Python environments and the warning guard. Record reproducible results, scope and next actions without changing public denominators. — 3,958 Python and 93 Rust tests passed per build. Both matrix and compute files matched T817. [T823](calibration/verification.md#t823-results).
+
+## P573–P577 design and acceptance
+
+At T823 both builds return 22 unsupported paths for each of six
+RecurrentGemma decodes. A position tensor can be replaced by token
+IDs and layer histories can be crossed without changing any port
+dimensions. The FP32 export selects its accumulator after an identity
+cast, while BF16 selects before rounding. Validate the actual edges
+of the recorded decode using the existing GraphIR reader. Compare
+folded owners with all original modules separately. Leave prefill,
+unrecognized lowerings and absent evidence unverified. No new protocol
+or credit for cached public reports.
+
+T822 also found 108 lower precision disagreements with FP64 and a
+padding effect even with zero IDs when one projection bias changed.
+Measure local rounding separately from accumulated differences. Keep
+the T822 tolerance and synthetic CPU scope. Use one controlled change
+per comparison. Leave the T818 external evidence requirements intact.
+
+## P573 — Trace both RecurrentGemma decode state updates
+
+**Progress** — **0/1 engine tasks complete** (T824). **P0**
+
+- [ ] **T824** *(TODO)* T823. Follow convolution history, grouped gates, reset positions, FP32 update, returned states and logits on module and ATen exports. Test identical-shape substitutions, missing links, renumbering, mixed precision and an empty convolution tail.
+
+## P574 — Verify each original temporal owner
+
+**Progress** — **0/1 engine tasks complete** (T825). **P0**
+
+- [ ] **T825** *(TODO)* T824. Bind the observed path to the full model schedule, recurrent widths, head groups and kernel. Reject missing representatives, wrong original modules and malformed mappings. Keep attention-only and prefill cases separate.
+
+## P575 — Locate lower precision drift in the recurrent scan
+
+**Progress** — **0/1 engine tasks complete** (T826). **P1**
+
+- [ ] **T826** *(TODO)* T825. Observe the native convolution and scan boundaries. Recompute gates, normalized update, FP32 recurrence and rounded readout with independent controls. Separate errors local to a stage from whole-prefix differences over both decode steps.
+
+## P576 — Isolate the effect of masked history
+
+**Progress** — **0/1 engine tasks complete** (T827). **P1**
+
+- [ ] **T827** *(TODO)* T826. Isolate the zero-pad projection bias with fresh unpadded rows and a convolution-tail control. Check unaffected rows and repeated requests. Keep the masked-ID and explicit-position counterexamples.
+
+## P577 — Reconcile graph and numerical verification
+
+**Progress** — **0/1 engine tasks complete** (T828). **P1**
+
+- [ ] **T828** *(TODO)* T824–T827. Recheck both framework builds, archived matrix and compute reports, Rust interoperability and warning guard. Document commands, scope limits, outstanding evidence and next priorities.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

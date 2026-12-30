@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P568–P572](#p568p572-design-and-acceptance) — **0/5 tasks complete** (T819–T823).
+
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
 [P562–P566](#p562p566-design-and-acceptance) — **5/5 tasks complete** (T813–T817).
@@ -5177,6 +5179,56 @@ A trusted baseline is still needed to detect replacement of the actual
 observation by a plausible value.
 
 - [x] **T818** *(DONE)* T817. Preserve the batch-one match, expose both batch conflicts and reject false promotions in filtered queries. Exercise dtype, missing vocabulary, source, axis and request edits in both environments. — Rejected 56 edits per build across four matrices and retained both native mismatches. [T818](calibration/verification.md#t818-results).
+
+## P568–P572 design and acceptance
+
+With both Transformers builds at T818, a four-head RG-LRU accepts
+63 channels at ingestion and then fails to reshape 504 elements.
+A two-row decode accepts floating positions and silently broadcasts
+a single row. On the T815 seed with three left pads in row two,
+default and per-row positions differ by 0.0404 on real FP32 logits.
+Explicit zero padding agrees with an unpadded row within 4e-7, but
+replacing hidden pads by ID 77 changes real logits by 0.238. A BF16
+step differs from a fresh prefix by up to 0.015625.
+
+Use the official local config defaults and the active schedule. Keep
+the existing prefill signature and measure its implicit positions
+separately. Audit the recurrent math directly from block inputs and
+weights. Keep same-path export checks strict and quantify drift from
+FP64 and fresh prefixes separately. Do not infer masking equivalence,
+change the framework or promote synthetic tests to release evidence.
+Retain the T818 RWKV conflicts, compute scopes and deployment limits
+until a changed implementation or independent observations are available.
+
+## P568 — Validate active RecurrentGemma groups
+
+**Progress** — **0/1 engine tasks complete** (T819). **P0**
+
+- [ ] **T819** *(TODO)* T818. Check effective RG-LRU and KV grouping before loading, tracing or comparing. Cover defaults, truncated patterns, inactive widths and invalid divisors against native execution.
+
+## P569 — Require one decode position per row
+
+**Progress** — **0/1 engine tasks complete** (T820). **P0**
+
+- [ ] **T820** *(TODO)* T819. Match RecurrentGemma position inputs to the declared integer tensor. Exercise broadcast, dtype, missing and distinct row values. Check the causal reader against edited axes and preserve dynamic evidence.
+
+## P570 — Recompute the recurrent block token by token
+
+**Progress** — **0/1 engine tasks complete** (T821). **P0**
+
+- [ ] **T821** *(TODO)* T820. Independently evaluate depthwise convolution, grouped gates, resets, accumulator and output in FP64. Verify tails and updates over prefill and two steps, including unequal widths and damaged or absent states.
+
+## P571 — Separate padding and precision effects from export errors
+
+**Progress** — **0/1 engine tasks complete** (T822). **P1**
+
+- [ ] **T822** *(TODO)* T821. Compare FP32, FP16 and BF16 CPU exports with same-path native outputs and all states. Audit each temporal block against the scan. Measure default versus explicit positions, fresh prefixes, unpadded rows and a masked token substitution independently.
+
+## P572 — Reconcile both builds and publish the measurement limits
+
+**Progress** — **0/1 engine tasks complete** (T823). **P1**
+
+- [ ] **T823** *(TODO)* T819–T822. Recheck real Rust exports, earlier matrices, both Python environments and the warning guard. Record reproducible results, scope and next actions without changing public denominators.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

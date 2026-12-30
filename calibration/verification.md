@@ -26465,3 +26465,90 @@ T833 tolerance. The second step uses histories returned by the
 first. This corrects the tracer wrapper only. Direct framework
 calls constructing an attention mask on a linear-only cache can
 still raise the original error.
+
+### T834 results
+
+Use Python 3.12.9, torch 2.15.0, diffusers 0.43.0 and the two
+[T828](#t828-results) Transformers builds. The local source checkout
+remained clean at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Use offline mode and one CPU thread. No pretrained weights or
+remote code are needed.
+
+**Graph edits.** Use the T830 substitution and deletion procedure
+on the same six T824 decodes per build. For `attention_geometry`
+visit the SDPA mask input and its ancestors plus the two returned
+KV slices and their output ports. Both builds rejected 250 of 250
+deletions and 156 of 174 replacements. Inspect the 18 accepted pairs
+on each build. All have equal operator names, attributes and input
+descriptors. Each graph had one pair of identical single-position
+ranges and two pairs of scalar boolean ones created from the same
+query. These are equivalent sources. The check does not require
+a particular node ID.
+
+For `normalization_paths` visit the embedding multiply, final norm
+and all activation inputs in layers outside the temporal block.
+The lock rejected all 737 replacements and 764 deletions. Source
+rejected all 691 replacements and 718 deletions. The lock has
+46 extra reference inputs to type-as casts across these graphs.
+All restored graphs passed both checks.
+
+**Interoperability.** Repeat the [T823 exports](#t823-results).
+On each prefill and decode graph also check GQA, the normalization
+calls, the tied output and Q/K/V paths. The recurrent path applies
+only to decode. All six pairs per build passed. The Python reader
+detected all 288 changed ports, 72 missing ports, 30 storage edits
+and 36 position changes or omissions in the Rust reports.
+
+Repeat with four recurrent-only layers, FP32 and BF16. Use 64
+channels, kernel four, history six unfolded and 48 channels, kernel
+two, history three folded. Neither attention check gets a positive
+verdict. All four export pairs per build passed the same strict
+report checks. Fixed bytes per sequence were 4,096 and 1,536 in
+FP32 and 2,560 and 1,152 in BF16. The reader also identified all
+160 changed ports, 40 missing ports, 20 storage edits and 24 position
+changes or omissions. All 40 restored ports matched. GraphIR and
+Model Evidence formats are unchanged.
+
+**Offline regression.** Repeat the [T823 groups](#t823-results).
+Each build passed 773 architecture, 648 inventory, 1,250 path,
+981 verification, 33 decoder and 330 generation tests. The loopback
+Gloo test skipped in the sandbox and passed separately on both
+builds. All 4,015 distinct passed IDs matched collection exactly
+once. The warning guard accepted the same 17 tensor assignments
+and one legacy weight norm warning. Pyright passed on src and tests
+in both builds. Ruff lint and format passed on 106 files. Rust CLI
+and PyO3 regression passed 93 tests per build with the T823 macOS
+SDK discovery warnings.
+
+Repeat [T817](#t817-results) on the frozen T773 inputs. The matrix
+and compute reports match T828 byte for byte and public summaries
+match T773. The 69 native passes still have 5,197 verified of 5,673
+applicable cells. Of 476 open cells, 450 concern compute. Six more
+public releases remain blocked. Zero of 75 have every applicable
+cell verified. The synthetic checks here do not change that count.
+
+Two T833 numerical runs produced identical JSON per build, including
+the original 114 exact export comparisons. All 54 FP32 scan checks
+still passed. All 108 reduced precision comparisons still exceeded
+the FP32 tolerance. In `out/verification-matrix/t834` run
+`shasum -a 256 --check SHA256SUMS` for the six local reports.
+
+#### Priorities after T834
+
+1. Check prefill recurrence directly. In the folded alternating
+   BF16 prefill from T823, redirect the input of the transpose
+   before the depthwise convolution from linear X to linear Y.
+   Independently redirect the source of the second RG-LRU
+   `copy_` to the first readout. Update port descriptors and
+   edges together. On both builds attention, residual and output
+   checks still pass these changes. Recurrent geometry returns
+   no prefill verdict. Require independent verification of the
+   convolution, grouped gates, implicit positions, FP32 carry,
+   every destination token and the buffer read by the temporal
+   projection. Check length one separately from the unrolled scan.
+2. Extend T833 to reduced precision with local comparisons of
+   rotation, cached history and grouped attention under the same
+   mask. Report differences against FP64 separately from replay
+   against the exact native path. Do not relax the FP32 tolerances.
+3. Keep the [external evidence requirements](#priorities-after-t818)
+   for RWKV, compute, topology and input-dependent FP8 execution.

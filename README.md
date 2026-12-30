@@ -395,8 +395,22 @@ stacks have no such result. This covers the observed tanh GELU
 lowering. For both modes, `verify.output_projection(model, graph)`
 checks the [final RMSNorm and capped logits](calibration/verification.md#t829-results).
 It returns whether the embedding and head share weights and raises
-on disagreement. Attention KV routing and the full residual chain
-still need separate verification.
+on disagreement.
+
+Use these complementary RecurrentGemma checks for prefill and decode.
+Pass the original full-depth causal meta model to the `verify` functions.
+
+| Check | Successful result and scope |
+| --- | --- |
+| [`check_paths(graph)["qkv_rope"]`](calibration/verification.md#t830-results) | `match` for local Q/K/V, partial rotation, ordered cache reads and context layout in the traced attention blocks |
+| [`verify.attention_geometry(model, graph)`](calibration/verification.md#t831-results) | `mha`, `gqa` or `mqa` after checking original modules, frequency grids, SDPA scale, sliding mask and the exact KV tails returned by decode |
+| [`verify.normalization_paths(model, graph)`](calibration/verification.md#t832-results) | Counts of original norm modules and traced calls after checking embedding scaling, offset RMSNorm, both residuals and the tanh GELU gated MLP through the final norm |
+
+For [recurrent-only decode](calibration/verification.md#t835-results),
+the wrapper still requires the full mask extent when a mask is
+provided. No attention layer consumes it. The attention checks
+return `unsupported` and `None` respectively. The internal recurrent
+scan in a prefill graph remains outside these checks.
 
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).
@@ -1837,6 +1851,11 @@ FP32, FP16 and BF16.
 ```sh
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/gemma_numerics.py > gemma.json
 ```
+
+`sliding_attention` contains a separate [first-block FP32 check](calibration/verification.md#t833-results).
+For each KV head count and prefix length, inspect the mask, retained
+keys and values, attention output and second residual against a
+full-prefix FP64 calculation. All inputs and parameters are synthetic.
 
 `export_max_absolute_errors` compares each program with the native
 call using the same inputs. The initial decode histories come from

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P637–P640](#p637p640-design-and-acceptance) — **0/4 tasks complete** (T888–T891).
+
 [P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
 
 [P635](#p635--verify-public-request-and-logits-ports) — **1/1 tasks complete** (T886).
@@ -6017,3 +6019,47 @@ map. Distinguishing equal-shaped parameter layouts still needs
 the original graphs and official model.
 
 - [x] **T887** *(DONE)* T886. Apply layer checks to filtered public representative queries. Verify shared layer type, dense owner order, both folding flags, original depth and identity when unfolded. Recheck prior matrices, edits and restored results. — Each build preserved all 69 maps and rejected 690 edits per matrix. All 4,312 distinct Python tests passed. [T887](calibration/verification.md#t887-results).
+
+
+## P637–P640 design and acceptance
+
+At f83e42b the two offline builds have no new pinned headers or
+position limits for the eight local gaps checked in T885. On rows
+01, 12 and 15, adding a repeat at one activation, normalization
+or selector site passed all 16 trials per build after recalculating
+the graph subtotals. Row 01 prefill gained 196,608 SiLU FLOPs.
+The graph and its recount share the same multiplicities.
+
+Reuse the full-depth dispatch observation in T756. Match a multiset
+of actual calls against each original owner expanded from the verified
+layer schedule. Include shapes, effective dtypes and cost-relevant
+arguments. Reject missing and extra calls even when totals balance.
+Keep setup outside the measured forward. There is no new protocol,
+second forward, change to the MAC convention or promotion of partial
+coverage. In particular, 3,031 expanded opaque calls do not disclose
+kernel FLOPs. Only revisit those costs with independent per-kernel
+measurements. Preserve both build-specific paths and the T885 outputs.
+
+## P637 — Check routed and indexed calls
+
+**Progress** — **0/1 engine tasks complete** (T888). **P0**
+
+- [ ] **T888** *(TODO)* T887. Resolve the 44 LFM2 MoE selector dtype differences. Check top-k, searchsorted and indexed writes against actual full-depth calls in both modes. Exercise owner, repeat, argument, operand and missing-call controls while keeping the conditional checks.
+
+## P638 — Count explicit functions on original layers
+
+**Progress** — **0/1 engine tasks complete** (T889). **P0**
+
+- [ ] **T889** *(TODO)* T888. Check SiLU, GELU, ReLU, sigmoid, tanh and explicit rotary and exponential calls against full execution. Reject changed modes and late-layer omissions. Require the original owner multiplicity on all expanded scalar subtotals, including work outside the stack.
+
+## P639 — Check normalization and reduction calls
+
+**Progress** — **0/1 engine tasks complete** (T890). **P0**
+
+- [ ] **T890** *(TODO)* T889. Reconcile LayerNorm, powers, reciprocal roots, explicit softmax and reductions with dispatch. Test equal-volume substitutions and missing calls. Distinguish explicit softmax from fused attention. Document count scope and exclusions.
+
+## P640 — Replay the operator evidence
+
+**Progress** — **0/1 engine tasks complete** (T891). **P1**
+
+- [ ] **T891** *(TODO)* T888–T890. Replay all 138 public requests in both builds. Reconcile actual and expected call counts, altered and restored evidence, historical matrix and compute exports, Python and Rust regressions and remaining gaps.

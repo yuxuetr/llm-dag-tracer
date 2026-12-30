@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P562–P566](#p562p566-design-and-acceptance) — **1/5 tasks complete** (T813–T817).
+[P562–P566](#p562p566-design-and-acceptance) — **2/5 tasks complete** (T813–T817).
 
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
@@ -5139,9 +5139,9 @@ deployment evidence or an actual kernel is available.
 
 ## P563 — Bind RecurrentGemma state to its real owners
 
-**Progress** — **0/1 engine tasks complete** (T814). **P0**
+**Progress** — **1/1 engine tasks complete** (T814). **P0**
 
-- [ ] **T814** *(TODO)* T813. Trace the convolution tail and FP32 state as distinct ports. Require actual updates and restore module state after successful and failed calls. Check prefill, mixed precision, batch and window boundaries.
+- [x] **T814** *(DONE)* T813. Trace the convolution tail and FP32 state as distinct ports. Require actual updates and restore module state after successful and failed calls. Check prefill, mixed precision, batch and window boundaries. — Verified distinct histories and FP32 states with 366 passes and no warnings per build. [T814](calibration/verification.md#t814-results).
 
 ## P564 — Compare RecurrentGemma steps with independent prefixes
 

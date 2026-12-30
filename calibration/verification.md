@@ -26638,3 +26638,16 @@ All 378 comparisons exceeded the T833 pointwise FP32 threshold
 on at least one element. Exact replay supports the recorded path
 at its own precision. It gives no FP64 accuracy guarantee. These
 are synthetic first-block observations with no pretrained weights.
+
+### T841 results
+
+Run `python tests/check_warnings.py -q tests/test_operator_work.py`.
+Both module and ATen controls initially counted a disconnected
+biased projection. Both builds now pass all 80 tests. Delete the
+activation edge to the folded T836 FP32 kernel-two Conv1d. The
+operator report now returns `unknown` with no traced or expanded
+addition count. The expanded subtotal drops by 960 and restoring
+the edge restores the entire report. Linear, Conv1d and addmm
+require unique connected activation inputs and matching lifted
+operands. This checks immediate operands only. The full path still
+requires independent semantic verification.

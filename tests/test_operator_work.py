@@ -1135,6 +1135,55 @@ def projections(request):
   )
 
 
+@pytest.mark.parametrize("granularity", ["module", "aten"])
+def test_bias_work_requires_bound_inputs(granularity):
+  class Biased(torch.nn.Module):
+    def __init__(self):
+      super().__init__()
+      self.proj = torch.nn.Linear(3, 4)
+      self.conv = torch.nn.Conv1d(4, 4, 2, groups=4, padding=1)
+
+    def forward(self, x, bias, w):
+      return self.conv(self.proj(x).T.unsqueeze(0)), torch.addmm(bias, x, w)
+
+  with torch.device("meta"):
+    graph = trace_nn_module(
+      Biased().eval(),
+      (torch.ones(5, 3), torch.ones(4), torch.ones(3, 4)),
+      model_id="bias",
+      granularity=granularity,
+    )
+  original = verify.operator_work(graph)
+  assert original["expanded_subtotal"] == 20 + 24 + 20
+  assert len(original["rows"]) == 3
+
+  def rejected(index):
+    report = verify.operator_work(graph)
+    row = report["rows"][index]
+    assert row["status"] == "unknown"
+    assert row["expanded_flops"] is row["traced_flops"] is None
+    assert report["expanded_subtotal"] == 64 - original["rows"][index]["expanded_flops"]
+    report["rows"][index] = original["rows"][index]
+    assert report["rows"] == original["rows"]
+
+  for index, row in enumerate(original["rows"]):
+    node = next(n for n in graph.nodes if n.id == row["node_id"])
+    for port, tensor in enumerate(node.inputs):
+      if tensor.role == "weight":
+        weight = next(w for w in graph.weights if w.id == tensor.weight_id)
+        graph.weights.remove(weight)
+        rejected(index)
+        graph.weights.append(weight)
+      else:
+        edge = next(e for e in graph.edges if e.dst_node == node.id and e.dst_port == port)
+        graph.edges.remove(edge)
+        rejected(index)
+        graph.edges.extend([edge, edge])
+        rejected(index)
+        graph.edges.pop()
+    assert verify.operator_work(graph) == original
+
+
 def test_linear_bias_counts_only_additions(projections):
   before = projections.model_dump_json()
   work = verify.operator_work(projections)

@@ -8183,6 +8183,16 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
   from llm_dag_tracer.schema import tensor_numel
 
   operations = arithmetic.ELEMENTWISE
+  require_inputs = arithmetic.BIASED | {
+    "aten.layer_norm.default",
+    "aten.softmax.int",
+    "aten.gelu.default",
+    "aten.silu.default",
+    "aten.sigmoid.default",
+    "aten.relu.default",
+    "aten.tanh.default",
+    "aten.softplus.default",
+  }
   if not elementwise_only:
     operations = (
       set(arithmetic.BINARY)
@@ -8218,17 +8228,7 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
         result = "unverified_compaction"
     else:
       result = arithmetic.count(node, destination=destination)
-      if isinstance(result, tuple) and node.op in (
-        "aten.baddbmm.default",
-        "aten.layer_norm.default",
-        "aten.softmax.int",
-        "aten.gelu.default",
-        "aten.silu.default",
-        "aten.sigmoid.default",
-        "aten.relu.default",
-        "aten.tanh.default",
-        "aten.softplus.default",
-      ):
+      if isinstance(result, tuple) and node.op in require_inputs:
         if paths is None:
           paths = _Paths(graph)
         if not _bound_operator_inputs(paths, node):

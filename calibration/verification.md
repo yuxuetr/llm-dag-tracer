@@ -27389,3 +27389,106 @@ restricted reference. Missing scores, a dtype change and edits to
 two non-winning entries were detected. All 40 earlier profiles
 retained their prior measurements. The new score checks cover this
 fixed deterministic policy only.
+
+### T860 results
+
+**Environment and reproducibility.** Each offline build used Python
+3.12.9, Torch 2.15.0 and Diffusers 0.43.0. Transformers was either
+5.26.0 or 5.28.0.dev0 from the clean local checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All counts below are
+per build. Repeating [T845](#t845-results) found no RecurrentGemma
+release in the 20 original and 56 expansion pins, 85 readable Hub
+configs, 56 mirrored configs or three fixtures. The sets overlap.
+One Hub configuration remained unreadable. No weights were downloaded
+and no remote code was executed.
+
+**Numerical evidence.** Run the [T856 command](#t856-results) twice.
+The final JSON matched byte for byte. Of 42 synthetic greedy requests,
+the 40 [earlier profiles](#t857-results) retained their prior results.
+Of 126 steps, only the 12 reused single-token steps had numerical
+differences outside tolerance. The two [EOS controls](#t862-results)
+changed the winning token only at prefill in the second row.
+All 114 export comparisons remained exact. All 54 FP32 scan checks
+met the FP32 tolerance. All 108 reduced precision scan checks still
+exceeded it. The separate 270 [odd-grid checks](#t861-results)
+were reproducible.
+
+**Isolation experiment.** Use `timing_inputs(64, 1, None, first, 6)`
+for each layer order, keep the first input column and call
+`generate_steps` under no_grad without a mask. Compare two copies.
+Prime one with reversed rows as in T857. On a separate copy for
+each control, zero only the indicated tensors between requests.
+Count out-of-tolerance comparisons against fresh generation over
+eight states and raw logits at three steps. Positions, cache lengths
+and token choices agreed throughout.
+
+| Cleared on the disposable instance | Recurrent first / 27 | Attention first / 27 |
+| --- | ---: | ---: |
+| Nothing | 26 | 20 |
+| All RG-LRU states | 26 | 20 |
+| First recurrent convolution tail | 20 | 14 |
+| All recurrent convolution tails | 0 | 0 |
+| Both sets of states | 0 | 0 |
+
+Clearing all tails restored exact values for these inputs. The
+experiment changes only in-memory test copies. Production replay
+and the official implementation are unchanged.
+
+**Early stopping probe.** Use the first six columns from
+`timing_inputs(64, 6, 77, first, 6)` and pass the matching mask.
+Override EOS with ID 87, the observed prefill winner of row one.
+Generate up to three tokens on fresh copies with output scores
+and logits enabled. With minimum zero the rows returned [87,0,0]
+and [57,57,57]. With minimum three the first row repeated 98 or 60
+depending on layer order. Row two was unchanged. This experiment
+does not verify histories after individual rows finish.
+
+**Source and graph checks.** The [T852](#t852-results) Rust exports
+and source comparisons reproduced the T854 sparse reports exactly.
+The [grouped cases](#t859-results) at head widths 12 and 14 passed
+20 exploratory comparisons and detected 60 edits across both lock
+modes. The 12 T847 export pairs passed all 256 runtime checks. The
+older controls again detected 448 port edits, 112 missing states,
+50 storage edits and 60 position edits or omissions.
+
+**Frozen public scope.** The [T817 commands](#t817-results) on
+the frozen T773 inputs reproduced T854 matrices and compute reports
+byte for byte. The public summaries still matched T773. Exclude
+one gated release. No synthetic result contributes to these counts.
+
+| Scope | Verified | Applicable |
+| --- | ---: | ---: |
+| All public releases | 5,300 | 6,296 |
+| Native passes | 5,197 | 5,673 |
+| Releases with every applicable field verified | 0 | 75 |
+
+The [six native blockers](#t854-results) are unchanged. Of the 476
+open cells among 69 native passes, 414 are partial compute results,
+36 have unknown kernel costs, 19 concern checkpoint evidence, five
+lack Mamba-family context bounds and two are RWKV logits mismatches.
+All 36 opaque profiles include topk, two also include searchsorted
+and one includes index_put_. None has a measured FLOP count.
+
+**Regression.** The union of passing IDs from [T823 groups](#t823-results)
+matched all 4,173 collected Python tests, including the separate
+two-rank Gloo run. After T862 the complete 203-case recurrent file
+superseded its previous 197 cases. The warning guard accepted 18
+reviewed warnings. Pyright on src and tests passed in both builds.
+Ruff lint and format passed across 106 files. All 93 offline Rust
+CLI and PyO3 tests passed with the existing macOS SDK warnings.
+Run `shasum -a 256 --check SHA256SUMS` under the ignored local
+directory `out/verification-matrix/t860` to verify all 16 reports.
+
+#### Priorities after T860
+
+1. Use the mixed EOS probe to check per-row completion, padding,
+   score processing and the remaining live row against an independent
+   prefix. Cover early batch termination and a minimum shorter than
+   the horizon. Keep raw logits and processed scores separate.
+2. Turn the convolution isolation experiment into repeatable controls.
+   Test a batch-size change and a one-token request after a long
+   prefill. Keep the width-48 cold start separate from stale history.
+3. Revisit public fields when new immutable references or backend
+   measurements arrive. Require kernel identity, version, dtype,
+   input and shapes for opaque work. Preserve the [T818 limits](#priorities-after-t818)
+   on FP8, deployment evidence and RWKV.

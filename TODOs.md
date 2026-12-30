@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P599–P603](#p599p603-design-and-acceptance) — **0/5 tasks complete** (T850–T854).
+[P599–P603](#p599p603-design-and-acceptance) — **1/5 tasks complete** (T850–T854).
 
 [P592–P596](#p592p596-design-and-acceptance) — **5/5 tasks complete** (T843–T847).
 
@@ -5574,9 +5574,9 @@ limits and cold-start controls. No new wire format or upstream edits.
 
 ## P599 — Respect evidence on causal trace descendants
 
-**Progress** — **0/1 engine tasks complete** (T850). **P0**
+**Progress** — **1/1 engine tasks complete** (T850). **P0**
 
-- [ ] **T850** *(TODO)* T847. Check individual port names, types, shapes, axes and storage entries, including original layer indices. Test inherited proof, explicit missing proof, adjacent conflicts and exact restoration.
+- [x] **T850** *(DONE)* T847. Check individual port names, types, shapes, axes and storage entries, including original layer indices. Test inherited proof, explicit missing proof, adjacent conflicts and exact restoration. — Both builds passed 57 checks, including ten new evidence controls. [T850](calibration/verification.md#t850-results).
 
 ## P600 — Preserve partial cache comparisons
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P585–P589](#p585p589-design-and-acceptance) — **4/5 tasks complete** (T836–T840).
+[P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
 [P590](#p590--require-connected-bias-operands) — **1/1 tasks complete** (T841).
 
@@ -5466,6 +5466,6 @@ Keep native initialization failures separate from supplied history.
 
 ## P589 — Reconcile prefill and precision evidence
 
-**Progress** — **0/1 engine tasks complete** (T840). **P1**
+**Progress** — **1/1 engine tasks complete** (T840). **P1**
 
-- [ ] **T840** *(TODO)* T836–T839. Recheck both framework builds, T834 edits, Python and Rust interoperability and archived public matrix and compute reports. Record reproducible scope, outstanding evidence and next priorities.
+- [x] **T840** *(DONE)* T836–T839. Recheck both framework builds, T834 edits, Python and Rust interoperability and archived public matrix and compute reports. Record reproducible scope, outstanding evidence and next priorities. — Each build passed 4,053 Python and 93 Rust tests. All archived public runtime rows and T834 compute results remain unchanged. [T840](calibration/verification.md#t840-results).

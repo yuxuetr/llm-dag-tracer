@@ -28602,3 +28602,69 @@ Row 15 (DeepSeek-V3.2) has an additional 61 int32 clamp calls in
 each mode on 5.26.0. The 5.28.0.dev0 graph and original forward
 have no such calls. Neither contributes floating comparisons.
 Keep this version difference separate from the floating totals.
+
+### T896 results
+
+Repeat the [T817 offline commands](#t817-results) with the
+[T893 environments](#t893-results). Use the original T891 pairs
+and compare only within a build. Recalculate the [T891 formulas](#t891-results)
+on the operands entering `_check_full_calls`, including broadcast
+dimensions and the [T892 complex convention](#t892-results).
+Add the [bias](#t893-results), [remaining arithmetic](#t894-results)
+and [function](#t895-results) terms. Group by repository, revision,
+graph digest, mode and overload. Compare `square` combined with
+`pow.Tensor_Scalar`, since both lower to that overload.
+
+For comparisons, count a maximum reduction or explicit softmax
+of width W as W−1 comparisons per row. Count one per element for
+ReLU, elementwise maximum and the softplus threshold. Keep the
+conditional function and addition bounds outside the explicit
+subtotal. Compare the complete `other` dictionary per request.
+Check RWKV setup by divisor and exclude it from request arithmetic.
+
+| Per build across 69 pairs | Prefill | Decode |
+| --- | ---: | ---: |
+| All monitored calls, including setup | 109,054 | 91,667 |
+| Request and overload pairs | 735 | 724 |
+| Explicit arithmetic groups, including zero entries | 703 | 691 |
+| Matching / recorded explicit scalar FLOPs | 6,924,067,080 / 6,924,067,080 | 1,190,005,889 / 1,190,005,889 |
+| Other function counts, including negation | 1,272,981,256 | 259,274,523 |
+| Comparisons | 21,989,304 | 3,510,583 |
+
+For each of the 1,459 request and overload pairs, change one graph
+operator, owner or repeat count separately. Independently remove,
+duplicate or change one observed call. Both builds rejected all
+8,754 edits and the 138 [equal-cost substitutions](#t892-results).
+Each restored pair matched. This verifies the explicit terms for
+the archived requests. It gives no FLOP value for the 3,031 opaque
+calls or unobserved backend work.
+
+**Additional control.** On a two-layer Qwen2, swap the last key and
+value biases passed to functional linear, leaving both registered
+parameters in place. Both modes in both builds accepted the swapped
+calls. Shape, dtype, geometric cost and multiplicity were identical.
+On an unfolded Bamba graph, swapping convolution bias references
+between layers 0 and 2 also passed both modes on both builds.
+In the 23 public pairs with bias, all 4,650 biased calls per build
+used the registered bias object. None of the 952
+convolution weights had direct object identity. Mamba passes
+the weight through squeeze and unsqueeze. A bias identity check
+can be tightened independently of weight identity.
+
+**Reproduction.** Both matrices, native-only rebuilds, historical
+deltas, Gemma controls and compute exports matched T891 byte for
+byte. The only T773 difference remains the LFM2 `/tie_embedding`
+comparison. The [476 open checks](#t891-results) remain open.
+Among the 69 native passes, 5,197 of 5,673 applicable fields are
+verified. Across all 75 public releases, 5,300 of 6,296 are verified
+and zero releases have complete coverage. No new pinned headers
+or missing position limits were available in the two offline caches.
+
+Each build passed all 4,335 collected Python tests exactly once,
+including two-rank Gloo, and 93 Rust tests. Ruff and both Pyright
+runs passed. The warning guard accepted 18 reviewed warnings.
+Existing SDK discovery warnings remain. Gemma still has 54 FP32
+scan comparisons within tolerance and 108 lower precision ones
+outside it. Run `shasum -a 256 --check SHA256SUMS` in the ignored
+`out/verification-matrix/t896` directory to check the 12 files,
+including per-request operators and their matrix digests.

@@ -27765,3 +27765,32 @@ live-row replays differed by at most 4.769e-7. The controls detected
 a truncated or extra step, substituting the other valid EOS, a
 missing key, a damaged convolution in the finished row and an
 altered live logit. No public request was added.
+
+### T874 results
+
+At 146f1a6 the [T813](#t813-results) reader accepted coordinated
+edits to both comparison values in every one of 138 public profiles
+per build. The strict field query accepted a complete or arbitrary
+coverage label and one or a floating-point two as FLOPs per MAC.
+Run `python tests/check_warnings.py -q tests/test_verification_matrix.py -k 'filtered_compute or filtered_complete_compute or verified_flops or matrix_views'`.
+Five new tests failed before implementation. Three also exposed an
+expanded total below the traced total. All ten selected tests passed
+after the changes.
+
+Recheck the unit, GraphIR source, pointer and derived evidence for
+each convention. Complete coverage and either verified product need
+both totals in the same request and trace with no opaque sites.
+Each repeat is positive, so the expanded counter cannot be smaller.
+A verified partial or unknown classification still leaves the cost
+unresolved. No backend counts are inferred.
+
+For each T773, T867 and freshly replayed T873 matrix, query
+`compute.coverage` and `compute.flops_per_mac` individually as in
+T813. The 276 clean queries passed per matrix. Both values were
+changed together as above. Also change the source, pointer and
+evidence locator separately. All 1,380 edits failed. For each of
+36 opaque requests, change the label to complete, remove the partial
+reasons and promote both totals. All 108 filtered queries for the
+label and either total failed. Restoring the inputs reproduced every
+original view on both builds. Fully consistent substitutions still
+need trusted inputs or graph replay for detection.

@@ -1255,6 +1255,90 @@ def mixed_matrix():
   }
 
 
+def measured_compute(key, value, unit, kind, locator):
+  pointer = "/components/0/traces/1/compute/" + key
+  source = {"kind": kind, "locator": locator}
+  doc = {"evidence": {pointer: {"state": "known", "sources": [source]}}}
+  check = matrix._row(doc, key, pointer, value, value, "GraphIR", unit)
+  return matrix.cell(doc, "text", "compute", [check], profile={"mode": "prefill"})
+
+
+@pytest.mark.parametrize(
+  "field,value,unit,locator,bad",
+  [
+    ("coverage", "partial", "coverage", "nodes.flops", ["complete", "invented", 1]),
+    ("flops_per_mac", 2, "FLOPs/MAC", "two_flops_per_mac", [1, 2.0, True]),
+  ],
+)
+def test_filtered_compute_conventions(field, value, unit, locator, bad):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  row = measured_compute(field, value, unit, "derived", locator)
+  partial = measured_compute("traced_flops", 64, "FLOPs", "graph", "summary")
+  partial.update(status="partial", reason="recorded_products_only")
+  case["cells"] = [row, partial]
+  options: dict = {"model": case["repo"], "field": field, "require_field": ["compute." + field]}
+  assert not view(data, **options)["failures"]
+  proof = row["comparisons"][0]
+  for edit in (
+    *[{"expected": v, "observed": v} for v in bad],
+    {"pointer": "/elsewhere/" + field},
+    {"source": "config"},
+    {"evidence": {"state": "known", "sources": [{"kind": "graph", "locator": "summary"}]}},
+  ):
+    row["comparisons"] = [dict(proof, **edit)]
+    with pytest.raises(ValueError, match="/cases/0/cells/0"):
+      view(data, **options)
+  row["comparisons"] = [proof, proof]
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **options)
+  row["comparisons"] = [proof]
+  assert not view(data, **options)["failures"]
+  if field == "coverage":
+    case["cells"] = [measured_compute(field, "unknown", unit, "derived", locator)]
+    assert not view(data, **options)["failures"]
+
+
+@pytest.mark.parametrize("field", ["coverage", "traced_flops", "full_flops"])
+def test_filtered_complete_compute_needs_both_totals(field):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  coverage = measured_compute("coverage", "complete", "coverage", "derived", "nodes.flops")
+  traced = measured_compute("traced_flops", 64, "FLOPs", "graph", "summary")
+  full = measured_compute("full_flops", 128, "FLOPs", "graph", "summary")
+  selected = full if field == "full_flops" else traced
+  other = traced if selected is full else full
+  options: dict = {"model": case["repo"], "field": field, "require_field": ["compute." + field]}
+  for hidden in (
+    [],
+    [other, other],
+    [dict(other, status="partial", reason="recorded_products_only")],
+    [dict(other, component="vision")],
+    [dict(other, profile={"mode": "decode"})],
+    [dict(other, comparisons=[])],
+    [other, dict(other, field="opaque_flops", status="unknown")],
+  ):
+    case["cells"] = [coverage, selected, *hidden]
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **options)
+  case["cells"] = [coverage, selected, other]
+  assert not view(data, **options)["failures"]
+  # Every expanded operation contributes at least one traced instance.
+  full["comparisons"][0].update(expected=63, observed=63)
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **options)
+  full["comparisons"][0].update(expected=128, observed=128)
+  coverage["comparisons"][0].update(expected="partial", observed="partial")
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **options)
+  coverage["comparisons"][0].update(expected="complete", observed="complete")
+  assert not view(data, **options)["failures"]
+
+
 @pytest.mark.parametrize("field", ["traced_flops", "full_flops", "scalar_flops", "opaque_flops"])
 def test_verified_flops_need_matching_complete_coverage(field):
   from matrix_report import view
@@ -1262,16 +1346,11 @@ def test_verified_flops_need_matching_complete_coverage(field):
   data = mixed_matrix()
   case = data["cases"][0]
   path = "/components/0/traces/1/compute/"
-
-  def measured(key, value, unit, kind, locator):
-    source = {"kind": kind, "locator": locator}
-    doc = {"evidence": {path + key: {"state": "known", "sources": [source]}}}
-    check = matrix._row(doc, key, path + key, value, value, "GraphIR", unit)
-    return matrix.cell(doc, "text", "compute", [check], profile={"mode": "prefill"})
-
-  product = measured(field, 1024, "FLOPs", "graph", "summary")
-  coverage = measured("coverage", "complete", "coverage", "derived", "nodes.flops")
-  case["cells"] = [product, coverage]
+  product = measured_compute(field, 1024, "FLOPs", "graph", "summary")
+  sibling = "traced_flops" if field == "full_flops" else "full_flops"
+  other = measured_compute(sibling, 1024, "FLOPs", "graph", "summary")
+  coverage = measured_compute("coverage", "complete", "coverage", "derived", "nodes.flops")
+  case["cells"] = [product, coverage, other]
   options: dict = {"model": case["repo"], "field": field, "require_field": ["compute." + field]}
 
   def reject():
@@ -1294,13 +1373,13 @@ def test_verified_flops_need_matching_complete_coverage(field):
     [dict(coverage, component="vision")],
     [dict(coverage, profile={"mode": "decode"})],
     [dict(coverage, comparisons=[])],
-    [measured("coverage", "partial", "coverage", "derived", "nodes.flops")],
-    [measured("coverage", "complete", "coverage", "graph", "summary")],
+    [measured_compute("coverage", "partial", "coverage", "derived", "nodes.flops")],
+    [measured_compute("coverage", "complete", "coverage", "graph", "summary")],
     [coverage, dict(product, field="opaque_flops", status="unknown")],
   ):
-    case["cells"] = [product, *rows]
+    case["cells"] = [product, other, *rows]
     reject()
-  case["cells"] = [product, coverage]
+  case["cells"] = [product, coverage, other]
   for row in (coverage, product):
     check = row["comparisons"][0]
     for edit in ({"pointer": path.replace("/1/", "/0/") + row["field"]}, {"source": "config"}):

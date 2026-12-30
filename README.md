@@ -1233,10 +1233,14 @@ Use `--cohort public` to count pinned releases separately from fixtures.
 Fractions apply only to selected cells. Empty scopes return null.
 The reader checks the values, types, units and source records behind
 each selected verified cell. A stale match fails with its matrix pointer.
-A [complete FLOPs claim](calibration/verification.md#t813-results)
-requires matching graph coverage for the same component, request and
-trace. This check still applies to queries that select only one FLOPs
-field. Use the graph replay below to recompute individual subtotals.
+A verified `compute.coverage` cell confirms the reported classification.
+Inspect its value with `--details`. Both `partial` and `unknown` leave
+total work unresolved. The [reader](calibration/verification.md#t874-results)
+requires a `complete` label, both product totals and no opaque sites
+for the same component, request and trace before accepting a complete
+FLOPs claim. A single-field query still checks that evidence. For
+`compute.flops_per_mac` the verified convention is two FLOPs per MAC.
+Use the graph replay below to recompute individual subtotals.
 
 For [checkpoint matches](calibration/verification.md#t812-results)
 the digest and shard count must agree with the embedded inventory.

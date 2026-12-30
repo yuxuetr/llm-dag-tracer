@@ -190,50 +190,66 @@ def backed_checkpoint(case: dict, row: dict) -> bool:
   )
 
 
-def complete_flops(case: dict, row: dict) -> bool:
-  # Only the two GraphIR product totals can be complete in v1. Inspect the
-  # whole request even when the query hides coverage and unsupported kernels.
+def backed_compute(case: dict, row: dict) -> bool:
+  """Recheck the v1 counting conventions even on a single-field query."""
   field = row["field"]
-  if (
-    field not in ("full_flops", "traced_flops")
-    or row.get("reason")
-    or row["unit"] != "FLOPs"
-    or len(row["comparisons"]) != 1
-  ):
+  if field not in ("coverage", "flops_per_mac", "traced_flops", "full_flops"):
+    # Scalar subtotals and opaque sites have no complete v1 counter.
+    return not field.endswith("_flops")
+  pointer = row["comparisons"][0]["pointer"]
+  if not re.fullmatch(r"/components/\d+/traces/\d+/compute/" + field, pointer):
     return False
-  check = row["comparisons"][0]
-  pointer = check["pointer"]
-  if (
-    type(check["observed"]) is not int
-    or not 0 <= check["observed"] < 2**64
-    or check["source"] != "GraphIR"
-    or {"kind": "graph", "locator": "summary"} not in check["evidence"]["sources"]
-    or not re.fullmatch(r"/components/\d+/traces/\d+/compute/" + field, pointer)
-  ):
+  path = pointer.removesuffix(field)
+
+  def backed(cell, unit, kind, locator):
+    checks = cell.get("comparisons")
+    return (
+      cell["status"] == "verified"
+      and not cell.get("reason")
+      and cell.get("unit") == unit
+      and isinstance(checks, list)
+      and len(checks) == 1
+      and backed_match(cell, checks[0])
+      and checks[0]["pointer"] == path + cell["field"]
+      and checks[0]["source"] == "GraphIR"
+      and {"kind": kind, "locator": locator} in checks[0]["evidence"]["sources"]
+    )
+
+  if field == "flops_per_mac":
+    return backed(row, "FLOPs/MAC", "derived", "two_flops_per_mac") and _same_value(
+      row["comparisons"][0]["observed"], 2, ""
+    )
+
+  # A filter must not hide an opaque site, a duplicate or a partial total.
+  peers = {}
+  for cell in case["cells"]:
+    key = cell["field"]
+    if (
+      cell["group"] == "compute"
+      and key in ("coverage", "traced_flops", "full_flops", "opaque_flops")
+      and cell["component"] == row["component"]
+      and canonical(cell["profile"]) == canonical(row["profile"])
+    ):
+      if key in peers:
+        return False
+      peers[key] = cell
+  label = peers.pop("coverage", None)
+  if not label or not backed(label, "coverage", "derived", "nodes.flops"):
     return False
-  rows = [
-    r
-    for r in case["cells"]
-    if r["group"] == "compute"
-    and r["field"] in ("coverage", "opaque_flops")
-    and r["component"] == row["component"]
-    and canonical(r["profile"]) == canonical(row["profile"])
-  ]
-  if len(rows) != 1 or rows[0]["field"] != "coverage":
+  coverage = label["comparisons"][0]["observed"]
+  if coverage in ("partial", "unknown"):
+    return field == "coverage" and all(c["status"] != "verified" for c in peers.values())
+  if coverage != "complete" or peers.keys() != {"traced_flops", "full_flops"}:
     return False
-  coverage = rows[0]
-  proof = coverage.get("comparisons")
-  return (
-    coverage["status"] == "verified"
-    and coverage.get("unit") == "coverage"
-    and isinstance(proof, list)
-    and len(proof) == 1
-    and backed_match(coverage, proof[0])
-    and proof[0]["observed"] == "complete"
-    and proof[0]["pointer"] == pointer.removesuffix(field) + "coverage"
-    and proof[0]["source"] == "GraphIR"
-    and {"kind": "derived", "locator": "nodes.flops"} in proof[0]["evidence"]["sources"]
-  )
+  totals = {}
+  for key, cell in peers.items():
+    if not backed(cell, "FLOPs", "graph", "summary"):
+      return False
+    value = cell["comparisons"][0]["observed"]
+    if type(value) is not int or not 0 <= value < 2**64:
+      return False
+    totals[key] = value
+  return totals["full_flops"] >= totals["traced_flops"]
 
 
 def matches(scope: dict, profile: dict) -> bool:
@@ -442,11 +458,7 @@ def view(
           and row["field"] == "logits_shape"
           and not backed_logits_shape(case, row)
         )
-        or (
-          row["group"] == "compute"
-          and row["field"].endswith("_flops")
-          and not complete_flops(case, row)
-        )
+        or (row["group"] == "compute" and not backed_compute(case, row))
       ):
         raise ValueError(f"missing or conflicting evidence at /cases/{i}/cells/{j}")
       selected.append(row)

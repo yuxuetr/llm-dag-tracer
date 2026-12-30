@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P579–P583](#p579p583-design-and-acceptance) — **0/5 tasks complete** (T830–T834).
+
 [P578](#p578--check-recurrentgemma-final-normalization-and-capped-logits) — **1/1 tasks complete** (T829).
 
 [P573–P577](#p573p577-design-and-acceptance) — **5/5 tasks complete** (T824–T828).
@@ -5316,3 +5318,55 @@ This is independent of the remaining attention and residual work.
 - **Single-file `.safetensors` without `config.json` / `model_index.json`** (ComfyUI / Civitai checkpoints): inspectable only via raw header stats; no heuristic graph guessing.
 - **Standalone custom TTS/audio scripts lacking unified `config.json`** (e.g. CosyVoice, F5-TTS, Fish-Speech, IndexTTS): re-evaluate if upstream merges into `transformers` or `diffusers`.
 - **JAX/Flax-only embodied repos** (native OpenPI JAX, Octo): incompatible with PyTorch `torch.export`; re-evaluate when standard PyTorch `lerobot` or `transformers` ports ship.
+
+
+## P579–P583 design and acceptance
+
+At T829 the six T824 decode graphs per build receive no attention
+verdict. Swapping a past key for the same layer's value at concatenation
+still passes all available checks. Each official attention block owns
+its rotary buffer and uses a biased output projection. The shared
+GraphIR has no independent window declaration. Check positional
+provenance and current Q/K/V in the graph, then bind window length,
+retention, mask and all original owners to the full official model.
+Reuse the existing SDPA and rotary checks. Keep recurrent-only and
+attention-only cases separate and require no new protocol fields.
+
+For a window of six and absolute history of eight, attention sees
+indices three through eight and retains four through eight. Exercise
+short and saturated history, batch-specific positions, component
+substitutions and missing evidence. Test the residuals independently
+of attention and recurrence internals. Use synthetic CPU values to
+cross-check the attention calculation. Keep prefill recurrence and
+the T818 external evidence requirements open. No public matrix credit
+from synthetic graphs.
+
+## P579 — Verify RecurrentGemma rotary and projection paths
+
+**Progress** — **0/1 engine tasks complete** (T830). **P0**
+
+- [ ] **T830** *(TODO)* T829. Follow each observed attention layer from its local Q/K/V projections and position source through partial RoPE, ordered history concatenation and repeated heads to the output projection. Check both modes, missing links, swapped operands and folded coverage.
+
+## P580 — Check sliding attention against the full model
+
+**Progress** — **0/1 engine tasks complete** (T831). **P0**
+
+- [ ] **T831** *(TODO)* T830. Verify all original attention owners, rotary buffers and independent grid, head grouping, scale, causal mask offsets and retained KV updates. Check MHA, GQA and MQA, crossed histories, window limits and inactive layers.
+
+## P581 — Follow both RecurrentGemma residuals
+
+**Progress** — **0/1 engine tasks complete** (T832). **P0**
+
+- [ ] **T832** *(TODO)* T831. Verify the embedding scale path, temporal and channel offset RMSNorm, temporal handoffs, gated MLP and both residual joins through the final norm. Exercise wrong branches and missing sites in prefill and decode.
+
+## P582 — Cross-check numerical sliding attention
+
+**Progress** — **0/1 engine tasks complete** (T833). **P1**
+
+- [ ] **T833** *(TODO)* T831–T832. Compare an official CPU attention call with independent rotary, mask, grouped attention, output and cache calculations. Include padding, window rollover, differing positions and single-fault controls. State the numerical scope.
+
+## P583 — Reconcile attention and residual evidence
+
+**Progress** — **0/1 engine tasks complete** (T834). **P1**
+
+- [ ] **T834** *(TODO)* T830–T833. Recheck both framework builds, graph mutations, archived matrices, interoperability and adjacent families. Document commands, scope, remaining risks and next priorities.

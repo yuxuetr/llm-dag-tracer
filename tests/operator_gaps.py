@@ -344,6 +344,40 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
   return dict(totals)
 
 
+_CONDITIONAL = {"aten.softplus.default", "aten.scatter_add_.default"}
+_FULL_CALLS = _CONDITIONAL | {
+  "aten.topk.default",
+  "aten.searchsorted.Tensor",
+  "aten.index_put_.default",
+}
+
+
+def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
+  """Compare original calls, including multiple selections by the same router."""
+  origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
+  expected = Counter()
+  for node in graph.nodes:
+    if node.kind != "op" or node.op not in _FULL_CALLS:
+      continue
+    if node.op == "aten.scatter_add_.default" and not node.outputs[0].dtype.startswith(
+      ("float", "bfloat")
+    ):
+      continue
+    layer = match_folded_layer_namespace(node.namespace)
+    if not layer or not node.repeat_count or node.repeat_count != len(origins.get(layer[0], [])):
+      raise ValueError(f"wrong repeat or owner for {node.op} at {node.id}")
+    idx, prefix, _ = layer
+    inputs = tuple((tuple(t.shape), t.dtype) for t in node.inputs)
+    for i in origins[idx]:
+      owner = prefix.rpartition(".")[0] + f".{i}" + node.namespace.removeprefix(prefix)
+      name = root + "." + owner.replace("/", ".")
+      expected[name, node.op, inputs, tuple(sorted(node.attrs.items()))] += 1
+  if observed != expected:
+    bad = next(iter((expected - observed) or (observed - expected)))
+    kind = "conditional" if bad[1] in _CONDITIONAL else "full-depth"
+    raise ValueError(f"wrong {kind} call at {bad}")
+
+
 def _full_products(model, graph: GraphIR) -> dict[str, int]:
   """Execute the full official stack. Do not charge history generation to decode."""
   from copy import deepcopy
@@ -353,26 +387,37 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
   from torch.utils._python_dispatch import TorchDispatchMode
   from torch.utils.flop_counter import FlopCounterMode
 
+  from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
+
   observed = Counter()
 
-  class ConditionalCalls(TorchDispatchMode):
+  class FullCalls(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-      if func == torch.ops.aten.softplus.default or (
-        func == torch.ops.aten.scatter_add_.default and args[0].is_floating_point()
+      op = str(func)
+      # The integer scatter for indexer ranks is a different operation.
+      if op in _FULL_CALLS and not (
+        op == "aten.scatter_add_.default" and not args[0].is_floating_point()
       ):
-        # The integer scatter for indexer ranks is a different operation.
         owner = max(counter.mod_tracker.parents, key=len)
-        tensor = args[0] if func == torch.ops.aten.softplus.default else args[3]
-        attrs = tuple(
-          (f"arg_{i}", str(v)) for i, v in enumerate(args[1:], 1) if not isinstance(v, torch.Tensor)
-        )
-        observed[owner, str(func), tuple(tensor.shape), str(tensor.dtype), attrs] += 1
+        operands = args
+        if op == "aten.index_put_.default":
+          operands = (args[0], *args[1], *args[2:])
+        inputs = []
+        attrs = {k: str(v) for k, v in (kwargs or {}).items()}
+        for i, value in enumerate(operands):
+          if isinstance(value, torch.Tensor):
+            inputs.append((tuple(value.shape), str(value.dtype).removeprefix("torch.")))
+          else:
+            attrs[f"arg_{i}"] = str(value)
+        observed[owner, op, tuple(inputs), tuple(sorted(attrs.items()))] += 1
       return func(*args, **(kwargs or {}))
 
   batch, length = graph.trace.batch_size, graph.trace.seq_len
   decode = graph.trace.mode == "decode"
   with torch.device("meta"), torch.no_grad():
-    model = deepcopy(model).requires_grad_(False).eval().to(dtype=getattr(torch, graph.model.dtype))
+    model = deepcopy(model).requires_grad_(False).eval()
+    # LFM2 MoE keeps its selection bias in FP32 even for BF16 projections.
+    _cast_floating_params_inplace(model, getattr(torch, graph.model.dtype))
     if graph.model.num_experts:
       model.config._experts_implementation = "batched_mm"
     ids = torch.ones((batch, length), dtype=torch.long)
@@ -413,44 +458,11 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
         if model.config.model_type not in ("mamba", "falcon_mamba"):
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.
-    with _compiling_state_context(), FlopCounterMode(display=False) as counter, ConditionalCalls():
+    with _compiling_state_context(), FlopCounterMode(display=False) as counter, FullCalls():
       output = model(input_ids=ids, use_cache=decode, **kwargs)
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")
-  expected = Counter()
-  origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
-  for node in graph.nodes:
-    if node.op == "aten.softplus.default":
-      port = 0
-    elif node.op == "aten.scatter_add_.default" and node.outputs[0].dtype.startswith(
-      ("float", "bfloat")
-    ):
-      port = 2
-    else:
-      continue
-    layer = match_folded_layer_namespace(node.namespace)
-    if (
-      not layer
-      or len(node.inputs) != port + 1
-      or not node.repeat_count
-      or node.repeat_count != len(origins.get(layer[0], []))
-    ):
-      raise ValueError(f"wrong conditional inputs at {node.id}")
-    idx, prefix, _ = layer
-    tensor = node.inputs[port]
-    for i in origins[idx]:
-      owner = prefix.rpartition(".")[0] + f".{i}" + node.namespace.removeprefix(prefix)
-      name = type(model).__name__ + "." + owner.replace("/", ".")
-      expected[
-        name,
-        node.op,
-        tuple(tensor.shape),
-        "torch." + tensor.dtype,
-        tuple(sorted(node.attrs.items())),
-      ] += 1
-  if observed != expected:
-    bad = next(iter((expected - observed) or (observed - expected)))
-    raise ValueError(f"wrong conditional call at {bad}")
+  _check_full_calls(graph, type(model).__name__, observed)
   return {
     name.removeprefix(type(model).__name__ + "."): sum(counts.values())
     for name, counts in counter.get_flop_counts().items()

@@ -2715,3 +2715,78 @@ def test_gemma_rotary_needs_all_native_owners_and_both_paths(kv, factor):
   cfg["rope_parameters"] = dict(item["architecture"]["rope_scaling"])
   declared = scaling(runtime)
   assert declared["status"] == "verified" and "scope" not in declared
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_indexer_dispatch(mode):
+  import torch
+  from test_generative_cohort import indexed_config
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model
+
+  cfg = indexed_config(index_topk=3)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  selected = {"aten.topk.default", "aten.searchsorted.Tensor"}
+  if mode == "decode":
+    selected.add("aten.index_put_.default")
+  for op in sorted(selected):
+    site = next(n for n in graph.nodes if n.op == op)
+    assert site.repeat_count
+    for field, value in (
+      ("op", "aten.detach.default"),
+      ("namespace", site.namespace + "/other"),
+      ("repeat_count", site.repeat_count + 1),
+      ("attrs", {**site.attrs, "arg_4": "False"}),
+    ):
+      old = getattr(site, field)
+      setattr(site, field, value)
+      with pytest.raises(ValueError, match=op):
+        matrix.expanded_products(model, graph)
+      setattr(site, field, old)
+    for tensor in site.inputs:
+      original = tensor.shape
+      tensor.shape = [*original, 1]
+      with pytest.raises(ValueError, match=op):
+        matrix.expanded_products(model, graph)
+      tensor.shape = original
+  assert matrix.expanded_products(model, graph) == clean
+
+
+def test_full_router_preserves_fp32_expert_bias():
+  import torch
+
+  from llm_dag_tracer import trace_model
+
+  cfg = {
+    "architectures": ["Lfm2MoeForCausalLM"],
+    "model_type": "lfm2_moe",
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "layer_types": ["conv", "full_attention"] * 2,
+    "num_experts": 4,
+    "num_experts_per_tok": 2,
+    "moe_intermediate_size": 16,
+    "num_dense_layers": 0,
+    "vocab_size": 128,
+    "dtype": "bfloat16",
+    "use_expert_bias": True,
+  }
+  model = matrix.full_model(cfg)
+  graph = trace_model(model.config, seq_len=4, enrich=False)
+  site = next(n for n in graph.nodes if n.op == "aten.topk.default")
+  assert site.inputs[0].dtype == "float32" and graph.model.dtype == "bfloat16"
+  clean = matrix.expanded_products(model, graph)
+  bias = model.model.layers[-1].feed_forward.expert_bias
+  assert bias.dtype == torch.float32
+  model.model.layers[-1].feed_forward.expert_bias = bias.bfloat16()
+  with pytest.raises(ValueError, match=r"layers\.3.*topk"):
+    matrix.expanded_products(model, graph)
+  model.model.layers[-1].feed_forward.expert_bias = bias
+  assert matrix.expanded_products(model, graph) == clean

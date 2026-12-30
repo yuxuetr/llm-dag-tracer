@@ -28254,3 +28254,31 @@ passed. The [T885 coverage and limitations](#t885-results) remain.
    the same schedule label. The matrix can establish internal
    consistency only. On a framework update rerun T879 and T885
    within each matching build before comparing versions.
+
+### T888 results
+
+Use the [T885](#t885-results) frozen inputs with Python 3.12.9,
+Torch 2.15.0, diffusers 0.43.0 and Transformers 5.26.0 or clean
+5.28.0.dev0 source at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Neither offline cache had new local weights or headers for RWKV,
+Nemotron Mini or dots.llm1.base. The four Mamba declarations and
+Falcon Mamba still omit the position limit.
+
+At f83e42b, incrementing a selector repeat on rows 12 and 15 passed
+`expanded_products` and the scalar recount of the edited graphs in
+both modes. The separate router-only replay already checks expert
+choices but excludes the attention indexer. In the full forward,
+casting the whole model lowered LFM2 MoE's FP32 expert bias to BF16.
+On row 29 this changed the dtype of all 22 top-k inputs per mode.
+Preserving buffer precision while casting floating parameters restored
+the 44 FP32 inputs per build. The original models stay unchanged.
+
+Compare actual ATen calls within the T754 measurement window to the
+verified original layer indices, owner, overload, tensor operands
+and attributes. Include the batch and slot indices in indexed writes.
+Row 15 matched 235 selections and 61 right-sided searches per mode
+and 61 writes in decode. All three new tests failed before this change.
+Run `tests/test_verification_matrix.py` with
+`-k 'full_indexer_dispatch or full_router_preserves or conditional_arithmetic or full_products'`.
+Both builds passed ten tests and Pyright. Ruff passed. The counts
+measure dispatches and leave each opaque kernel cost unknown.

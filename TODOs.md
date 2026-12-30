@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P592–P596](#p592p596-design-and-acceptance) — **0/5 tasks complete** (T843–T847).
+[P592–P596](#p592p596-design-and-acceptance) — **1/5 tasks complete** (T843–T847).
 
 [P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
@@ -5497,9 +5497,9 @@ RWKV on a new upstream version or a changed frozen replay.
 
 ## P592 — Separate native cold starts from supplied histories
 
-**Progress** — **0/1 engine tasks complete** (T843). **P0**
+**Progress** — **1/1 engine tasks complete** (T843). **P0**
 
-- [ ] **T843** *(TODO)* T840. Compare widths 48 and 64 with histories one and two. Identify the observed native convolution failure, keep supplied-state checks, and reject unrelated failures and missing evidence.
+- [x] **T843** *(DONE)* T840. Compare widths 48 and 64 with histories one and two. Identify the observed native convolution failure, keep supplied-state checks, and reject unrelated failures and missing evidence. — Both builds passed 21 controls. The one-token width mismatch now preserves the supplied-history result. [T843](calibration/verification.md#t843-results).
 
 ## P593 — Compare padded native timing across decode steps
 

@@ -27815,3 +27815,26 @@ For each [T874](#t874-results) matrix and build, repeat all four
 edits for both activation counters in all 138 public requests. The
 276 clean queries passed and all 1,104 edits failed. Every restored
 query returned its original result. All T874 controls also passed.
+
+### T876 results
+
+At 3e7e12e changing the trace index on the two derived compute fields
+passed every public query on both builds. The four requests without
+folding also accepted adding one byte to the expanded total. Inspect
+`trace.folded` for the same component and exact profile, including
+dtype, batch, mode, sequence length and cache length. Check its graph
+evidence, component layer source and trace pointer before using it.
+When folding is disabled, each repeat is one. Both verified byte
+totals, or both complete FLOPs totals, must therefore agree.
+
+Run `test_public_compute_trace_binding` in
+`tests/test_verification_matrix.py`. All four variants failed before
+implementation and all 105 tests in the file passed afterwards.
+Repeat the [T874](#t874-results) and [T875](#t875-results) experiments.
+Swap the prefill and decode indices one field at a time, then
+increase the expanded activation count in each unrolled profile
+of RWKV-4-169M and Zamba-7B-v1. All 280 new edits per matrix were
+rejected. The clean matrices retained 134 folded and four unrolled
+public profiles. Reference and operator-reference cases lack the
+separate public folding observation and still use internal compute
+consistency checks.

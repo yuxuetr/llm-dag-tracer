@@ -1301,6 +1301,64 @@ def test_filtered_compute_conventions(field, value, unit, locator, bad):
     assert not view(data, **options)["failures"]
 
 
+@pytest.mark.parametrize(
+  "field", ["coverage", "flops_per_mac", "full_flops", "full_activation_bytes"]
+)
+def test_public_compute_trace_binding(field):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  case["cohort"] = "public"
+  pointer = "/components/0/traces/1/folded"
+  source = {"kind": "graph", "locator": "layer_folding.folded"}
+  doc = {"evidence": {pointer: {"state": "known", "sources": [source]}}}
+  proof = matrix._row(doc, "folded", pointer, False, False, "/components/0/layers", "boolean")
+  fold = matrix.cell(doc, "text", "trace", [proof], profile={"mode": "prefill"})
+  cells = [
+    measured_compute("coverage", "complete", "coverage", "derived", "nodes.flops"),
+    measured_compute("flops_per_mac", 2, "FLOPs/MAC", "derived", "two_flops_per_mac"),
+    measured_compute("traced_flops", 128, "FLOPs", "graph", "summary"),
+    measured_compute("full_flops", 128, "FLOPs", "graph", "summary"),
+    measured_compute("traced_activation_bytes", 64, "bytes", "graph", "summary"),
+    measured_compute("full_activation_bytes", 64, "bytes", "graph", "summary"),
+  ]
+  options: dict = {"model": case["repo"], "group": "compute", "field": field}
+  case["cells"] = [*cells, fold]
+  assert view(data, **options)["totals"]["verified_fraction"] == 1
+  check = fold["comparisons"][0]
+  for hidden in (
+    [],
+    [fold, fold],
+    [dict(fold, status="unknown")],
+    [dict(fold, comparisons=[])],
+    [dict(fold, component="vision")],
+    [dict(fold, profile={"mode": "decode"})],
+    [dict(fold, comparisons=[dict(check, observed=0, expected=0)])],
+    [dict(fold, comparisons=[dict(check, pointer=pointer.replace("/1/", "/0/"))])],
+    [dict(fold, comparisons=[dict(check, source="/components/1/layers")])],
+  ):
+    case["cells"] = [*cells, *hidden]
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **options)
+  case["cells"] = [*cells, fold]
+  for row in cells:
+    item = row["comparisons"][0]
+    item["pointer"] = item["pointer"].replace("/1/", "/0/")
+  with pytest.raises(ValueError, match="evidence"):
+    view(data, **options)
+  for row in cells:
+    item = row["comparisons"][0]
+    item["pointer"] = item["pointer"].replace("/traces/0/", "/traces/1/")
+  if field.startswith("full_"):
+    total = next(r for r in cells if r["field"] == field)["comparisons"][0]
+    total.update(observed=256, expected=256)
+    with pytest.raises(ValueError, match="evidence"):
+      view(data, **options)
+    check.update(observed=True, expected=True)
+  assert view(data, **options)["totals"]["verified_fraction"] == 1
+
+
 @pytest.mark.parametrize("field", ["traced_activation_bytes", "full_activation_bytes"])
 def test_filtered_activation_bytes(field):
   from matrix_report import view

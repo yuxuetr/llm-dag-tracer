@@ -1247,6 +1247,12 @@ use unsigned 64-bit counts from the same graph summary. When both
 counts are verified, expanded bytes must be at least the traced
 bytes. A missing layer repeat count can leave the expanded value
 unknown while the traced value is still verifiable.
+For [public requests](calibration/verification.md#t876-results),
+the independent `trace.folded` cell must identify the same component,
+profile and trace index as the compute field. On an unfolded graph,
+both verified activation counts must agree. The same equality applies
+to complete FLOPs totals. Reference cohorts without public trace cells
+retain the checks within their compute records.
 
 For [checkpoint matches](calibration/verification.md#t812-results)
 the digest and shard count must agree with the embedded inventory.

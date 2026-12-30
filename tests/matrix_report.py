@@ -202,7 +202,7 @@ def backed_compute(case: dict, row: dict) -> bool:
     return False
   path = pointer.removesuffix(field)
 
-  def backed(cell, unit, kind, locator):
+  def backed(cell, unit, kind, locator, *, prefix=path, source="GraphIR"):
     checks = cell.get("comparisons")
     return (
       cell["status"] == "verified"
@@ -211,10 +211,35 @@ def backed_compute(case: dict, row: dict) -> bool:
       and isinstance(checks, list)
       and len(checks) == 1
       and backed_match(cell, checks[0])
-      and checks[0]["pointer"] == path + cell["field"]
-      and checks[0]["source"] == "GraphIR"
+      and checks[0]["pointer"] == prefix + cell["field"]
+      and checks[0]["source"] == source
       and {"kind": kind, "locator": locator} in checks[0]["evidence"]["sources"]
     )
+
+  scope = canonical(row["profile"])
+  folded = None
+  if case["cohort"] == "public":
+    # The public matrix records the original trace independently of compute.
+    folds = [
+      c
+      for c in case["cells"]
+      if c["group"] == "trace"
+      and c["field"] == "folded"
+      and c["component"] == row["component"]
+      and canonical(c["profile"]) == scope
+    ]
+    if len(folds) != 1 or not backed(
+      folds[0],
+      "boolean",
+      "graph",
+      "layer_folding.folded",
+      prefix=path.removesuffix("compute/"),
+      source=path.partition("/traces/")[0] + "/layers",
+    ):
+      return False
+    folded = folds[0]["comparisons"][0]["observed"]
+    if type(folded) is not bool:
+      return False
 
   if field == "flops_per_mac":
     return backed(row, "FLOPs/MAC", "derived", "two_flops_per_mac") and _same_value(
@@ -231,7 +256,7 @@ def backed_compute(case: dict, row: dict) -> bool:
       cell["group"] == "compute"
       and key in fields
       and cell["component"] == row["component"]
-      and canonical(cell["profile"]) == canonical(row["profile"])
+      and canonical(cell["profile"]) == scope
     ):
       if key in peers:
         return False
@@ -257,6 +282,8 @@ def backed_compute(case: dict, row: dict) -> bool:
       return False
     totals[key] = value
   traced, full = byte_fields if activation else ("traced_flops", "full_flops")
+  if folded is False and len(totals) == 2:
+    return totals[full] == totals[traced]
   return len(totals) == 1 or totals[full] >= totals[traced]
 
 

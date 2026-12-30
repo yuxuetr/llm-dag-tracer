@@ -28142,3 +28142,48 @@ dtype for all states were rejected. Counts are bytes per sequence.
 The README example returned exit 0 with 77,856,768 bytes. Replacing
 both Qwen3-Next comparison values with 40,108,032 returned exit 2
 and located the affected cell at `/cases/6/cells/40`.
+
+### T885 results
+
+Use the offline [T880 builds and pinned inputs](#t880-results).
+Both builds still lack additional headers at the three affected
+snapshots and explicit maximum positions at the five Mamba-family
+pins. No weights were downloaded and no remote model code ran.
+
+**Coordinated changes.** Increment the last dimension of the first
+key or latent key and its present port. Update every represented
+layer's growth, total elements and token bytes accordingly. On the
+six purely linear models instead widen the first convolution or
+recurrence on both sides and update fixed bytes. Change expected
+and observed values together. All five local cache checks per
+model agreed with this internally consistent substitution.
+The [native graph replay](#t879-results) and the trusted baseline
+both returned exit 1 for exactly 333 changed cells per build.
+The restored matrix reproduced all 5,995 native cells without drift.
+T867, T873 and T880 still match. T773 retains only the additional
+T787 source on LFM2-2.6B.
+
+**Batched handoffs.** Repeat [T763](#t763-results) against the
+fresh matrix. All 414 profiles matched their original observations
+on each build. Independent multiplication of the reported per-sequence
+counts by batch and history reproduced all 1,242 byte counts.
+The expected exit 1 reflects 320 verified, 90 partial and four
+mismatched profiles. The eight errors are the two continuation
+logits of RWKV with batch two and three at both prefix lengths.
+
+**Coverage and tests.** Each new matrix, original graph rebuild,
+compute audit and repeated Gemma export matched its T880 counterpart
+byte for byte. Public summaries match T773. All 114 numerical
+exports matched exactly. The same 54 FP32 scan comparisons passed
+and 108 lower precision comparisons remained outside tolerance.
+The public results remain 69 native passes in 75, zero fully
+verified releases and 5,300 verified of 6,296 applicable fields.
+The 69 passes retain 5,197 of 5,673, with the same 476 open fields
+as T880. Cache consistency adds no new coverage credit.
+
+Both environments passed all 4,306 distinct collected Python tests
+including the separate two-rank Gloo check. The warning guard
+accepted 18 reviewed warnings. Ruff checked 106 files, Pyright
+passed in both environments and the 93 Rust tests passed with
+the existing SDK warnings. In `out/verification-matrix/t885`,
+`shasum -a 256 --check SHA256SUMS` verified 18 local artifacts.

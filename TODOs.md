@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P641](#p641--verify-explicit-binary-calls) — **0/1 tasks complete** (T892).
+
 [P637–P640](#p637p640-design-and-acceptance) — **4/4 tasks complete** (T888–T891).
 
 [P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
@@ -6063,3 +6065,19 @@ measurements. Preserve both build-specific paths and the T885 outputs.
 **Progress** — **1/1 engine tasks complete** (T891). **P1**
 
 - [x] **T891** *(DONE)* T888–T890. Replay all 138 public requests in both builds. Reconcile actual and expected call counts, altered and restored evidence, historical matrix and compute exports, Python and Rust regressions and remaining gaps. — Both builds reproduced the historical reports and rejected 6,384 changes each. All 4,324 Python and 93 Rust tests passed. [T891](calibration/verification.md#t891-results).
+
+
+## P641 — Verify explicit binary calls
+
+**Progress** — **0/1 engine tasks complete** (T892). **P0**
+
+The [T891 control](calibration/verification.md#t891-results) passed
+138 same-cost substitutions per build. Reuse the full-call check
+on explicit add, subtract, multiply and divide. Observe the functional
+SDPA boundary to keep internal operations separate. Give LongRoPE a
+cold direct decode with an independently constructed history. Check
+both real and complex tensors. The T891 trial matched these calls
+on all paths. A failed match must identify the original module.
+Keep the traced request, MAC counters and partial verdicts unchanged.
+
+- [ ] **T892** *(TODO)* T891. Reject same-cost substitutions and extra original calls, test attention and LongRoPE boundaries and complex products, replay all 138 paths and compare per-op totals and saved reports in both builds.

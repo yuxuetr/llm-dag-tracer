@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P568–P572](#p568p572-design-and-acceptance) — **4/5 tasks complete** (T819–T823).
+[P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
@@ -5226,9 +5226,9 @@ until a changed implementation or independent observations are available.
 
 ## P572 — Reconcile both builds and publish the measurement limits
 
-**Progress** — **0/1 engine tasks complete** (T823). **P1**
+**Progress** — **1/1 engine tasks complete** (T823). **P1**
 
-- [ ] **T823** *(TODO)* T819–T822. Recheck real Rust exports, earlier matrices, both Python environments and the warning guard. Record reproducible results, scope and next actions without changing public denominators.
+- [x] **T823** *(DONE)* T819–T822. Recheck real Rust exports, earlier matrices, both Python environments and the warning guard. Record reproducible results, scope and next actions without changing public denominators. — 3,958 Python and 93 Rust tests passed per build. Both matrix and compute files matched T817. [T823](calibration/verification.md#t823-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

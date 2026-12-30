@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P551–P554](#p551p554-design-and-acceptance) — **0/4 tasks complete** (T802–T805).
+[P551–P554](#p551p554-design-and-acceptance) — **1/4 tasks complete** (T802–T805).
 
 [P550](#p550--reject-reversed-olmo-qkv-limits) — **1/1 tasks complete** (T801).
 
@@ -4991,9 +4991,9 @@ can independently distinguish the inputs.
 
 ## P551 — Check clipping on the live projection paths
 
-**Progress** — **0/1 engine tasks complete** (T802). **P0**
+**Progress** — **1/1 engine tasks complete** (T802). **P0**
 
-- [ ] **T802** *(TODO)* T801. Bind all three OLMo and OLMoE clamps to the official config. Check limits, order and edges in prefill and decode. Reject stale, missing and bypassed operations. Retain zero, null and unrelated families.
+- [x] **T802** *(DONE)* T801. Bind all three OLMo and OLMoE clamps to the official config. Check limits, order and edges in prefill and decode. Reject stale, missing and bypassed operations. Retain zero, null and unrelated families. — 60 tests and 12 pinned or controlled exports passed per build. [T802](calibration/verification.md#t802-results).
 
 ## P552 — Verify nullable decoder inputs
 

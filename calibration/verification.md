@@ -26244,3 +26244,57 @@ The two native targets differ on row two only. All 27 logits and
 history tensors matched their own targets. No input or saved history
 changed. This checks sequential reuse with explicit state. Concurrent
 calls sharing mutable modules were not tested.
+
+### T828 results
+
+Use Python 3.12.9, torch 2.15.0 and diffusers 0.43.0 with either
+Transformers 5.26.0 or the clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Keep the Hub offline.
+Repeat [T823](#t823-results) with the same captures and [T827](#t827-results)
+with synthetic CPU inputs. Removing the new measurement groups
+reproduced all T823 numerical fields. Two full numerical runs gave
+identical JSON in each environment. In `out/verification-matrix/t828`
+run `shasum -a 256 --check SHA256SUMS` for the six local reports.
+
+The matrix and compute files matched T823 byte for byte. Public
+summaries matched T773. For the 69 native passes 5,197 of 5,673
+applicable cells are verified. Of 476 open cells, 450 concern
+compute. Six additional public releases remain blocked. Zero of
+75 have every applicable cell verified. The T824–T827 synthetic
+measurements have independent denominators.
+
+All six T823 Rust exports per build passed again. Each decode also
+passed T824 and T825. Each prefill correctly lacked a recurrent
+decode verdict. The evidence reader caught 288 edited state ports,
+72 missing ports, 36 position changes or omissions and 30 changed
+storage fields per build. All 72 restored ports agreed. The
+interchange formats are unchanged.
+
+Run the [T823 regression groups](#t823-results) with the warning
+guard and compare their passed IDs against collection. Per build,
+773 architecture, 648 inventory, 1,216 path, 974 verification,
+33 decoder and 330 generation tests passed. All 3,974 IDs matched
+exactly once. The loopback Gloo test skipped in the sandbox and
+passed in the separate offline two-process run. The guard accepted
+18 reviewed warnings in generation. Pyright passed on src and tests
+under both interpreters. Ruff lint and format passed on 106 files.
+Rust passed 93 tests per build with the same SDK discovery warnings
+as T823.
+
+#### Priorities after T828
+
+1. The existing `verify.output_projection` rejects all six clean
+   T824 decode graphs with a shape or dtype error. The official
+   implementation applies a tanh soft cap after the linear head.
+   Check both scales, the intervening operation and the final
+   offset RMSNorm, including the two different output cast forms.
+2. `verify.attention_geometry` returns no verdict on those graphs.
+   At the first attention cache concatenation, replace the incoming
+   key by the same layer's incoming value and update both descriptors.
+   Both builds retain the recurrent verdict for all six edited
+   graphs, as expected for an independent recurrent check. Verify
+   the actual sliding KV updates, partial rotary paths and SDPA
+   separately before crediting attention. The full residual and
+   prefill recurrence paths also remain open.
+3. Retain [T818](#priorities-after-t818) requirements for a new RWKV
+   capture, operator costs, topology and input-dependent FP8 evidence.

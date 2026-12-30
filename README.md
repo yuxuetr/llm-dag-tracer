@@ -383,6 +383,18 @@ the convolution retains its history. For comparisons with unpadded
 execution, run each prompt separately. Left padding can change
 real token outputs even with explicit positions.
 
+On a RecurrentGemma decode GraphIR, use
+`check_paths(graph)["recurrent_gemma_state"]` from
+`llm_dag_tracer.semantics` to [check recorded connections](calibration/verification.md#t824-results).
+For a [full-depth check](calibration/verification.md#t825-results), pass the
+original official meta model and the graph to
+`llm_dag_tracer.verify.recurrent_geometry(model, graph)`. It returns
+`recurrent_gemma_state` on success and raises on incomplete or
+contradictory recurrent decode evidence. Prefill and attention-only
+stacks have no such result. This covers the observed tanh GELU
+lowering. Attention KV routing and the full residual chain still
+need separate verification.
+
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).
 Earlier Granite reports can retain an unused rotary base. Earlier
@@ -1831,6 +1843,15 @@ and individual rows. Inspect `within_fp32_tolerance` for each comparison.
 The command fails on export disagreement or a failed FP32 reference
 check. Lower precision drift and deliberate padding controls are
 reported separately and can exceed that tolerance on a successful run.
+
+The [stage comparisons](calibration/verification.md#t826-results)
+under `drift` use `.local.` for errors measured from each stage's
+actual inputs and `.scan.` for whole-prefix references.
+`scan_replay_max_absolute_errors` requires exact reproduction of
+the FP32 accumulator and rounded reads from the observed decay and
+drive. `padding_bias` isolates the [effect of masked projections](calibration/verification.md#t827-results)
+in a synthetic FP32 model. Zeroing those projections is an experiment
+in this test only.
 
 ### Offline configuration and counting gate
 

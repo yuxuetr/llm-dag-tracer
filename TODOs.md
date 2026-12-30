@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P585–P589](#p585p589-design-and-acceptance) — **2/5 tasks complete** (T836–T840).
+[P585–P589](#p585p589-design-and-acceptance) — **3/5 tasks complete** (T836–T840).
 
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
@@ -5423,9 +5423,9 @@ No new GraphIR fields, loaders or changes to downstream cards.
 
 ## P587 — Locate reduced precision attention error
 
-**Progress** — **0/1 engine tasks complete** (T838). **P1**
+**Progress** — **1/1 engine tasks complete** (T838). **P1**
 
-- [ ] **T838** *(TODO)* T833. Compare FP16 and BF16 rotation, sliding histories and grouped attention on padded CPU profiles. Check native replay and independent local FP64 references separately with single-fault controls. Preserve the FP32 threshold.
+- [x] **T838** *(DONE)* T833. Compare FP16 and BF16 rotation, sliding histories and grouped attention on padded CPU profiles. Check native replay and independent local FP64 references separately with single-fault controls. Preserve the FP32 threshold. — 432 exact same-precision comparisons per build. All 378 FP64 controls exceeded the unchanged FP32 threshold. [T838](calibration/verification.md#t838-results).
 
 ## P588 — Check temporal compute against independent counts
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P612–P616](#p612p616-design-and-acceptance) — **3/5 tasks complete** (T863–T867).
+[P612–P616](#p612p616-design-and-acceptance) — **4/5 tasks complete** (T863–T867).
 
 [P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
@@ -5745,9 +5745,9 @@ independent and make no protocol or external model changes.
 
 ## P615 — Validate original recurrent projections
 
-**Progress** — **0/1 engine tasks complete** (T866). **P0**
+**Progress** — **1/1 engine tasks complete** (T866). **P0**
 
-- [ ] **T866** *(TODO)* T860. Verify full-depth input, gate and output projections, convolution bias and ownership for grouped sparse and complete captures. Challenge dimensions, missing parameters and shared modules or parameters. Retain raw gaps and restore clean results.
+- [x] **T866** *(DONE)* T860. Verify full-depth input, gate and output projections, convolution bias and ownership for grouped sparse and complete captures. Challenge dimensions, missing parameters and shared modules or parameters. Retain raw gaps and restore clean results. — Both builds passed 87 focused checks. All 18 sparse edits and four new edits across four complete captures were detected and reversible. [T866](calibration/verification.md#t866-results).
 
 ## P616 — Reconcile offline evidence and regression
 

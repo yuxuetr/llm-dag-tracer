@@ -1323,6 +1323,68 @@ def test_filtered_unique_requires_independent_roles():
   assert view(data, field="unique") == clean
 
 
+@pytest.mark.parametrize("declared", [None, "num_experts", "num_local_experts", "n_routed_experts"])
+@pytest.mark.parametrize("field", ["active_incl_embedding", "active_excl_embedding"])
+def test_public_active_count(field, declared):
+  from matrix_report import view
+
+  data = parameter_matrix()
+  case = data["cases"][0]
+  rows = case["cells"]
+  if declared:
+    # Four experts of four parameters each. A shared expert always contributes.
+    for key, value in {"dense_ffn": 0, "moe_routed": 16, "moe_shared": 4}.items():
+      role = next(c for c in rows if c["field"] == key)
+      role["comparisons"][0].update(observed=value, expected=value)
+    for key, name, value in (
+      ("num_experts", declared, 4),
+      ("num_experts_per_tok", "num_experts_per_tok", 1),
+    ):
+      path = "/components/0/architecture/" + key
+      sources = [
+        {"component": "text", "kind": "config", "locator": name, "mode": mode}
+        for mode in ("prefill", "decode")
+      ]
+      doc = {"evidence": {path: {"state": "known", "sources": sources}}}
+      check = matrix._row(doc, key, path, value, value, "/" + name, "experts")
+      rows.append(matrix.cell(doc, "text", "architecture", [check]))
+  value = (52 if declared else 64) - (12 if field == "active_excl_embedding" else 0)
+  path = "/components/0/parameters/" + field
+  locator = "summary." + field.replace("active_", "active_param_count_")
+  proof = {"state": "known", "sources": [{"kind": "derived", "locator": locator}]}
+  doc = {"evidence": {path: proof}}
+  check = matrix._row(
+    doc, field, path, value, value, "framework:AutoModelForCausalLM", "parameters"
+  )
+  active = matrix.cell(doc, "text", "parameters", [check])
+  rows.append(active)
+  options: dict = {"model": "org/a", "field": field, "require_field": ["parameters." + field]}
+  clean = view(data, **options)
+  assert not clean["failures"]
+  for other in (value + 1, value - 4, value + 12, float(value), False):
+    original = active["comparisons"][0]
+    active["comparisons"] = [dict(original, observed=other, expected=other)]
+    with pytest.raises(ValueError, match="evidence at /cases/0/cells/"):
+      view(data, **options)
+    active["comparisons"] = [original]
+  if declared:
+    for key, bad in (("num_experts", [0, 3, 4.0]), ("num_experts_per_tok", [0, True, 2, 5])):
+      expert = next(c for c in rows if c["field"] == key)
+      original = expert["comparisons"][0]
+      for other in bad:
+        expert["comparisons"] = [dict(original, observed=other, expected=other)]
+        with pytest.raises(ValueError, match="evidence"):
+          view(data, **options)
+      expert["comparisons"] = [original]
+      for replacement in ([], [expert, expert], [dict(expert, status="unknown")]):
+        case["cells"] = [c for c in rows if c is not expert] + replacement
+        with pytest.raises(ValueError, match="evidence"):
+          view(data, **options)
+        assert view(data, field="unique")["totals"]["counts"] == {"verified": 1}
+      case["cells"] = rows
+  assert view(data, **options) == clean
+
+
 def measured_compute(key, value, unit, kind, locator):
   pointer = "/components/0/traces/1/compute/" + key
   source = {"kind": kind, "locator": locator}

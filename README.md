@@ -1268,6 +1268,15 @@ with the original model source, unit and pointer. The roles count each
 shared parameter once. Buffers and physical storage are separate.
 The sum alone cannot detect an equal transfer between roles.
 
+For [active counts](calibration/verification.md#t878-results), a
+dense model uses every role. For the pinned MoE models, divide
+the routed parameters by the expert count, then subtract the slots
+of the unselected experts from the unique total. Both expert counts
+need config evidence from both traces. Shared experts stay active.
+`parameters.active_excl_embedding` also subtracts the embedding role,
+including when it shares weights with the output head. These are
+per-token counts, independent of how many experts a batch visits.
+
 `--require-field` checks every selected release against its planned requests.
 For public traces this includes batch 1 with eight prefill tokens and a
 one-token decode after 13 cached tokens. The reader takes the dtype from

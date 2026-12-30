@@ -27928,3 +27928,21 @@ the cell and repeat. All 690 queries per matrix and build were
 stable and all 3,450 changes failed with the selected cell pointer.
 Public summaries retained the T773 counts. A balanced transfer
 between roles needs independent model evidence.
+
+### T878 results
+
+The eight initial `test_public_active_count` cases accepted altered
+totals on both builds. They now pass together with all eleven T877
+cases. The checks use whole-number division of the routed role for
+the uniform expert banks supported by the official inventory. Mixed
+bank geometries still require independent model verification.
+
+Repeat the [T877 experiment](#t877-results) for
+`active_incl_embedding` and `active_excl_embedding`. Among the 69
+releases, 51 have no routed weights. The 18 routed cases use
+`num_experts` (8), `n_routed_experts` (6) or `num_local_experts` (4).
+For both expert fields change the config source to hidden size,
+redirect the pointer, remove a trace source, substitute zero or
+substitute true. Each build and matrix preserved 138 clean queries
+and rejected 690 count edits and 360 expert evidence edits. The
+restored public summaries matched T773.

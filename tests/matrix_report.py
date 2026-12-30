@@ -10,7 +10,7 @@ from evidence_drift import matrix_delta
 from generative_cohort import PUBLIC_REQUESTS, RWKV_BATCHES
 
 from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
-from llm_dag_tracer.verify import _same_value
+from llm_dag_tracer.verify import _DECLARATIONS, _same_value
 
 
 def canonical(value):
@@ -194,12 +194,20 @@ def backed_parameters(case: dict, row: dict) -> bool:
   """Reconcile the public text inventory before a filter hides any owners."""
   roles = ParamBreakdown.model_fields
   fields = {"unique", *roles}
-  if case["cohort"] != "public" or row["field"] not in fields:
+  field = row["field"]
+  active = field in ("active_incl_embedding", "active_excl_embedding")
+  if active:
+    fields.add(field)
+  if case["cohort"] != "public" or field not in fields:
     return True
+  experts = {"num_experts", "num_experts_per_tok"}
   counts = {}
   for cell in case["cells"]:
     key = cell["field"]
-    if cell["group"] != "parameters" or key not in fields:
+    expert = active and cell["group"] == "architecture" and key in experts
+    if expert and cell["status"] == "not_applicable":
+      continue
+    if not expert and (cell["group"] != "parameters" or key not in fields):
       continue
     checks = cell.get("comparisons")
     if (
@@ -208,7 +216,7 @@ def backed_parameters(case: dict, row: dict) -> bool:
       or cell["profile"] != {}
       or cell["status"] != "verified"
       or cell.get("reason")
-      or cell.get("unit") != "parameters"
+      or cell.get("unit") != ("experts" if expert else "parameters")
       or not isinstance(checks, list)
       or len(checks) != 1
       or not backed_match(cell, checks[0])
@@ -216,17 +224,47 @@ def backed_parameters(case: dict, row: dict) -> bool:
       return False
     check = checks[0]
     value = check["observed"]
-    path = "/components/0/parameters/" + ("breakdown/" if key in roles else "") + key
-    if (
-      type(value) is not int
-      or not 0 <= value < 2**64
-      or check["pointer"] != path
-      or check["source"] != "framework:AutoModelForCausalLM"
-      or {"kind": "framework_model", "locator": "summary"} not in check["evidence"]["sources"]
-    ):
+    path = f"/components/0/{cell['group']}/" + ("breakdown/" if key in roles else "") + key
+    if type(value) is not int or not 0 <= value < 2**64 or check["pointer"] != path:
       return False
+    sources = check["evidence"]["sources"]
+    if expert:
+      name = check["source"].removeprefix("/")
+      if (
+        check["source"] != "/" + name
+        or name not in _DECLARATIONS[key][1:]
+        or any(
+          {"component": "text", "kind": "config", "locator": name, "mode": request["mode"]}
+          not in sources
+          for request in PUBLIC_REQUESTS
+        )
+      ):
+        return False
+    else:
+      source = {"kind": "framework_model", "locator": "summary"}
+      if active and key == field:
+        source = {
+          "kind": "derived",
+          "locator": "summary.active_param_count_" + key.removeprefix("active_"),
+        }
+      if check["source"] != "framework:AutoModelForCausalLM" or source not in sources:
+        return False
     counts[key] = value
-  return counts.keys() == fields and counts["unique"] == sum(counts[k] for k in roles)
+  if not fields <= counts.keys() or counts["unique"] != sum(counts[k] for k in roles):
+    return False
+  if not active:
+    return True
+  # Only the routed banks are sparse. Shared experts and the router stay active.
+  total = counts["unique"]
+  routed = counts["moe_routed"]
+  if routed or experts & counts.keys():
+    n, top = counts.get("num_experts", 0), counts.get("num_experts_per_tok", 0)
+    if not routed or not 0 < top <= n or routed % n:
+      return False
+    total -= (n - top) * (routed // n)
+  if field == "active_excl_embedding":
+    total -= counts["embedding"]
+  return counts[field] == total
 
 
 def backed_compute(case: dict, row: dict) -> bool:

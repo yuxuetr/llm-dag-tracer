@@ -1383,6 +1383,13 @@ Multiply the sum by bytes per trace element, without multiplying by batch
 size or clipping to a sliding window. This rate describes unbounded
 growth before saturation. It cannot predict total device memory.
 
+When a source dimension is absent, verification can still check the
+individual rates for the listed layers. In the comparison result,
+`[0, 0, null, 0]` means that only layer 2 has unresolved growth.
+A positive rate at layer 0 contradicts the recurrent schedule.
+A missing depth or unknown rate leaves the full growth totals
+unverified. The layer table alone cannot establish original depth.
+
 The same three cache comparisons cover the following specialized
 layouts. The layer schedule selects which planes exist. A declared
 schedule is checked by `layer_types` separately. Missing required

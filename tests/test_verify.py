@@ -6444,14 +6444,79 @@ def test_nemotron_h_ignores_unused_rotary_settings():
   assert fields((raw, doc))["rope_theta"]["status"] == "unknown"
 
 
-@pytest.mark.parametrize("dtype,size", [("float32", 4), ("bfloat16", 2)])
-def test_recurrent_gemma_cache_uses_temporal_owners(pair, dtype, size):
+@pytest.mark.parametrize(
+  "drop", ["num_hidden_layers", "hidden_size", "num_attention_heads", "vocab_size"]
+)
+def test_gemma_sparse_trace(pair, drop):
+  cfg, doc, trace = gemma_cache(pair, heads=10)
+  cfg.update(architectures=["RecurrentGemmaForCausalLM"], vocab_size=128)
+  trace["outputs"].insert(0, {"name": "logits", "shape": [2, 1, 128], "dtype": "float32"})
+  del cfg[drop]
+
+  def check():
+    return fields((cfg, doc))
+
+  clean = check()
+  incomplete = drop != "vocab_size"
+  assert clean["decode_output"]["status"] == ("match" if incomplete else "unknown")
+  for key in ("cache_input", "cache_output", "cache_storage"):
+    assert clean[key]["status"] == ("unknown" if incomplete else "match")
+  for side, index, field, axis in (
+    ("outputs", 0, "decode_output", 1),
+    ("inputs", 4, "cache_input", 2),
+    ("outputs", 1, "cache_output", 2),
+  ):
+    axes = trace[side][index]["shape"]
+    axes[axis] += 1
+    assert check()[field]["status"] == "mismatch"
+    axes[axis] -= 1
+  partial = drop in ("hidden_size", "num_attention_heads")
+  expected = clean["cache_storage"]["expected"]
+  assert expected["per_layer_elems_per_token"] == [0, 0, None if partial else 64, 0]
+  if incomplete:
+    assert expected["total_elems_per_token"] is None
+  rates = trace["cache"]["per_layer_elems_per_token"]
+  rates[2] += 1
+  assert check()["cache_storage"]["status"] == ("unknown" if partial else "mismatch")
+  for bad in (1, False, 0.0):
+    rates[0] = bad
+    row = check()["cache_storage"]
+    assert row["status"] == "mismatch" and row["layer"] == 0
+  rates[0] = 0
+  rates[2] -= 1
+  assert check() == clean
+
+
+@pytest.mark.parametrize("block", ["recurrent", "attention"])
+def test_gemma_sparse_uniform_rates(pair, block):
+  cfg, doc, trace = gemma_cache(pair)
+  cfg["block_types"] = [block]
+  del cfg["num_hidden_layers"]
+  rate = 64 if block == "attention" else 0
+  for layer in doc["components"][0]["layers"]:
+    layer["type"] = "sliding_attention" if rate else "linear_attention"
+  cache = trace["cache"]
+  cache.update(
+    cache_kind="standard_kv" if rate else "linear_state",
+    total_elems_per_token=4 * rate,
+    total_bytes_per_token=4 * rate * 4,
+    fixed_state_bytes=0 if rate else 4 * 64 * 16,
+    per_layer_elems_per_token=[rate] * 4,
+  )
+  assert fields((cfg, doc))["cache_storage"]["status"] == "unknown"
+  cache["per_layer_elems_per_token"][3] += 1
+  row = fields((cfg, doc))["cache_storage"]
+  assert row["status"] == "mismatch" and row["layer"] == 3
+
+
+def gemma_cache(pair, dtype="float32", size=4, heads=4):
   _, doc = pair
+  width = 16 * heads
   cfg = {
     "model_type": "recurrent_gemma",
     "num_hidden_layers": 4,
-    "hidden_size": 64,
-    "num_attention_heads": 4,
+    "hidden_size": width,
+    "num_attention_heads": heads,
     "num_key_value_heads": 2,
     "attention_window_size": 6,
     "block_types": ["recurrent", "recurrent", "attention"],
@@ -6472,7 +6537,7 @@ def test_recurrent_gemma_cache_uses_temporal_owners(pair, dtype, size):
       "per_layer_elems_per_token": [0, 0, 64, 0],
       "total_elems_per_token": 64,
       "total_bytes_per_token": 64 * size,
-      "fixed_state_bytes": 3 * 64 * (3 * size + 4),
+      "fixed_state_bytes": 3 * width * (3 * size + 4),
     },
   )
   for side, prefix in (("inputs", "past_"), ("outputs", "present_")):
@@ -6484,10 +6549,17 @@ def test_recurrent_gemma_cache_uses_temporal_owners(pair, dtype, size):
       else:
         trace[side].extend(
           [
-            {"name": prefix + f"conv_{i}", "shape": [2, 64, 3], "dtype": dtype},
-            {"name": prefix + f"recurrent_{i}", "shape": [2, 64], "dtype": "float32"},
+            {"name": prefix + f"conv_{i}", "shape": [2, width, 3], "dtype": dtype},
+            {"name": prefix + f"recurrent_{i}", "shape": [2, width], "dtype": "float32"},
           ]
         )
+
+  return cfg, doc, trace
+
+
+@pytest.mark.parametrize("dtype,size", [("float32", 4), ("bfloat16", 2)])
+def test_recurrent_gemma_cache_uses_temporal_owners(pair, dtype, size):
+  cfg, doc, trace = gemma_cache(pair, dtype, size)
 
   def result(**settings):
     return fields(({**cfg, **settings}, doc))

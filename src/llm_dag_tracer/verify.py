@@ -2573,7 +2573,8 @@ def _cache_rows(
   size = _CACHE_BYTES.get(dtype or "")
   expected = {
     "cache_kind": kind,
-    "per_layer_elems_per_token": rates if known else None,
+    # A recurrent layer has zero growth even if the KV width or full depth is absent.
+    "per_layer_elems_per_token": rates or None,
     "total_elems_per_token": total,
     "total_bytes_per_token": total * size if total is not None and size else None,
     "fixed_state_bytes": fixed,
@@ -2782,15 +2783,24 @@ def _cache_measurements(doc: dict, row: dict, missing: bool = False) -> dict:
   cache = row["observed"]
   for key, want in row["expected"].items():
     got = cache.get(key)
+    pointer = f"{row['pointer']}/{key}"
     if got is None or want is None:
       missing = True
+    elif isinstance(want, list) and isinstance(got, list) and len(got) == len(want):
+      missing |= not _known_field(doc, pointer, got)
+      for i, (rate, expected) in enumerate(zip(got, want, strict=True)):
+        if rate is None:
+          missing = True
+        elif type(rate) is not int or rate < 0 or (expected is not None and rate != expected):
+          return dict(
+            row, status="mismatch", reason="wrong_cache_storage", measurement=key, layer=i
+          )
+        else:
+          missing |= expected is None or not _known_field(doc, f"{pointer}/{i}", rate)
     elif not _cache_value_matches(got, want):
       return dict(row, status="mismatch", reason="wrong_cache_storage", measurement=key)
     else:
-      pointer = f"{row['pointer']}/{key}"
       missing |= not _known_field(doc, pointer, got)
-      if isinstance(got, list):
-        missing |= any(not _known_field(doc, f"{pointer}/{i}", n) for i, n in enumerate(got))
   if missing:
     return dict(row, status="unknown", reason="incomplete_cache")
   return dict(row, status="match", reason="exact")

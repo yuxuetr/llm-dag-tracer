@@ -27037,3 +27037,18 @@ recovers the exact report. A separate changed value still fails.
 A pinned Qwen2 graph pair detects the same missing axis in both
 the raw cache check and the GraphIR port comparison. No evidence
 schema or exporter change was needed.
+
+### T851 results
+
+Run `python tests/check_warnings.py -q tests/test_verify.py -k gemma_sparse`
+on both T847 builds. Six cases failed before the change and passed
+within 73 targeted checks per build afterwards. At four layers,
+width 160, ten query heads, two KV heads and head width 16, the
+per-token rates are [0, 0, 64, 0]. Omitting the hidden size or query
+head count leaves the third rate unresolved. Changing a zero to a
+positive count, False or 0.0 is still a mismatch at the original
+layer. Omitting depth preserves the individual comparisons for the
+reported layers while leaving totals unknown. Both homogeneous
+schedules detect a changed last rate. Omitting vocabulary leaves
+the logits width unknown but still detects a changed token axis.
+Known cache lengths and convolution tails remain checked.

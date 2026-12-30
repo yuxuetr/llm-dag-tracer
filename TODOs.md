@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P562–P566](#p562p566-design-and-acceptance) — **3/5 tasks complete** (T813–T817).
+[P562–P566](#p562p566-design-and-acceptance) — **4/5 tasks complete** (T813–T817).
 
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
 
@@ -5151,9 +5151,9 @@ deployment evidence or an actual kernel is available.
 
 ## P565 — Verify RecurrentGemma cache evidence from configuration
 
-**Progress** — **0/1 engine tasks complete** (T816). **P1**
+**Progress** — **1/1 engine tasks complete** (T816). **P1**
 
-- [ ] **T816** *(TODO)* T814–T815. Reconstruct per-layer owners, window caps, widths, precision and storage from configuration. Reject substituted or missing ports even when the old FP32 sum is unchanged. Check the Rust exporter and Python reader together.
+- [x] **T816** *(DONE)* T814–T815. Reconstruct per-layer owners, window caps, widths, precision and storage from configuration. Reject substituted or missing ports even when the old FP32 sum is unchanged. Check the Rust exporter and Python reader together. — Matched four Rust exports and identified 260 changed or missing observations per build. [T816](calibration/verification.md#t816-results).
 
 ## P566 — Replay the public matrix and warning checks
 

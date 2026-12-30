@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P626–P629](#p626p629-design-and-acceptance) — **0/4 tasks complete** (T877–T880).
+[P626–P629](#p626p629-design-and-acceptance) — **1/4 tasks complete** (T877–T880).
 
 [P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
@@ -5897,9 +5897,9 @@ release, fixtures and synthetic controls outside its denominator.
 
 ## P626 — Reconcile unique parameters with their owners
 
-**Progress** — **0/1 engine tasks complete** (T877). **P0**
+**Progress** — **1/1 engine tasks complete** (T877). **P0**
 
-- [ ] **T877** *(TODO)* T873. Check public unique and role totals with the original text inventory even on a single-field query. Reject bad types, units, pointers, duplicates and missing support. Preserve reference and unrelated observations.
+- [x] **T877** *(DONE)* T873. Check public unique and role totals with the original text inventory even on a single-field query. Reject bad types, units, pointers, duplicates and missing support. Preserve reference and unrelated observations. — Both builds preserved 690 queries and rejected 3,450 edits per matrix across T773, T867 and T873. [T877](calibration/verification.md#t877-results).
 
 ## P627 — Recompute active parameter counts
 

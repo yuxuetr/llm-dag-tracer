@@ -345,7 +345,11 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
 
 
 _CONDITIONAL = {"aten.softplus.default", "aten.scatter_add_.default"}
-_FLOAT_ONLY = {
+_NONINTEGER = {
+  "aten.add.Tensor",
+  "aten.sub.Tensor",
+  "aten.mul.Tensor",
+  "aten.div.Tensor",
   "aten.scatter_add_.default",
   "aten.cumsum.default",
   "aten.sum.dim_IntList",
@@ -359,7 +363,7 @@ _DISPATCH = {
 }
 _FULL_CALLS = (
   _CONDITIONAL
-  | _FLOAT_ONLY
+  | _NONINTEGER
   | set(_DISPATCH.values())
   | {
     "aten.topk.default",
@@ -389,7 +393,7 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
       continue
     if not node.inputs or not node.outputs:
       raise ValueError(f"missing operands for {node.op} at {node.id}")
-    if op in _FLOAT_ONLY and not node.inputs[0].dtype.startswith(("float", "bfloat")):
+    if op in _NONINTEGER and not node.inputs[0].dtype.startswith(("float", "bfloat", "complex")):
       continue
     layer = match_folded_layer_namespace(node.namespace)
     if layer:
@@ -431,6 +435,7 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
 
   import torch
   from torch._export.utils import _compiling_state_context
+  from torch.overrides import TorchFunctionMode
   from torch.utils._python_dispatch import TorchDispatchMode
   from torch.utils.flop_counter import FlopCounterMode
 
@@ -438,11 +443,28 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
 
   observed = Counter()
 
+  class FusedScope(TorchFunctionMode):
+    inside = False
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      # Meta can lower an SDPA mask or a linear bias to an ordinary ATen add.
+      if func not in (torch.nn.functional.scaled_dot_product_attention, torch.nn.functional.linear):
+        return func(*args, **(kwargs or {}))
+      self.inside = True
+      try:
+        return func(*args, **(kwargs or {}))
+      finally:
+        self.inside = False
+
   class FullCalls(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
       op = str(func)
       # Indexer ranks and mask scans are integer work.
-      if op in _FULL_CALLS and (op not in _FLOAT_ONLY or args[0].is_floating_point()):
+      if (
+        not fused.inside
+        and op in _FULL_CALLS
+        and (op not in _NONINTEGER or args[0].is_floating_point() or args[0].is_complex())
+      ):
         owner = max(counter.mod_tracker.parents, key=len)
         operands = args
         if op == "aten.index_put_.default":
@@ -495,7 +517,12 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
       }
     elif decode:
       history = graph.trace.cache_len
-      initial = model(input_ids=torch.ones((batch, history), dtype=torch.long), use_cache=True)
+      # A direct LongRoPE decode still initializes long_inv_freq on its first call.
+      rope = getattr(model.config, "rope_parameters", None) or {}
+      prefix_model = deepcopy(model) if rope.get("rope_type") == "longrope" else model
+      initial = prefix_model(
+        input_ids=torch.ones((batch, history), dtype=torch.long), use_cache=True
+      )
       if hasattr(initial, "state"):
         kwargs = {"state": initial.state}
       else:
@@ -503,7 +530,12 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
         if model.config.model_type not in ("mamba", "falcon_mamba"):
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.
-    with _compiling_state_context(), FlopCounterMode(display=False) as counter, FullCalls():
+    with (
+      _compiling_state_context(),
+      FlopCounterMode(display=False) as counter,
+      FusedScope() as fused,
+      FullCalls(),
+    ):
       output = model(input_ids=ids, use_cache=decode, **kwargs)
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")

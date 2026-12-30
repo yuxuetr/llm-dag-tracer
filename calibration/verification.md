@@ -28424,3 +28424,82 @@ out-of-tolerance lower precision scan comparisons. In the ignored
 `out/verification-matrix/t891` directory, `shasum -a 256 --check SHA256SUMS`
 verified 12 artifacts, including per-request dispatch counts and
 formula checks under the corresponding matrix digest.
+
+### T892 results
+
+At 38e89fe a late activation could apply an extra multiply by
+one without affecting any product counter. Four tests failed on
+both builds, including the [T891](#t891-results) same-cost change,
+a rotation at the wrong owner and an altered frequency divisor.
+
+The replay now inspects the Tensor overloads of addition,
+subtraction, multiplication and division. The explicit binary
+count excludes operations inside functional SDPA and linear
+calls. A mask can be lowered to an ATen addition. RecurrentGemma's
+output bias also appeared as a separate addition on all four
+synthetic prefill profiles. Counting that addition as an explicit
+residual rejected all four valid runs. Observing the linear call
+boundary fixed the four cases while retaining the existing bias
+and matrix checks. The LFM2 MoE late bias edit now fails at the
+gate addition. A separate top-k input edit still fails at top-k.
+
+To match a direct LongRoPE decode, construct the prefix cache on
+a separate meta copy and pass it to the cold original. The
+measured window includes first-call frequency initialization.
+For an already warm request the row 33 setup difference in T891
+still applies. The verifier makes no steady-state estimate.
+
+Repeat the [T770](#t770-results) compute command with each T891
+matrix. Capture the call tuples received by `_check_full_calls`.
+For each explicit binary overload count the elements of the
+broadcast result from the input dimensions and multiply by the
+observed number of invocations. A complex product uses six real
+operations. A real scalar scaling a complex operand uses two.
+Compare to the saved breakdown by model, path and overload.
+
+| Explicit arithmetic | Prefill | Decode |
+| --- | ---: | ---: |
+| Multiply calls | 38,758 | 31,698 |
+| Add calls | 25,369 | 19,389 |
+| Subtract calls | 998 | 450 |
+| Divide calls | 126 | 78 |
+| All monitored calls including T890 | 105,638 | 88,547 |
+| Explicit scalar FLOPs with matching dispatch formulas | 6,840,505,192 | 1,177,825,411 |
+| All recorded explicit scalar FLOPs | 6,924,067,080 | 1,190,005,889 |
+| Fraction of that subtotal | 98.79% | 98.98% |
+
+These fractions weight the 69 requests by their explicit scalar
+work within each mode. They exclude matrix products, functions,
+comparisons, bounds and unobserved kernel work. They do not measure
+model coverage or the fraction of total FLOPs verified.
+
+Both builds rejected all 138 same-cost edits and the three T890
+edits on each of 1,371 path and overload pairs. Every restored
+input matched. With the 164 final matrix tests replacing the T891
+matrix group, each build passed 4,328 distinct collected tests.
+Ruff and both Pyright runs passed. Rust and the public protocols
+are unchanged from T891.
+
+
+The final runs matched all 194,185 original call signatures per
+build. The per-request arithmetic checks and the byte-identical
+T891 compute exports are in the ignored `out/verification-matrix/t892`
+directory. Both pairs reference their T891 matrix digest. Run
+`shasum -a 256 --check SHA256SUMS` there to verify all four files.
+The public results and [476 open checks](#t891-results) are unchanged.
+
+#### Priorities after T892
+
+1. Of the explicit scalar amounts still outside the dispatch formulas,
+   linear and Conv1d biases account for 79,547,136 of 83,561,888 FLOPs
+   in prefill and 11,638,272 of 12,180,478 in decode. Count biased
+   functional projections and convolutions at the original module
+   boundary. Recheck the noncontiguous RecurrentGemma prefill case,
+   folded layers and shared modules. Keep product work separate.
+2. Audit the remaining in-place additions, divisions, reverse subtraction,
+   polar conversion and reciprocal calls. Exclude RWKV setup divisions
+   from request arithmetic. Keep the explicit subtotal separate from
+   unknown kernel costs even if every explicit site gains a witness.
+3. Rerun T891 against new pinned evidence or changed implementations.
+   A reduction in the open public denominator requires evidence for
+   the entire corresponding claim.

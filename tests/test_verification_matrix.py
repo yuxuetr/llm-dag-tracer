@@ -2786,9 +2786,13 @@ def test_full_router_preserves_fp32_expert_bias():
   bias = model.model.layers[-1].feed_forward.expert_bias
   assert bias.dtype == torch.float32
   model.model.layers[-1].feed_forward.expert_bias = bias.bfloat16()
-  with pytest.raises(ValueError, match=r"layers\.3.*topk"):
+  with pytest.raises(ValueError, match=r"layers\.3.*gate.*add.Tensor"):
     matrix.expanded_products(model, graph)
   model.model.layers[-1].feed_forward.expert_bias = bias
+  site.inputs[0].dtype = "bfloat16"
+  with pytest.raises(ValueError, match="topk"):
+    matrix.expanded_products(model, graph)
+  site.inputs[0].dtype = "float32"
   assert matrix.expanded_products(model, graph) == clean
 
 
@@ -2903,3 +2907,78 @@ def test_full_reduction_dispatch(capture):  # noqa: F811
       matrix.expanded_products(model, graph)
     site.op = op
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_binary_dispatch(capture, mode):  # noqa: F811
+  raw, _, _, graphs = capture
+  graph = matrix.GraphIR.model_validate_json(graphs[mode])
+  model = matrix.full_model(json.loads(raw))
+  assert any(n.op == "aten.scaled_dot_product_attention.default" for n in graph.nodes)
+  clean = matrix.expanded_products(model, graph)
+  site = next(n for n in graph.nodes if n.op == "aten.add.Tensor" and len(n.inputs) == 2)
+  before = matrix.operator_audit([("graph", graph)])
+  site.op = "aten.sub.Tensor"
+  assert matrix.operator_audit([("graph", graph)])["scalar_flops"] == before["scalar_flops"]
+  with pytest.raises(ValueError, match=r"layers\.0.*sub.Tensor"):
+    matrix.expanded_products(model, graph)
+  site.op = "aten.add.Tensor"
+  fn = model.model.layers[-1].mlp.act_fn
+  original = fn.forward
+  fn.forward = lambda x: original(x) * 1.0
+  with pytest.raises(ValueError, match=r"layers\.1.*mul.Tensor"):
+    matrix.expanded_products(model, graph)
+  del fn.forward
+  assert matrix.expanded_products(model, graph) == clean
+
+
+def test_full_binary_longrope_cold_decode(capture):  # noqa: F811
+  from llm_dag_tracer import trace_model
+
+  cfg = dict(
+    json.loads(capture[0]),
+    model_type="phi3",
+    architectures=["Phi3ForCausalLM"],
+    pad_token_id=0,
+    eos_token_id=2,
+    max_position_embeddings=16,
+    original_max_position_embeddings=8,
+    rope_parameters={
+      "rope_type": "longrope",
+      "partial_rotary_factor": 0.5,
+      "original_max_position_embeddings": 8,
+      "factor": 2.0,
+      "short_factor": [1.0, 1.25],
+      "long_factor": [2.0, 3.0],
+    },
+  )
+  model = matrix.full_model(cfg)
+  graph = trace_model(model.config, mode="decode", cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  assert getattr(model.model.rotary_emb, "long_inv_freq", None) is None
+  site = next(
+    n for n in graph.nodes if n.op == "aten.div.Tensor" and n.namespace == "model/rotary_emb"
+  )
+  divisor = site.attrs["arg_1"]
+  site.attrs["arg_1"] = str(2 * float(divisor))
+  with pytest.raises(ValueError, match=r"rotary_emb.*div.Tensor"):
+    matrix.expanded_products(model, graph)
+  site.attrs["arg_1"] = divisor
+  assert matrix.expanded_products(model, graph) == clean
+
+
+def test_full_binary_complex_rotation():
+  from pathlib import Path
+
+  from llm_dag_tracer import trace_model
+
+  cfg = json.loads((Path(__file__).parent / "fixtures/configs/deepseek_v2.json").read_bytes())
+  model = matrix.full_model(cfg)
+  graph = trace_model(model.config, seq_len=4, enrich=False)
+  assert matrix.expanded_products(model, graph)
+  site = next(
+    n for n in graph.nodes if n.op == "aten.mul.Tensor" and n.inputs[0].dtype == "complex64"
+  )
+  site.namespace += "/missing"
+  with pytest.raises(ValueError, match="mul.Tensor"):
+    matrix.expanded_products(model, graph)

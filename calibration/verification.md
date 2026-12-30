@@ -26333,3 +26333,25 @@ The [remaining T828 checks](#priorities-after-t828) on sliding
 attention, residuals, prefill and external evidence stay open.
 The six same-shape KV substitutions per build still receive no
 attention verdict.
+
+### T830 results
+
+Use the two offline [T828 environments](#t828-results) and run
+`python tests/check_warnings.py -q tests/test_semantics.py -k "gemma or rotary or rotation or qkv"`.
+The four new cases first returned unsupported. All 73 selected
+tests then passed per build. The graph-only `qkv_rope` path now
+checks the local projection and frequency owners, prefix and
+untouched suffix, position input, head views, current KV sources
+and context layout in prefill and decode. Its verdict is independent
+of the recurrent state. A missing schedule or an empty attention
+subset has no positive verdict.
+
+For each T824 decode, visit activation ports in the sliding
+representatives' temporal blocks except the SDPA mask and returned
+history slices. Replace one source at a time by the nearest earlier
+different single-output node with equal shape and dtype, updating
+edge and port together. Remove each edge separately. Per build all
+494 substitutions and 560 deletions lost the match. All restored
+graphs passed. The six historical key substitutions now fail the
+graph check. Window size, mask contents and retention require the
+original model comparison.

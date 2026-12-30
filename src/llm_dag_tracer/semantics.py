@@ -31,7 +31,9 @@ DENSE_DECODER_FAMILIES = DENSE_ROTARY_FAMILIES | {
   "smollm3",
   "starcoder2",
 }
-PARTIAL_ROTARY_FAMILIES = frozenset({"phi", "phi3", "bamba", "nemotron", "qwen3_next"})
+PARTIAL_ROTARY_FAMILIES = frozenset(
+  {"phi", "phi3", "bamba", "nemotron", "qwen3_next", "recurrent_gemma"}
+)
 FP32_EXPERT_ROUTERS = frozenset({"deepseek_v2", "deepseek_v3", "deepseek_v32", "dots1"})
 LONGT5_ENCODER_ATTENTION = {
   "local": "LocalSelfAttention",
@@ -421,20 +423,22 @@ class _Paths:
       }
     )
 
-  def rotary_angles(self, angles: OpNode, rows: int, width: int) -> bool:
+  def rotary_angles(
+    self, angles: OpNode, rows: int, width: int, site: str = "model/rotary_emb"
+  ) -> bool:
     """Require the shared phase to repeat one position-by-frequency product."""
     if (
       angles.op != "aten.cat.default"
       or angles.attrs != {"arg_1": "-1"}
       or len(angles.inputs) != 2
       or self.source(angles) is not self.source(angles, 1)
-      or angles.namespace != "model/rotary_emb"
+      or angles.namespace != site
       or len(angles.outputs) != 1
       or angles.outputs[0].shape != [rows, self.trace.seq_len, width]
       or angles.outputs[0].dtype != "float32"
     ):
       return False
-    return self.rotary_product(self.source(angles), rows, width)
+    return self.rotary_product(self.source(angles), rows, width, site)
 
   @cached_property
   def rotary_device(self) -> str:
@@ -463,7 +467,9 @@ class _Paths:
       return False
     return names[:3] == ["input_ids", "attention_mask", "position_ids"]
 
-  def rotary_product(self, product: OpNode, rows: int, width: int) -> bool:
+  def rotary_product(
+    self, product: OpNode, rows: int, width: int, site: str = "model/rotary_emb"
+  ) -> bool:
     length = self.trace.seq_len
     if product.op != "aten.mul.Tensor" or product.attrs or len(product.inputs) != 2:
       return False
@@ -475,7 +481,7 @@ class _Paths:
       owner = self.source(freq)
       if not self.longrope_update(owner, source, width):
         return False
-    name = "model.rotary_emb.inv_freq"
+    name = site.replace("/", ".") + ".inv_freq"
     if (
       self.by_weight.get(name) is not owner
       or freq.op != "aten.to.device"
@@ -493,13 +499,17 @@ class _Paths:
       (product, [rows, length, width // 2]),
     ):
       if (
-        node.namespace != "model/rotary_emb"
+        node.namespace != site
         or len(node.outputs) != 1
         or node.outputs[0].shape != shape
         or node.outputs[0].dtype != "float32"
       ):
         return False
-    if position.inputs[0].dtype != "int64" or position.inputs[0].shape != [rows, length]:
+    if (
+      (self.family == "recurrent_gemma" and position.namespace != site)
+      or position.inputs[0].dtype != "int64"
+      or position.inputs[0].shape != [rows, length]
+    ):
       return False
     if self.trace.mode == "decode":
       return source is self.slot("input", "position_ids")
@@ -787,6 +797,10 @@ class _Paths:
       angles = []
       owner = "transformer/rotary_emb" if self.family == "falcon" else "model/rotary_emb"
       params = self.model.rope_scaling or {}
+      if self.family == "recurrent_gemma":
+        if params.get("rope_type") != "default":
+          return False
+        owner = head.namespace + "/rotary_emb"
       known = params.get("rope_type", "default") in ROTARY_GRIDS
       for factor, op in ((cos, "cos.default"), (sin, "sin.default")):
         cast = self.unary(factor, "unsqueeze.default", axis)
@@ -812,8 +826,12 @@ class _Paths:
           return False
       if angles[0] is not angles[1]:
         return False
-      if known and self.family in DENSE_ROTARY_FAMILIES | {"phi3", "deepseek_v3"}:
-        return self.rotary_angles(angles[0], rows, d)
+      if known and self.family in DENSE_ROTARY_FAMILIES | {
+        "phi3",
+        "deepseek_v3",
+        "recurrent_gemma",
+      }:
+        return self.rotary_angles(angles[0], rows, d, owner)
     except (KeyError, ValueError):
       return False
     return True
@@ -822,7 +840,7 @@ class _Paths:
     if (
       self.trace.mode == "decode"
       and use_rope
-      and self.family in DENSE_ROTARY_FAMILIES | {"phi3"}
+      and self.family in DENSE_ROTARY_FAMILIES | {"phi3", "recurrent_gemma"}
       and not self.decode_position
     ):
       return self.decode_position
@@ -881,6 +899,8 @@ class _Paths:
           return False
         if use_rope and port != 2 and self.family in PARTIAL_ROTARY_FAMILIES:
           current, head = self.partial_rotation(current, head, port, prefix)
+          if self.family == "recurrent_gemma" and head.namespace != attn.namespace:
+            return False
       except (KeyError, ValueError):
         return False
       rotary = {self.nodes[i].op for i in branch if self.nodes[i].namespace.endswith("rotary_emb")}
@@ -3620,11 +3640,13 @@ class _Paths:
     ):
       raise ValueError("rwkv.blocks.0.pre_ln")
 
-  def recurrent_gemma(self) -> str:
-    """Account for every layer before scoring the traced recurrent subset."""
+  def recurrent_gemma(self) -> tuple[str, str]:
+    """Account for every layer before scoring the two temporal paths independently."""
     folding, kinds = self.graph.layer_folding, self.model.layer_types
-    if self.trace.mode != "decode" or not kinds or not folding.mappings:
-      return "unsupported"
+    decode = self.trace.mode == "decode"
+    if not kinds or not folding.mappings:
+      return "unsupported", "unsupported"
+    invalid = ("mismatch" if decode else "unsupported", "mismatch")
     groups: dict[int, list[int]] = {}
     ranks = {}
     for i, kind in enumerate(kinds):
@@ -3636,8 +3658,8 @@ class _Paths:
       or self.depth != len(groups)
       or sorted(m.traced_layer_idx for m in folding.mappings) != list(groups)
     ):
-      return "mismatch"
-    active = []
+      return invalid
+    states, attention = [], []
     for m in folding.mappings:
       indices = groups[m.traced_layer_idx]
       kind = kinds[indices[0]]
@@ -3647,10 +3669,48 @@ class _Paths:
         or m.original_layer_indices != indices
         or m.repeat_count != len(indices)
       ):
-        return "mismatch"
+        return invalid
       if kind == "linear_attention":
-        active.append(m.traced_layer_idx)
-    return _status(self.recurrent_gemma_state(i) for i in active)
+        if decode:
+          states.append(self.recurrent_gemma_state(m.traced_layer_idx))
+      else:
+        attention.append(self.gemma_attention(m.traced_layer_idx))
+    return _status(states), _status(attention)
+
+  def gemma_linear(self, site: str, inputs: int, outputs: int, *, bias: bool = True) -> OpNode:
+    node = self._condition_linear(site, bias=bias)
+    shapes = [[outputs, inputs], [outputs]] if bias else [[outputs, inputs]]
+    for tensor, shape, role in zip(node.inputs[1:], shapes, ("weight", "bias")):
+      if (
+        tensor.role != "weight"
+        or self.weights[tensor.weight_id or ""].fqn != f"{site}.{role}"
+        or tensor.shape != shape
+        or tensor.dtype != self.model.dtype
+      ):
+        raise ValueError(site)
+    self.require_activation(node, [self.trace.batch_size, self.trace.seq_len, outputs])
+    return node
+
+  def gemma_attention(self, i: int) -> bool | None:
+    prefix = f"model.layers.{i}.temporal_block."
+    hidden, width, kv = self.model.hidden_size, self.model.head_dim, self.model.num_key_value_heads
+    heads = self.model.num_attention_heads
+    if not hidden or not width or not kv or not heads:
+      return None
+    try:
+      norm = self.norm_result(f"model.layers.{i}.temporal_pre_norm")
+      bias = prefix + "q_proj.bias" in self.by_weight
+      for role in "qkv":
+        size = width * (heads if role == "q" else kv)
+        proj = self.gemma_linear(prefix + role + "_proj", hidden, size, bias=bias)
+        if self.source(proj) is not norm:
+          return False
+      out = self.gemma_linear(prefix + "o_proj", heads * width, hidden)
+      return out.id in self.logits_path and self.attention(prefix)
+    except (KeyError, IndexError):
+      return None
+    except ValueError:
+      return False
 
   def recurrent_gemma_state(self, i: int) -> bool | None:
     """Follow one decode from both histories to the saved states and the temporal read."""
@@ -3672,13 +3732,6 @@ class _Paths:
       ):
         raise ValueError(name)
 
-    def linear(name, inputs, outputs):
-      node = self._condition_linear(base + name)
-      parameter(node, 1, name + ".weight", [outputs, inputs])
-      parameter(node, 2, name + ".bias", [outputs])
-      self.require_activation(node, [batch, 1, outputs])
-      return node
-
     def history(role, shape, precision):
       label = f"{role}_{i}"
       past = self.state_slot(self.graph, "input", "past_" + label, shape, precision)
@@ -3691,9 +3744,9 @@ class _Paths:
       if min(width, kernel, heads) < 1 or width % heads or self.trace.seq_len != 1:
         return False
       axes = [batch, 1, width]
-      x = linear("linear_x", hidden, width)
-      y = linear("linear_y", hidden, width)
-      out = linear("linear_out", width, hidden)
+      x = self.gemma_linear(base + "linear_x", hidden, width)
+      y = self.gemma_linear(base + "linear_y", hidden, width)
+      out = self.gemma_linear(base + "linear_out", width, hidden)
       norm = src(x)
       read, act = pair(src(out), "mul.Tensor")
       self.require_activation(norm, [batch, 1, hidden])
@@ -6707,5 +6760,5 @@ def check_paths(
     "qkv_rope": qkv_status,
   }
   if family == "recurrent_gemma":
-    results["recurrent_gemma_state"] = paths.recurrent_gemma()
+    results["recurrent_gemma_state"], results["qkv_rope"] = paths.recurrent_gemma()
   return results

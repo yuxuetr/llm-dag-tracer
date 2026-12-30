@@ -5086,3 +5086,74 @@ def test_recurrent_gemma_output_projection(mode, cap, tied, dtype, granularity):
     reject()
     norm.attrs["arg_1"] = dtype
   assert verify.output_projection(model, graph) is tied
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("kv,fold,dtype", [(2, True, "bfloat16"), (4, False, "float32")])
+def test_gemma_attention_paths(mode, kv, fold, dtype, monkeypatch):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = ["attention", "recurrent"]
+  cfg.num_key_value_heads, cfg.attention_window_size = kv, 6
+  graph = trace_model(
+    cfg,
+    mode=mode,
+    batch_size=2,
+    seq_len=7,
+    cache_len=8,
+    dtype=dtype,
+    granularity="module" if fold else "aten",
+    fold_layers=fold,
+    enrich=False,
+  )
+  path = "qkv_rope"
+  assert check_paths(graph)[path] == "match"
+  assert_renumbering_preserves_paths(graph)
+  slots = {n.label: n for n in graph.nodes if n.kind == "input"}
+  call = next(n for n in graph.nodes if "scaled_dot_product_attention" in n.op)
+  query = parent(graph, call)
+  join = parent(graph, query)
+  rotated = parent(graph, join, 1)
+  plain = parent(graph, join)
+  reject_rewire(graph, path, call, 1, parent(graph, call, 2))
+  reject_rewire(graph, path, rotated, 1, parent(graph, plain, 1))
+  reject_rewire(graph, path, join, 1, plain)
+  reject_rewire(graph, path, query, 1, parent(graph, plain))
+  if kv == 4:
+    key = parent(graph, call, 1)
+    if mode == "prefill":
+      reject_rewire(graph, path, call, 0, key)
+    else:
+      key = parent(graph, key, 1)
+    reject_rewire(graph, path, query, 1, parent(graph, key, 1))
+  freq = find(graph, "0.temporal_block.rotary_emb.inv_freq")
+  phase = next(n for n in graph.nodes if any(t.source_node_id == freq.id for t in n.inputs))
+  position = parent(graph, parent(graph, phase))
+  if mode == "decode":
+    reject_rewire(graph, path, position, 0, slots["input_ids"])
+    update = next(
+      n for n in graph.nodes if n.inputs and n.inputs[0].source_node_id == slots["past_key_0"].id
+    )
+    reject_rewire(graph, path, update, 0, slots["past_value_0"])
+    if not fold:
+      reject_rewire(graph, path, update, 0, slots["past_key_2"])
+  else:
+    with monkeypatch.context() as change:
+      change.setitem(parent(graph, parent(graph, position)).attrs, "arg_1", "1")
+      assert check_paths(graph)[path] == "mismatch"
+  if not fold:
+    reject_rewire(graph, path, phase, 1, find(graph, "2.temporal_block.rotary_emb.inv_freq"))
+  with monkeypatch.context() as change:
+    change.setitem(graph.model.rope_scaling, "partial_rotary_factor", 0.25)
+    assert check_paths(graph)[path] == "mismatch"
+  with monkeypatch.context() as change:
+    change.setattr(graph.layer_folding.mappings[0], "repeat_count", 0)
+    assert check_paths(graph)[path] != "match"
+  edge = next(e for e in graph.edges if e.src_node == freq.id)
+  graph.edges.remove(edge)
+  assert check_paths(graph)[path] != "match"
+  graph.edges.append(edge)
+  assert check_paths(graph)[path] == "match"

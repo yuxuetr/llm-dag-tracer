@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P551–P554](#p551p554-design-and-acceptance) — **2/4 tasks complete** (T802–T805).
+[P551–P554](#p551p554-design-and-acceptance) — **3/4 tasks complete** (T802–T805).
 
 [P550](#p550--reject-reversed-olmo-qkv-limits) — **1/1 tasks complete** (T801).
 
@@ -5003,9 +5003,9 @@ can independently distinguish the inputs.
 
 ## P553 — Locate consumers for retained decoder settings
 
-**Progress** — **0/1 engine tasks complete** (T804). **P1**
+**Progress** — **1/1 engine tasks complete** (T804). **P1**
 
-- [ ] **T804** *(TODO)* T803. Test the nine single-field edits on rows 11, 18, 33, 39, 46 and 67. Check the actual rotary, mask, projection, head and MLP consumers. Keep inconclusive cases open and exercise adjacent releases.
+- [x] **T804** *(DONE)* T803. Test the nine single-field edits on rows 11, 18, 33, 39, 46 and 67. Check the actual rotary, mask, projection, head and MLP consumers. Keep inconclusive cases open and exercise adjacent releases. — Nine stored-only inputs on six releases. 61 tests passed per build. [T804](calibration/verification.md#t804-results).
 
 ## P554 — Recount the frozen review inputs
 

@@ -11,6 +11,7 @@ import transformers
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
+from transformers.cache_utils import DynamicSlidingWindowLayer
 
 from llm_dag_tracer.meta_loader import prepare_meta_model
 from llm_dag_tracer.tracer import _export_program
@@ -24,7 +25,9 @@ def tiny_config(family: str):
     "num_attention_heads": 4,
     "num_key_value_heads": 4,
   }
-  if family == "zamba":
+  if family == "recurrent_gemma":
+    options.update(lru_width=64)
+  elif family == "zamba":
     options.update(num_hidden_layers=6, attn_layer_period=3, attn_layer_offset=2, mamba_d_state=8)
   elif family in ("bamba", "granitemoehybrid"):
     options.update(mamba_n_heads=8, mamba_d_state=8, mamba_n_groups=2, mamba_chunk_size=8)
@@ -506,6 +509,97 @@ def check_export(family: str, dtype: torch.dtype, *, batch: int | None = None) -
             key = f"{stage}.rows.{name}"
             errors[key] = compare(key, actual, torch.cat([s[name] for s in states]))
   return errors
+
+
+@torch.no_grad()
+def check_gemma_state(batch: int, length: int) -> dict:
+  """Compare explicit histories with fresh full prefixes and isolate native cache behavior."""
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(813)
+    model = tiny_model("recurrent_gemma")
+    ids = torch.randint(1, 128, (batch, length + 2))
+  cfg = model.config
+  errors, native = {}, {}
+
+  def observe(key, actual, expected):
+    try:
+      error = compare(key, actual, expected)
+      native[key] = {"status": "verified", "max_absolute_error": error}
+    except NumericalConflict as exc:
+      native[key] = {"status": "conflict", "reason": str(exc)}
+
+  # An empty external cache and a new model are separate controls.
+  reused = deepcopy(model)
+  first = ids[:, :1]
+  target = deepcopy(model)(first, use_cache=False).logits
+  for key in ("fresh", "reuse"):
+    observe(key, reused(first, use_cache=True, cache=DynamicCache(config=cfg)).logits, target)
+
+  explicit, implicit = deepcopy(model), deepcopy(model)
+  timed, automatic = DynamicCache(config=cfg), DynamicCache(config=cfg)
+  history = {}
+  for step in range(3):
+    end = length + step
+    prefix = ids[:, :end]
+    token = prefix[:, -1:]
+    stage = f"decode.{step}" if step else "prefill"
+    fresh = deepcopy(model)
+    cache = DynamicCache(config=cfg)
+    logits = fresh(prefix, cache=cache, use_cache=True).logits
+    # Only the attention layer stores its tensors on DynamicCache.
+    states = {}
+    for i, layer in enumerate(fresh.model.layers):
+      block = layer.temporal_block
+      if hasattr(block, "rg_lru"):
+        states[f"conv_{i}"] = block.conv1d_state
+        states[f"recurrent_{i}"] = block.rg_lru.recurrent_states
+      else:
+        slot = cache.layers[i]
+        if not isinstance(slot, DynamicSlidingWindowLayer):
+          raise ValueError(f"missing sliding history at layer {i}")
+        states[f"key_{i}"] = slot.keys
+        states[f"value_{i}"] = slot.values
+    prepared = prepare_meta_model(
+      deepcopy(cfg),
+      mode="decode" if step else "prefill",
+      seq_len=length,
+      batch_size=batch,
+      cache_len=end - 1,
+      fold_layers=False,
+    )
+    prepared.wrapper.m = reused
+    inputs = {"input_ids": token if step else prefix, "attention_mask": torch.ones_like(prefix)}
+    if not step:
+      explicit(prefix, cache=timed, use_cache=True)
+      implicit(prefix, cache=automatic, use_cache=True)
+      output = replay_program(prepared, inputs, stage, cfg.vocab_size)
+      errors["prefill.logits"] = compare("prefill.logits", output, logits)
+      history = states
+      continue
+    positions = torch.full_like(token, end - 1)
+    inputs.update(position_ids=positions, **{"past_" + k: v for k, v in history.items()})
+    output = replay_program(prepared, inputs, stage, cfg.vocab_size)
+    result = dict(zip(prepared.output_names, output, strict=True))
+    expected = {"logits": logits[:, -1:], **{"present_" + k: v for k, v in states.items()}}
+    if result.keys() != expected.keys() or len(output) != len(expected):
+      raise NumericalConflict(f"{stage}: unexpected RecurrentGemma state names")
+    for name, value in expected.items():
+      errors[stage + "." + name] = compare(stage + "." + name, result[name], value)
+    history = {k: result["present_" + k] for k in states}
+    rows = torch.cat([deepcopy(model)(row[None], use_cache=False).logits[:, -1:] for row in prefix])
+    errors[stage + ".rows"] = compare(stage + ".rows", result["logits"], rows)
+    chosen = explicit(token, cache=timed, use_cache=True, position_ids=positions)
+    errors[stage + ".explicit"] = compare(stage + ".explicit", chosen.logits, rows)
+    observe(f"implicit.{step}", implicit(token, cache=automatic, use_cache=True).logits, rows)
+  return {
+    "scope": "synthetic_cpu",
+    "seed": 813,
+    "batch": batch,
+    "prefix": length,
+    "dtype": "torch.float32",
+    "max_absolute_errors": errors,
+    "native": native,
+  }
 
 
 def profiles():

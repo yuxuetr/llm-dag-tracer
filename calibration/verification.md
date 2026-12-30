@@ -25752,3 +25752,45 @@ Run `python tests/check_warnings.py -q tests/test_config.py tests/test_meta_load
 Each build passed 366 tests with zero warnings, including repeated
 export. Removed the old RG-LRU warning allowance. No warning filter
 or upstream code changed. Focused Pyright and Ruff passed.
+
+### T815 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py`
+and the following on each offline build. Five new cases first failed
+without the diagnostic. All 83 tests now pass without warnings.
+Ruff and focused Pyright passed.
+
+```sh
+python - <<'PY'
+from recurrent_numerics import check_gemma_state
+for batch, length in ((1, 1), (2, 6), (3, 4)):
+  row = check_gemma_state(batch, length)
+  print(batch, length, max(row["max_absolute_errors"].values()), row["native"])
+PY
+```
+
+Seed 813, synthetic CPU FP32, unpadded inputs. The prefill graph
+produces logits. Seed the first history from a separate official
+full prefix. Pass the first exported step's results to the second
+step. Check logits, all eight returned states per step, independent
+uncached rows and explicit-position native calls. Each build passed
+69 comparisons across three requests. The maximum absolute error
+was 1.20e-6 or less. Zeroing either the first convolution history
+or the final RG-LRU input broke the first decode comparison.
+
+| Batch / prefix | Reused module, empty external cache | Implicit position step 1 | Implicit position step 2 |
+| --- | ---: | ---: | ---: |
+| 1 / 1 | 0.050492 | 0.144847 | 0.069537 |
+| 2 / 6 | 0.050541 | 0.146632 | 0.190973 |
+| 3 / 4 | 0.069795 | 0.263966 | 0.304110 |
+
+These maximum absolute logit errors concern direct Transformers
+calls on 5.26.0 and 5.28.0.dev0. A fresh one-token call matched
+exactly in all three controls. A second one-token call with a new
+external cache retained convolution history on the model. On the
+six-token prefill, cache.get_seq_length() reported zero while
+attention layer 2 reported six. Supplying positions 6 and 7 brought
+the native step errors below 5e-7 against batched prefixes.
+Keep the nine direct-call conflicts separate from the explicit
+tracer path. These tests do not certify native generation, other
+precisions, learned weights or a public release.

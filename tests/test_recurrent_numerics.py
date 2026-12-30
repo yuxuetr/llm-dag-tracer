@@ -392,3 +392,38 @@ def test_rwkv_control_failure_stays_separate(monkeypatch, missing):
   for control in result["row_controls"]:
     assert control["status"] == ("unknown" if missing else "conflict")
     assert ("row unavailable" if missing else "key_input") in control["reason"]
+
+
+@pytest.mark.parametrize("batch,length", [(1, 1), (2, 6), (3, 4)])
+def test_recurrent_gemma_cpu_handoffs(batch, length):
+  from recurrent_numerics import check_gemma_state
+
+  rng = torch.get_rng_state()
+  result = check_gemma_state(batch, length)
+  errors = result["max_absolute_errors"]
+  assert torch.equal(rng, torch.get_rng_state())
+  assert max(errors.values()) < 1e-5
+  for i in (1, 2):
+    for role in ("conv_0", "conv_1", "key_2", "value_2", "recurrent_3", "recurrent_0"):
+      assert f"decode.{i}.present_{role}" in errors
+    assert f"decode.{i}.rows" in errors
+    assert f"decode.{i}.explicit" in errors
+  assert result["native"]["fresh"]["status"] == "verified"
+  assert result["native"]["implicit.2"]["status"] in ("verified", "conflict")
+  assert result["native"]["reuse"]["status"] in ("verified", "conflict")
+
+
+@pytest.mark.parametrize("name", ["past_conv_0", "past_recurrent_3"])
+def test_recurrent_gemma_cannot_drop_history(monkeypatch, name):
+  import recurrent_numerics as n
+
+  replay = n.replay_program
+
+  def drop(prepared, inputs, stage, vocab):
+    if stage == "decode.1":
+      inputs[name] = torch.zeros_like(inputs[name])
+    return replay(prepared, inputs, stage, vocab)
+
+  monkeypatch.setattr(n, "replay_program", drop)
+  with pytest.raises(n.NumericalConflict, match=r"decode\.1\."):
+    n.check_gemma_state(2, 6)

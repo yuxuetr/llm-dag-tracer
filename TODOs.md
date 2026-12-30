@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P612–P616](#p612p616-design-and-acceptance) — **2/5 tasks complete** (T863–T867).
+[P612–P616](#p612p616-design-and-acceptance) — **3/5 tasks complete** (T863–T867).
 
 [P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
@@ -5739,9 +5739,9 @@ independent and make no protocol or external model changes.
 
 ## P614 — Check batch transitions after long prompts
 
-**Progress** — **0/1 engine tasks complete** (T865). **P0**
+**Progress** — **1/1 engine tasks complete** (T865). **P0**
 
-- [ ] **T865** *(TODO)* T864. Exercise same and changed batches after an eight-token prefill on both schedules. Verify width 64 reuse and reset. Separate the width 48 one-token initialization failure from warm runs and longer requests.
+- [x] **T865** *(DONE)* T864. Exercise same and changed batches after an eight-token prefill on both schedules. Verify width 64 reuse and reset. Separate the width 48 one-token initialization failure from warm runs and longer requests. — Each build detected 12 stale steps in 42 prefix checks. Two more requests failed during initialization. All ten clean transitions matched fresh generation exactly. [T865](calibration/verification.md#t865-results).
 
 ## P615 — Validate original recurrent projections
 

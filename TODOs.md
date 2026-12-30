@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P556–P560](#p556p560-design-and-acceptance) — **0/5 tasks complete** (T807–T811).
+
 [P555](#p555--reject-inconsistent-in-place-clipping) — **1/1 tasks complete** (T806).
 
 [P551–P554](#p551p554-design-and-acceptance) — **4/4 tasks complete** (T802–T805).
@@ -5033,6 +5035,54 @@ per-port validation for order and data flow. An in-place write can
 affect the input even when its return value has no consumers.
 
 - [x] **T806** *(DONE)* T805. Reject bypassed in-place writes and invalid standalone bounds in both modes on both families. Preserve valid clipped and unclipped layouts and replay affected pinned observations on both builds. — Both builds rejected the bypasses and passed 149 focused tests. Pinned results agree. [T806](calibration/verification.md#t806-results).
+
+## P556–P560 design and acceptance
+
+The [T805 priorities](calibration/verification.md#priorities-after-t805)
+leave four DeepSeek FP8 and 14 parallelism declarations. On T806 the
+graph checker accepts 128.0 for an archived integer 128 in the raw
+block dimensions. A non-string method containing "fp8" can trigger an
+eight-bit estimate. Preserve the raw input and keep invalid summaries
+unknown. Check typed identity before accepting the expert inventory.
+
+In both builds, switching the official pre-load replacement to static
+adds activation parameters to dense projections and grouped experts.
+Compare all decoder owners to the pinned header pairs. Keep the
+appended predictor out of that comparison. Separate this structural
+observation from a quantized forward. For V3.2 exercise the official
+converter on synthetic tiles and keep the observed F32 storage visible.
+Do not infer any released values, deployment or training topology.
+Use existing offline audits and leave GraphIR and Model Evidence unchanged.
+
+## P556 — Preserve quantization field types
+
+**Progress** — **0/1 engine tasks complete** (T807). **P0**
+
+- [ ] **T807** *(TODO)* T806. Reject type drift in raw DeepSeek graph metadata. Stop deriving methods, formats, activation strings, block geometry or bit estimates from malformed inputs. Exercise valid FP8 and adjacent quantizers.
+
+## P557 — Match quantized decoder parameters to archived owners
+
+**Progress** — **0/1 engine tasks complete** (T808). **P0**
+
+- [ ] **T808** *(TODO)* T807. Compare dynamic and static pre-load models for rows 9, 14 and 15. Check dense and grouped weight and scale ownership, scalar and per-expert activation slots and exclusions. Require both controls and all archived pairs for layout-only credit.
+
+## P558 — Check the V3.2 scale converter
+
+**Progress** — **0/1 engine tasks complete** (T809). **P1**
+
+- [ ] **T809** *(TODO)* T808. Check UE8M0 and float scales, E4M3 values and reconstruction against independent tile expectations. Include signs, zeros, a boundary and an incomplete tile. Report only synthetic conversion and retain the actual header dtype.
+
+## P559 — Separate release declarations from sharding decisions
+
+**Progress** — **0/1 engine tasks complete** (T810). **P1**
+
+- [ ] **T810** *(TODO)* T809. Compare original and edited model fields against concrete official TP and EP plans on all 14 affected releases. Exercise two-rank expert ownership with a separate distributed configuration and synthetic IDs where supported. Keep historical training and deployment unverified.
+
+## P560 — Reconcile the original review after FP8 controls
+
+**Progress** — **0/1 engine tasks complete** (T811). **P1**
+
+- [ ] **T811** *(TODO)* T808–T810. Replay original and fresh matrices in both builds. Challenge missing, mistyped and mismatched evidence, compare the 291 declarations and preserve prior scopes. Document commands, denominators and remaining gaps.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

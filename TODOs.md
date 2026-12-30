@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P626–P629](#p626p629-design-and-acceptance) — **3/4 tasks complete** (T877–T880).
 
-[P630](#p630--reject-duplicate-expert-declarations) — **0/1 tasks complete** (T881).
+[P630](#p630--reject-duplicate-expert-declarations) — **1/1 tasks complete** (T881).
 
 [P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
@@ -5917,14 +5917,14 @@ release, fixtures and synthetic controls outside its denominator.
 
 ## P630 — Reject duplicate expert declarations
 
-**Progress** — **0/1 engine tasks complete** (T881). **P0**
+**Progress** — **1/1 engine tasks complete** (T881). **P0**
 
 Run before T880. A second expert row marked inapplicable bypassed
 the filtered active count check on both builds. All 72 routed and
 204 dense queries accepted the duplicate. Check uniqueness before
 ignoring inapplicable rows. Keep unique parameter queries independent.
 
-- [ ] **T881** *(TODO)* T878. Reject duplicate expert counts and top-k rows in either order even when one row is inapplicable. Recheck clean and restored active counts.
+- [x] **T881** *(DONE)* T878. Reject duplicate expert counts and top-k rows in either order even when one row is inapplicable. Recheck clean and restored active counts. — Both builds rejected all 552 duplicated inputs per matrix in either order and preserved independent totals. [T881](calibration/verification.md#t881-results).
 
 ## P629 — Reconcile replay and coverage
 

@@ -28798,3 +28798,78 @@ Both builds passed 42 focused cases including all twelve negative
 controls and their restorations. The eight pinned Qwen2 pairs
 cover 340 layers per mode in BF16, with depths from 28 to 80.
 The smaller FP32 and BF16 controls are separate from those pairs.
+
+### T902 results
+
+The two offline builds used Python 3.12.9, Torch 2.15.0,
+Diffusers 0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Replay the
+[compute export](../README.md#per-release-field-verification) with
+the original graph and config directories. To run the synthetic
+negative controls, use the following command.
+
+```sh
+python tests/check_warnings.py -q tests/test_verification_matrix.py \
+  -k 'full_linear or full_router or full_conv or full_qwen2'
+```
+
+**Observed calls per build.** For each of the 69 pairs, record the
+counter passed into `_check_full_calls` after it matches. The
+200,721 T897 calls reproduced exactly after projecting away the new
+convolution weight name. The extra 29,688 calls are all bias-free.
+The following rows partition the functional projections in those
+counters. The last two rows give separate totals across all monitored
+operations and the explicit scalar work respectively.
+
+| Observation | Prefill | Decode |
+| --- | ---: | ---: |
+| Direct Linear with bias | 1,849 | 1,849 |
+| Direct Linear without bias, including rescaled RWKV | 13,914 | 13,914 |
+| Router with direct weight | 514 | 514 |
+| Router with converted weight | 320 | 320 |
+| Conv1d view with bias | 476 | 476 |
+| Conv1d view without bias | 96 | 96 |
+| All monitored calls | 123,898 | 106,511 |
+| Explicit scalar FLOPs | 6,924,067,080 | 1,190,005,889 |
+
+Independent output dimensions and [operator formulas](#t896-results)
+reproduced every scalar subtotal, function count, comparison count
+and separate RWKV setup count. No FLOPs were added for observing
+a previously unmonitored projection. These are partial results.
+
+**Mutations per build.** Repeat the [T897 controls](#t897-results)
+over 1,581 request and overload pairs. Changing operator, namespace,
+repeat count or removing, adding or editing an observed call gave
+9,486 rejections. The 138 equal-cost edits and 548 bias edits also
+failed. Change each bias-free projection output dtype in turn
+(1,796), remove each convolution kernel reference (182), then
+change the squeeze axis (182). Both builds rejected all 12,332
+edits. All 138 unmodified requests matched again.
+
+**Remaining gaps.** The last Qwen2 attention layer can still
+receive a view of the correct table with zero stride in the
+frequency dimension. The same substitution on either projection
+also escaped the original-object check. All eight combinations
+of query, key, cosine or sine with prefill or decode passed on
+both builds. They kept the tensor shape, dtype, base object and
+operator counts. Check the view layout at each product as well.
+
+The native-only rebuild and the full matrix reproduced T896 in
+both environments. The single historical T773 comparison about
+LFM2 `/tie_embedding` persists. No new pinned headers or Mamba
+position limits appeared in the two offline caches. The 69 native
+passes still have 5,197 of 5,673 applicable fields verified. The
+476 remaining fields include 414 partial results, 56 unknowns,
+three conflicts and three mismatches. The Gemma replay still
+has 54 FP32 scan comparisons within tolerance and 108 lower
+precision comparisons outside it.
+
+Both builds passed 4,367 distinct Python tests including two-rank
+Gloo, with 18 reviewed warnings, and 93 Rust tests. The existing
+macOS SDK discovery warnings remain. Ruff and Pyright passed.
+
+Across the 75 public releases, 5,300 of 6,296 fields are verified
+and no release is complete. Both compute exports reproduced T896
+byte for byte. The operator files add the bias-free calls above.
+Run `shasum -a 256 --check SHA256SUMS` in the ignored directory
+`out/verification-matrix/t902` to check all twelve files.

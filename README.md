@@ -1652,7 +1652,7 @@ are checked separately and excluded from request arithmetic.
 The replay checks call counts without observing expert IDs, input
 values or kernel instructions.
 
-The [69 public pairs](calibration/verification.md#t896-results)
+The [69 public pairs](calibration/verification.md#t902-results)
 reproduced every recorded explicit scalar subtotal in both builds.
 This result covers those requests only. Conditional work remains
 bounded and the cost of opaque kernels remains unknown.

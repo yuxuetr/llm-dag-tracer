@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P605–P609](#p605p609-design-and-acceptance) — **2/5 tasks complete** (T856–T860).
+[P605–P609](#p605p609-design-and-acceptance) — **3/5 tasks complete** (T856–T860).
 
 [P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
@@ -5651,9 +5651,9 @@ backend assumptions. Keep synthetic checks out of public coverage.
 
 ## P607 — Verify independent sparse cache dimensions
 
-**Progress** — **0/1 engine tasks complete** (T858). **P0**
+**Progress** — **1/1 engine tasks complete** (T858). **P0**
 
-- [ ] **T858** *(TODO)* T857. Combine independent LRU channels, grouped KV and a short kernel. Drop individual raw dimensions and challenge known axes, per-layer growth and fixed bytes. Prevent unsupported aggregate conclusions. Preserve determinate conflicts.
+- [x] **T858** *(DONE)* T857. Combine independent LRU channels, grouped KV and a short kernel. Drop individual raw dimensions and challenge known axes, per-layer growth and fixed bytes. Prevent unsupported aggregate conclusions. Preserve determinate conflicts. — Both builds passed 89 checks. Missing depth no longer borrows the reported layer count for recurrent totals. [T858](calibration/verification.md#t858-results).
 
 ## P608 — Replay grouped sparse captures with the official model
 

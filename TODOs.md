@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P550](#p550--reject-reversed-olmo-qkv-limits) — **0/1 tasks complete** (T801).
+[P550](#p550--reject-reversed-olmo-qkv-limits) — **1/1 tasks complete** (T801).
 
 [P546–P549](#p546p549-design-and-acceptance) — **4/4 tasks complete** (T797–T800).
 [T800 results](calibration/verification.md#t800-results) — Six inputs classified on Falcon-40B
@@ -4956,7 +4956,7 @@ tests, offline regressions and replay with both Transformers builds.
 
 ## P550 — Reject reversed OLMo QKV limits
 
-**Progress** — **0/1 engine tasks complete** (T801). **P0**
+**Progress** — **1/1 engine tasks complete** (T801). **P0**
 
 [The T800 probe](calibration/verification.md#priorities-after-t800)
 showed that both official config classes accept negative and non-finite
@@ -4967,7 +4967,7 @@ null values and distinguish 0.0 (an actual zero clamp) from null.
 The current version still needs a separate live-path verification for
 non-null bounds before assigning credit to rows 1 and 5.
 
-- [ ] **T801** *(TODO)* T800. Reject negative, non-finite and mistyped clip_qkv on OLMo and OLMoE. Exercise raw, nested, comparison, constructed and folding paths on both builds. Keep unrelated families unchanged and replay both pinned releases.
+- [x] **T801** *(DONE)* T800. Reject negative, non-finite and mistyped clip_qkv on OLMo and OLMoE. Exercise raw, nested, comparison, constructed and folding paths on both builds. Keep unrelated families unchanged and replay both pinned releases. — Both builds passed 924 tests. The T800 review is unchanged. [T801](calibration/verification.md#t801-results).
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

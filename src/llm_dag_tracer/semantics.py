@@ -110,6 +110,8 @@ def rotary_factors(params: dict, limit: int | None) -> tuple[float, float]:
 
 
 def attention_module(family: str) -> str:
+  if family == "recurrent_gemma":
+    return "temporal_block"
   if family == "falcon":
     return "self_attention"
   if family == "nemotron_h":

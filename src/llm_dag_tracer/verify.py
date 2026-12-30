@@ -1001,6 +1001,12 @@ def framework_layer_type(block, i: int) -> str | None:
     attn = block.self_attention
   kind = type(attn).__name__
   mixer = type(getattr(block, "mixer", None)).__name__
+  if type(block).__name__ == "RecurrentGemmaDecoderLayer":
+    temporal = type(getattr(block, "temporal_block", None)).__name__
+    return {
+      "RecurrentGemmaAttention": "sliding_attention",
+      "RecurrentGemmaRecurrentBlock": "linear_attention",
+    }.get(temporal)
   if attn is not None and kind in (
     "MistralAttention",
     "MixtralAttention",
@@ -3802,7 +3808,7 @@ def _check_olmo3_rotary(model, graph: GraphIR) -> None:
         raise ValueError(error)
 
 
-def _rotary_grid(params: dict, width: int, limit: int, end: int, error: str):
+def _rotary_grid(params: dict, width: int, limit: int | None, end: int, error: str):
   """Compute the initial and effective grids independently of the framework buffers."""
   import torch
 
@@ -3847,7 +3853,7 @@ def _rotary_grid(params: dict, width: int, limit: int, end: int, error: str):
     # Static policies already use the final grid at initialization.
     initial = frequencies
     if kind == "dynamic":
-      if width <= 2:
+      if width <= 2 or limit is None:
         raise ValueError(f"{error} dynamic width")
       stretch = 1 + ratio * max(0, end - limit) / limit
       frequencies = initial * stretch ** (-2 * bins / (width - 2))
@@ -3869,7 +3875,7 @@ def _rotary_grid(params: dict, width: int, limit: int, end: int, error: str):
 
 
 def _check_rotary_reference(
-  model, graph: GraphIR, width: int, layer_type: str | None = None
+  model, graph: GraphIR, width: int, layer_type: str | None = None, *, owner=None
 ) -> None:
   """Check a weight-free CPU rotary module against the independent frequency grid."""
   import torch
@@ -3885,7 +3891,8 @@ def _check_rotary_reference(
     return
 
   theta = params.get("rope_theta")
-  limit = cfg.max_position_embeddings
+  # RecurrentGemma has a fixed frequency grid without a maximum position field.
+  limit = getattr(cfg, "max_position_embeddings", None)
   if kind == "longrope" and cfg.model_type == "phi3":
     # Generation reads the top-level limit. Constructing the CPU reference can
     # overwrite the nested selector, so compare them before that construction.
@@ -3900,8 +3907,9 @@ def _check_rotary_reference(
   scaling = {k: v for k, v in params.items() if v is not None}
   if not layer_type and kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
     scaling = None
-  stack = model.transformer if cfg.model_type == "falcon" else model.model
-  rotary = getattr(stack, "rotary_emb", None)
+  if owner is None:
+    owner = model.transformer if cfg.model_type == "falcon" else model.model
+  rotary = getattr(owner, "rotary_emb", None)
   prefix = f"{layer_type}_" if layer_type else ""
   name = prefix + "inv_freq"
   buffer = getattr(rotary, name, None)
@@ -4479,7 +4487,18 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     return None
   active = HYBRID_ATTENTION_TYPES.get(family)
   rotary = {}
-  if active:
+  gemma = family == "recurrent_gemma"
+  if gemma:
+    active = "sliding_attention"
+    _recurrent_gemma_owners(model, graph)
+    if active not in cfg.layer_types:
+      return None
+    rotary = {
+      m.traced_layer_idx: True
+      for m in graph.layer_folding.mappings
+      if cfg.layer_types[m.original_layer_indices[0]] == active
+    }
+  elif active:
     rotary = _hybrid_attention_owners(model, graph)
     if not rotary:
       return None
@@ -4564,7 +4583,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       for name in ("q_layernorm", "k_layernorm"):
         shapes[name + ".weight"] = shapes[name + ".bias"] = (width,)
     slots = {"key": (kv, width), "value": (kv, width)}
-  linear(output, h, n * v, bias)
+  linear(output, h, n * v, gemma or bias)
   for key in (
     "num_attention_heads",
     "num_key_value_heads",
@@ -4589,12 +4608,31 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       raise ValueError("wrong partial rotary factor")
     rotary_width = int(width * factor)
     freq = getattr(getattr(model.model, "rotary_emb", None), "inv_freq", None)
-    if not rotary_width or rotary_width % 2 or freq is None or freq.shape != (rotary_width // 2,):
+    if (
+      not rotary_width
+      or rotary_width % 2
+      or (not gemma and (freq is None or freq.shape != (rotary_width // 2,)))
+    ):
       raise ValueError("wrong partial rotary width or frequency buffer")
   for i, layer in enumerate(layers):
     if active and cfg.layer_types[i] != active:
       continue
     attn = layer.get_submodule(attention_module(family))
+    if gemma:
+      if (
+        framework_layer_type(layer, i) != active
+        or type(cfg.sliding_window) is not int
+        or cfg.sliding_window < (2 if graph.trace.mode == "decode" else 1)
+        or getattr(attn, "sliding_window", None) != cfg.sliding_window
+        or getattr(attn, "is_causal", None) is not True
+        or getattr(attn, "num_attention_heads", None) != n
+        or getattr(attn, "num_key_value_heads", None) != kv
+        or width != h // n
+        or getattr(attn, "scaling", None) != width**-0.5
+        or cfg.rope_parameters.get("rope_type") != "default"
+      ):
+        raise ValueError(f"layer {i}: wrong RecurrentGemma attention settings")
+      _check_rotary_reference(model, graph, rotary_width, owner=attn)
     if clips and not _same_value(getattr(attn.config, "clip_qkv", ...), limit, ""):
       raise ValueError(f"layer {i}: wrong clip_qkv")
     if falcon and (
@@ -4664,7 +4702,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   if family == "olmo3":
     for layer_type in sorted(set(cfg.layer_types)):
       _check_rotary_reference(model, graph, rotary_width, layer_type)
-  elif not rotary or any(rotary.values()):
+  elif not gemma and (not rotary or any(rotary.values())):
     _check_rotary_reference(model, graph, rotary_width)
   if mla:
     return "mla"

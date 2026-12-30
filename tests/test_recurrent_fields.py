@@ -250,3 +250,95 @@ def test_gemma_attention_only_has_no_recurrent_path():
   graph = trace_model(cfg, mode="decode", cache_len=3, enrich=False)
   assert check_paths(graph)["recurrent_gemma_state"] == "unsupported"
   assert verify.recurrent_geometry(model, graph) is None
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("kv,history,fold", [(1, 3, False), (2, 8, True), (4, 5, False)])
+def test_gemma_sliding_attention(mode, kv, history, fold, monkeypatch):
+  import torch
+  from test_semantics import parent, rewire
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = ["attention", "recurrent"] if kv != 4 else ["attention"]
+  cfg.num_key_value_heads, cfg.attention_window_size = kv, 6
+  cfg.attention_bias = kv == 1
+  cfg.rope_parameters["partial_rotary_factor"] = 1.0 if kv == 1 else 0.5
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(
+    cfg,
+    mode=mode,
+    batch_size=2,
+    seq_len=7,
+    cache_len=history,
+    fold_layers=fold,
+    enrich=False,
+  )
+  kind = {1: "mqa", 2: "gqa", 4: "mha"}[kv]
+  assert verify.attention_geometry(model, graph) == kind
+  owner = model.model.layers[2].temporal_block
+  for obj, key, bad in (
+    (owner, "layer_idx", 0),
+    (owner, "num_key_value_groups", 9),
+    (owner, "sliding_window", 5),
+    (owner, "is_causal", False),
+    (owner, "scaling", 0.5),
+    (owner, "num_key_value_heads", 3),
+    (
+      owner.rotary_emb._buffers,
+      "inv_freq",
+      torch.zeros_like(owner.rotary_emb.inv_freq, device="cpu"),
+    ),
+    (owner.rotary_emb, "attention_scaling", 0.5),
+    (owner.o_proj._parameters, "bias", None),
+    (model.config, "attention_window_size", 7),
+    (graph.model, "rope_theta", 5000.0),
+    (graph.model, "num_key_value_heads", 3),
+    (graph.layer_folding.mappings[0], "repeat_count", 0),
+  ):
+    with monkeypatch.context() as change:
+      if isinstance(obj, dict):
+        change.setitem(obj, key, bad)
+      else:
+        change.setattr(obj, key, bad)
+      with pytest.raises(ValueError):
+        verify.attention_geometry(model, graph)
+    assert verify.attention_geometry(model, graph) == kind
+  call = next(n for n in graph.nodes if "scaled_dot_product_attention" in n.op)
+  cutoff = next(n for n in graph.nodes if n.op == "aten.sub.Tensor" and n.namespace == "model")
+  for node, key, bad in (
+    (call, "scale", "0.5"),
+    (call, "dropout_p", "0.1"),
+    (cutoff, "arg_1", "5"),
+  ):
+    with monkeypatch.context() as change:
+      change.setitem(node.attrs, key, bad)
+      with pytest.raises(ValueError, match="SDPA"):
+        verify.attention_geometry(model, graph)
+  if mode == "decode":
+    slots = {n.label: n for n in graph.nodes if n.kind in ("input", "output")}
+    key = parent(graph, slots["present_key_0"])
+    value = parent(graph, slots["present_value_0"])
+    with monkeypatch.context() as change:
+      change.setitem(key.attrs, "arg_2", "-4")
+      with pytest.raises(ValueError, match="retained"):
+        verify.attention_geometry(model, graph)
+    for node, bad in ((parent(graph, key), slots["past_value_0"]), (slots["present_key_0"], value)):
+      old = parent(graph, node)
+      rewire(graph, node, 0, bad)
+      with pytest.raises(ValueError, match="key|retained"):
+        verify.attention_geometry(model, graph)
+      rewire(graph, node, 0, old)
+    edge = next(e for e in graph.edges if e.src_node == value.id)
+    graph.edges.remove(edge)
+    with pytest.raises(ValueError, match="retained"):
+      verify.attention_geometry(model, graph)
+    graph.edges.append(edge)
+  assert verify.attention_geometry(model, graph) == kind
+
+
+def test_gemma_recurrent_only_has_no_attention():
+  cfg = tiny_config("recurrent_gemma")
+  cfg.block_types = ["recurrent"]
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(cfg, mode="prefill", seq_len=4, enrich=False)
+  assert verify.attention_geometry(model, graph) is None

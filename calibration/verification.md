@@ -26355,3 +26355,34 @@ edge and port together. Remove each edge separately. Per build all
 graphs passed. The six historical key substitutions now fail the
 graph check. Window size, mask contents and retention require the
 original model comparison.
+
+### T831 results
+
+Run the following in each [T828 environment](#t828-results).
+
+```sh
+python tests/check_warnings.py -q tests/test_semantics.py tests/test_recurrent_fields.py tests/test_verify.py \
+  -k 'gemma or rotary or sliding or sdpa or attention_geometry'
+```
+
+The six positive attention fixtures initially returned no verdict.
+All 83 selected tests passed after the change. All six T824 decodes
+now return GQA and all six past key substitutions fail on each
+build. With four query heads, test one KV head with bias and full
+rotation, two with folding and half rotation, and four with an
+attention-only schedule. Exercise both modes at window six, prompt
+length seven and absolute histories three, eight and five respectively.
+Compare every original owner and the explicit SDPA arguments. Check
+the absolute mask bounds and row lookup and the exact slice of
+each consumed KV concatenation returned to the next step. For each
+local rotary module check its buffer metadata and a fresh weight-free
+CPU grid against independent FP64 frequencies. Meta buffers themselves
+have no values.
+
+The recurrent-only prefill has no attention result. A separate
+recurrent-only decode probe failed in both frameworks before graph
+export. Transformers requested mask sizes from a cache containing
+only linear layers. Reproduce with the recurrent-only test config
+and `trace_model(cfg, mode="decode", cache_len=3, enrich=False)`.
+Test a prepared mask on this schedule separately. Keep the ordinary
+mask and KV cache on every stack with an attention layer.

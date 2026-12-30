@@ -375,7 +375,13 @@ uncached prefill graph returns logits only. The [CPU replay](calibration/verific
 found stale state on reused native models with a new external cache
 and incorrect implicit positions on both tested Transformers builds.
 The [configuration checks](calibration/verification.md#t816-results)
-cover both folded and unfolded temporal owners.
+cover both folded and unfolded temporal owners. The reader also
+checks [head grouping](calibration/verification.md#t819-results)
+for the active layers. Supply int64 `position_ids` of shape
+`[batch, 1]` for decode. Zero resets that row's accumulator while
+the convolution retains its history. For comparisons with unpadded
+execution, run each prompt separately. Left padding can change
+real token outputs even with explicit positions.
 
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).
@@ -1808,6 +1814,23 @@ FP32 RWKV replay checks the logits and all 15 state tensors against
 full histories computed one row at a time. The report records
 `modeling_rwkv_sha256` to distinguish the original implementation
 from the [isolated two-line fix](calibration/verification.md#t638-results).
+
+Run the [RecurrentGemma audit](calibration/verification.md#t822-results)
+separately to compare left-padded prompts and two decode steps in
+FP32, FP16 and BF16.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/gemma_numerics.py > gemma.json
+```
+
+`export_max_absolute_errors` compares each program with the native
+call using the same inputs. The initial decode histories come from
+an explicitly timed native prefill. `drift` reports maximum absolute
+and RMS errors against independent block calculations, full prefixes
+and individual rows. Inspect `within_fp32_tolerance` for each comparison.
+The command fails on export disagreement or a failed FP32 reference
+check. Lower precision drift and deliberate padding controls are
+reported separately and can exceed that tolerance on a successful run.
 
 ### Offline configuration and counting gate
 

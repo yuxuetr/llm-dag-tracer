@@ -26021,8 +26021,8 @@ cumulative mask minus one, clamped at zero. Repeat with ID 77 in
 the same masked positions. No pretrained weights were used.
 
 **Export agreement.** Per build all 114 tensors agreed exactly with
-their native counterparts. Six profiles times one prompt output
-plus two steps of nine tensors per profile. Compare the uncached
+their native counterparts. Each of six profiles covers one prompt
+output and two steps of nine tensors each. Compare the uncached
 prefill program with default native timing. Initialize decode with
 a separate native, explicitly timed prefill and use step one's eight
 exported histories at step two. Tests detect substituting the mask,
@@ -26055,5 +26055,73 @@ reset does not clear the convolution tail. Zero pad embeddings and
 initial biases in a synthetic fixture cannot establish equivalence
 for learned weights. Lower precision deltas are measurements, with
 maximum absolute and RMS errors retained for all 37 contrasts per
-profile. No wider acceptance bound was introduced. Each build passed all 27 selected tests. Ruff and
-Pyright passed on src and tests.
+profile. No wider acceptance bound was introduced. Each build passed
+all 27 selected tests. Ruff and Pyright passed on src and tests.
+
+### T823 results
+
+Repeat the [T817 matrix and compute commands](#t817-results)
+on both T819 builds, using the saved T773 inputs and the newly
+produced matrix for the compute replay. Both matrices and both
+compute reports match T817 byte for byte. The public summaries match
+T773. These are offline replays of the original captures. The 69
+native passes retain 5,197 verified of 5,673 applicable cells, with
+476 still open, including 450 compute cells. Six additional public
+releases remain blocked. No release out of 75 has every applicable
+field verified. T821 and T822 have separate synthetic denominators.
+
+**Python and Rust interoperability.** Repeat [T816](#t816-results)
+with FP16 added to FP32 and BF16. Use four layers, four query heads,
+two KV heads and a window of six. Test the default pattern at 64
+channels, kernel four and history six. Then use alternating attention
+and recurrent blocks at 48 channels, kernel two and history three.
+Trace prefill and decode with batch two. Pass each pair to
+`llm-dag-tracer evidence export`. Require both modes and layer_types,
+cache_input, cache_output, cache_storage and decode_position in
+`verify.evaluate`. All six Rust reports per build passed. Fixed bytes
+per sequence were 3,072 and 768 in FP32, 1,920 and 576 in both
+reduced precisions. The reader identified 288 edits to port names,
+dtypes and shapes, 72 missing state ports, 30 altered storage fields
+and 36 position edits or omissions. All 72 restored ports matched.
+Dynamic or missing positions remained unknown and failed strict mode.
+
+**Full regression.** Run `python tests/check_warnings.py --with-generation --collect-only -q`
+and compare the IDs to the union of passed IDs from verbose runs
+using the [T773 grouping](#t773-results). Include test_parallel_fields
+in inventory and run test_decoder_fields separately. The Gloo test
+requires a loopback listener. It skipped in the sandbox and passed
+when rerun with loopback access on both builds. Counts per build
+were 773 architecture, 648 inventory including Gloo, 1,203 path,
+971 verification, 33 decoder and 330 generation tests. All 3,958
+distinct passes matched the collected IDs exactly. The warning
+guard accepted 17 tensor assignments and one legacy weight norm
+warning, down from 19 total at T773. Neither build emitted the old
+RecurrentGemma warning. Ruff lint and format passed on 106 files
+and Pyright passed on src and tests in both environments.
+`cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli`
+passed 93 tests per build, including PyO3. Cargo replayed macOS SDK
+discovery warnings about sandbox access to the cache and event stream.
+
+The local directory `out/verification-matrix/t823` holds both sets of
+matrix, compute and T822 JSON files. Check `shasum -a 256 --check SHA256SUMS`
+in that directory. Repeating T822 reproduced both files byte for byte.
+
+#### Priorities after T823
+
+1. Verify RecurrentGemma graph connections from past states and reset
+   positions through each temporal owner to the updated states and
+   logits. On the alternating BF16 decode above, `check_paths(graph)`
+   returned unsupported for every path. Current geometry checks and
+   CPU experiments do not certify those edges in an arbitrary saved
+   graph. Require same-shape edge substitutions to fail before
+   claiming coverage.
+2. Separate the effect of each reduced precision operation from FP32
+   accumulation in T822. Keep results scoped to this device and
+   dtype. Preserve the padding counterexample even when ID zero is
+   used. With the T822 FP32 inputs, set only the first temporal
+   block's linear_x bias to 0.05 and compare explicitly timed uncached
+   batches against the unpadded row at lengths 6, 7 and 8. Maximum
+   real-token error grew from 4.18e−7 or less to 0.003987 in both
+   builds. This synthetic bias test gives no checkpoint accuracy claim.
+3. Retain [T818's external evidence requirements](#priorities-after-t818)
+   for RWKV, FP8 kernels, selection costs and deployment topology.

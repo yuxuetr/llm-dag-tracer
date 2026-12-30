@@ -1019,6 +1019,11 @@ bytes unresolved even when all reported layers have known widths.
 The reader can still check individual tails, KV heads and per-layer
 growth. With known depth and an explicit LRU width, missing hidden
 width can leave KV growth unknown while fixed bytes remain testable.
+RecurrentGemma uses floor division of hidden width by query head
+count when no head width is supplied. An explicit `head_dim` can
+override that value. The verifier checks it against the module's
+projections, scaling and KV history. Grouped recurrent gates use
+`lru_width / num_attention_heads` independently.
 
 For Qwen2-Audio text, request `--require-field effective.hidden_size`
 and `--require-field effective.num_hidden_layers` when the nested Qwen2

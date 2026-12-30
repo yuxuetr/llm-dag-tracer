@@ -434,7 +434,7 @@ def test_longt5_block_attention_contractions():
     arithmetic.graph_totals(graph)
 
 
-def gemma_capture(blocks=None, drop=None):
+def gemma_capture(blocks=None, drop=None, **dimensions):
   cfg = {
     "model_type": "recurrent_gemma",
     "architectures": ["RecurrentGemmaForCausalLM"],
@@ -449,6 +449,8 @@ def gemma_capture(blocks=None, drop=None):
     cfg.update(block_types=blocks, rms_norm_eps=1e-5)
   if drop:
     cfg.update(hidden_size=160, num_attention_heads=10)
+  cfg.update(dimensions)
+  if drop:
     del cfg[drop]
   raw, doc, lock, graphs = causal_capture(cfg)
   item = doc["components"][0]
@@ -604,3 +606,95 @@ def test_gemma_sparse_requires_original_modules(drop):
     model.model.layers[-1].temporal_block.conv_1d.groups = 1
   rows = verify._effective_causal_rows(model, doc, verify.compare_config(cfg, doc, "text"))
   assert next(r for r in rows if r["field"] == "effective." + drop)["status"] == "unsupported"
+
+
+def test_gemma_grouped_derived_head_dim():
+  raw, doc, lock, graphs = gemma_capture(
+    hidden_size=164, num_attention_heads=10, lru_width=120, conv1d_width=2, num_key_value_heads=2
+  )
+  clean = replay((raw, doc, lock, graphs))
+  rows = {r["field"]: r for r in clean["rows"]}
+  assert rows["head_dim"]["expected"] == 16
+  assert rows["head_dim"]["status"] == "match"
+  assert clean["passed"], clean["failures"]
+  doc["components"][0]["architecture"]["head_dim"] = 17
+  assert "field:head_dim" in replay((raw, doc, lock, graphs))["failures"]
+
+
+@pytest.mark.parametrize("drop", ["num_attention_heads", "hidden_size", "num_hidden_layers"])
+def test_gemma_grouped_sparse_capture(drop):
+  from llm_dag_tracer.causal_inventory import full_model
+  from llm_dag_tracer.schema import GraphIR
+
+  raw, doc, lock, graphs = gemma_capture(
+    drop=drop, lru_width=120, conv1d_width=2, num_key_value_heads=2, head_dim=12
+  )
+  model = full_model(json.loads(raw))
+  for graph in graphs.values():
+    assert verify.attention_geometry(model, GraphIR.model_validate_json(graph)) == "gqa"
+  depth = 26 if drop == "num_hidden_layers" else 4
+  trace = doc["components"][0]["traces"][0]
+  cache = trace["cache"]
+  assert cache["fixed_state_bytes"] == (depth - depth // 3) * 120 * 8
+  assert cache["total_bytes_per_token"] == depth // 3 * 2 * 2 * 12 * 4
+  conv = next(t for t in trace["inputs"] if t["name"].startswith("past_conv_"))
+  key = next(t for t in trace["outputs"] if t["name"].startswith("present_key_"))
+  for pair in (None, graphs):
+    bound = lock if pair else {k: v for k, v in lock.items() if k != "graph_sha256"}
+
+    def check(pair=pair, bound=bound):
+      result = verify.verify_sources(raw, doc, "text", bound, graphs=pair)
+      return verify.evaluate(result, strict=True, fields=(drop,))
+
+    clean = check()
+    rows = {r["field"]: r for r in clean["rows"]}
+    assert rows["effective." + drop]["status"] == "match"
+    assert "field:" + drop in clean["failures"]
+    for field, values, axis in (
+      ("cache_input", conv["shape"], 1),
+      ("cache_output", key["shape"], 3),
+      ("cache_storage", cache, "fixed_state_bytes"),
+    ):
+      assert rows[field]["status"] == ("unknown" if depth == 26 else "match")
+      assert rows["effective." + field]["status"] == "match"
+      values[axis] += 1
+      failed = verify.evaluate(check())["failures"]
+      assert "field:effective." + field in failed
+      assert ("field:" + field in failed) == (depth != 26 or field != "cache_storage")
+      values[axis] -= 1
+    pointer = "/components/0/traces/0/cache/fixed_state_bytes"
+    doc["evidence"][pointer] = {"state": "unknown"}
+    assert "field:effective.cache_storage" in check()["failures"]
+    del doc["evidence"][pointer]
+    assert check() == clean
+
+
+def test_gemma_grouped_sparse_owners():
+  from llm_dag_tracer.causal_inventory import full_model
+
+  raw, doc, _, _ = gemma_capture(
+    drop="num_attention_heads", lru_width=120, conv1d_width=2, num_key_value_heads=2
+  )
+  cfg = json.loads(raw)
+  model = full_model(cfg)
+  gate = model.model.layers[3].temporal_block.rg_lru
+  attention = model.model.layers[2].temporal_block
+  declarations = verify.compare_config(cfg, doc, "text")
+
+  def status():
+    rows = verify._effective_causal_rows(model, doc, declarations)
+    return {r["field"]: r["status"] for r in rows}
+
+  clean = status()
+  assert clean["effective.cache_input"] == "match"
+  for module, key, wrong in (
+    (gate, "input_gate_weight", gate.recurrent_param),
+    (gate, "recurrent_gate_bias", gate.input_gate_weight),
+    (attention, "scaling", 1.0),
+    (attention, "head_dim", 12),
+  ):
+    original = getattr(module, key)
+    setattr(module, key, wrong)
+    assert status()["effective.num_attention_heads"] == "unsupported"
+    setattr(module, key, original)
+    assert status() == clean

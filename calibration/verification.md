@@ -27320,3 +27320,29 @@ sequence. Missing hidden width or query count leaves fixed storage
 testable. A wrong declared KV axis or tail remains a mismatch even
 when the head width or depth is unknown. The locked full stack can
 independently test aggregate bytes when raw depth is absent.
+
+### T859 results
+
+Five new checks initially failed on both [T854 builds](#t854-results).
+Run `python tests/check_warnings.py -q tests/test_archive_graphs.py tests/test_verify.py -k gemma`.
+All 46 selected tests passed per build. Width 164 with ten query
+heads defaults to head width 16. At hidden width 160 the official
+CPU model accepts an explicit 12 with query projection [120,160].
+Check every attention projection and scale plus both grouped gates
+of each original recurrent layer. A malformed gate tensor in layer
+three, wrong head width or wrong scale invalidates the reference.
+
+For Rust export repeat [T852](#t852-results) with two rows, prefill
+eight, history 13, four layers, hidden 160, intermediate 128,
+vocabulary 128, untied embeddings, ten query heads, two KV heads,
+explicit head width 12, LRU width 120, kernel two and window six.
+Run the complete declaration and each omission separately. All ten
+clean exploratory comparisons per build passed across both lock
+modes. Requiring the omitted raw field always failed. Omitting
+depth also left three raw cache checks unresolved. Omitting
+vocabulary left both raw logits checks unresolved. Explicit widths
+still determine cache geometry with missing hidden size or query
+count. Increasing a past convolution width, a present value width
+or fixed bytes produced 30 failures, all restored exactly. When
+depth was missing the fixed-byte edit was detected by the full
+module comparison independently of the raw row.

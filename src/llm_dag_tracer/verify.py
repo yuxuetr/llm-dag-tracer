@@ -519,6 +519,10 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
         # Zamba concatenates two residual-width streams before attention.
         if key is None and width and heads and (2 * width) % heads == 0:
           expected, source = 2 * width // heads, "derived:2*hidden_size/num_attention_heads"
+      elif family == "recurrent_gemma":
+        # Native config uses floor division, then applies an explicit override.
+        if key is None and heads and width and width >= heads:
+          expected, source = width // heads, "derived:hidden_size//num_attention_heads"
       elif not vl_mha and all(
         scope.get(k) is not None for k in ("qk_nope_head_dim", "qk_rope_head_dim")
       ):
@@ -1979,7 +1983,9 @@ def _gemma_attention_fields(stack, cfg) -> dict:
     if (
       not 0 < kv <= heads
       or heads % kv
-      or dim != cfg.hidden_size // heads
+      or type(dim) is not int
+      or dim <= 0
+      or attn.scaling != dim**-0.5
       or attn.layer_idx != i
       or attn.num_attention_heads != heads
       or attn.num_key_value_heads != kv
@@ -3820,6 +3826,11 @@ def _gemma_state_owners(model) -> bool:
       or lru.num_attention_heads != heads
       or lru.block_width * heads != width
       or list(lru.recurrent_param.shape) != [width]
+      or any(
+        getattr(lru, gate + "_weight").shape != (heads, lru.block_width, lru.block_width)
+        or getattr(lru, gate + "_bias").shape != (heads, lru.block_width)
+        for gate in ("input_gate", "recurrent_gate")
+      )
     ):
       raise ValueError(f"layer {i}: wrong RecurrentGemma convolution or RG-LRU owner")
     owners.update((lru, conv))
@@ -4832,7 +4843,6 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
         or getattr(attn, "is_causal", None) is not True
         or getattr(attn, "num_attention_heads", None) != n
         or getattr(attn, "num_key_value_heads", None) != kv
-        or width != h // n
         or getattr(attn, "scaling", None) != width**-0.5
         or cfg.rope_parameters.get("rope_type") != "default"
       ):

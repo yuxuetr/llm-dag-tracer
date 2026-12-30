@@ -1261,6 +1261,13 @@ index metadata for the selected field. A dtype discrepancy can coexist
 with verified tensor shapes. Use `--baseline` with an independently
 trusted matrix to detect coordinated changes to an archive and its cells.
 
+For a [public parameter count](calibration/verification.md#t877-results),
+even a query limited to `parameters.unique` checks the nine functional
+roles against the full text inventory. Each role must be present once
+with the original model source, unit and pointer. The roles count each
+shared parameter once. Buffers and physical storage are separate.
+The sum alone cannot detect an equal transfer between roles.
+
 `--require-field` checks every selected release against its planned requests.
 For public traces this includes batch 1 with eight prefill tokens and a
 one-token decode after 13 cached tokens. The reader takes the dtype from

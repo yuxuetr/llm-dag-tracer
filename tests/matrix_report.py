@@ -9,7 +9,7 @@ from pathlib import Path
 from evidence_drift import matrix_delta
 from generative_cohort import PUBLIC_REQUESTS, RWKV_BATCHES
 
-from llm_dag_tracer.schema import _DTYPE_BYTES, read_json_unique
+from llm_dag_tracer.schema import _DTYPE_BYTES, ParamBreakdown, read_json_unique
 from llm_dag_tracer.verify import _same_value
 
 
@@ -188,6 +188,45 @@ def backed_checkpoint(case: dict, row: dict) -> bool:
     and observed == []
     and not relevant.intersection(failures)
   )
+
+
+def backed_parameters(case: dict, row: dict) -> bool:
+  """Reconcile the public text inventory before a filter hides any owners."""
+  roles = ParamBreakdown.model_fields
+  fields = {"unique", *roles}
+  if case["cohort"] != "public" or row["field"] not in fields:
+    return True
+  counts = {}
+  for cell in case["cells"]:
+    key = cell["field"]
+    if cell["group"] != "parameters" or key not in fields:
+      continue
+    checks = cell.get("comparisons")
+    if (
+      key in counts
+      or cell["component"] != "text"
+      or cell["profile"] != {}
+      or cell["status"] != "verified"
+      or cell.get("reason")
+      or cell.get("unit") != "parameters"
+      or not isinstance(checks, list)
+      or len(checks) != 1
+      or not backed_match(cell, checks[0])
+    ):
+      return False
+    check = checks[0]
+    value = check["observed"]
+    path = "/components/0/parameters/" + ("breakdown/" if key in roles else "") + key
+    if (
+      type(value) is not int
+      or not 0 <= value < 2**64
+      or check["pointer"] != path
+      or check["source"] != "framework:AutoModelForCausalLM"
+      or {"kind": "framework_model", "locator": "summary"} not in check["evidence"]["sources"]
+    ):
+      return False
+    counts[key] = value
+  return counts.keys() == fields and counts["unique"] == sum(counts[k] for k in roles)
 
 
 def backed_compute(case: dict, row: dict) -> bool:
@@ -488,6 +527,7 @@ def view(
         or not row["comparisons"]
         or not all(backed_match(row, r) for r in row["comparisons"])
         or (row["group"] == "checkpoint" and not backed_checkpoint(case, row))
+        or (row["group"] == "parameters" and not backed_parameters(case, row))
         or (
           row["group"] == "runtime"
           and row["field"] == "logits_shape"

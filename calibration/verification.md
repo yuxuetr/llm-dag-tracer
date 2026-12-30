@@ -27910,3 +27910,21 @@ directory `out/verification-matrix/t873`.
    every supporting row together cannot be detected by local
    consistency checks alone. Keep the numerical drift and the
    single-token initialization failure visible on framework updates.
+
+### T877 results
+
+At 38fbb16 a filtered public query accepted an extra parameter
+on both sides of every unique count and every routed role. The
+eleven cases in `test_public_parameter_sum` and
+`test_filtered_unique_requires_independent_roles` failed before
+the change and passed afterwards on both T873 builds.
+
+For T773, T867 and T873, select each native pass separately with
+`--group parameters --field unique --require-field parameters.unique`.
+Repeat for each of the nine ParamBreakdown roles. On a copy of
+each cell change both comparison values to the original plus one,
+its floating representation, false, minus one or 2**64. Restore
+the cell and repeat. All 690 queries per matrix and build were
+stable and all 3,450 changes failed with the selected cell pointer.
+Public summaries retained the T773 counts. A balanced transfer
+between roles needs independent model evidence.

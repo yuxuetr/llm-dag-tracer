@@ -1255,6 +1255,74 @@ def mixed_matrix():
   }
 
 
+def parameter_matrix():
+  data = mixed_matrix()
+  case = data["cases"][0]
+  rows = case["cells"] = []
+  case["cohort"] = "public"
+  counts = dict.fromkeys(matrix.ParamBreakdown.model_fields, 0)
+  counts.update(embedding=12, attention_or_ssm=32, dense_ffn=20)
+  for field, value in {"unique": 64, **counts}.items():
+    path = "/components/0/parameters/" + ("breakdown/" if field in counts else "") + field
+    proof = {"state": "known", "sources": [{"kind": "framework_model", "locator": "summary"}]}
+    doc = {"evidence": {path: proof}}
+    check = matrix._row(
+      doc, field, path, value, value, "framework:AutoModelForCausalLM", "parameters"
+    )
+    rows.append(matrix.cell(doc, "text", "parameters", [check]))
+  return data
+
+
+@pytest.mark.parametrize("field", ["unique", *matrix.ParamBreakdown.model_fields])
+def test_public_parameter_sum(field):
+  from matrix_report import view
+
+  data = parameter_matrix()
+  case = data["cases"][0]
+  options: dict = {"model": "org/a", "field": field, "require_field": ["parameters." + field]}
+  clean = view(data, **options)
+  assert not clean["failures"]
+  row = next(c for c in case["cells"] if c["field"] == field)
+  check = row["comparisons"][0]
+  for value in (check["observed"] + 1, -1, False, float(check["observed"]), 2**64):
+    row["comparisons"] = [dict(check, observed=value, expected=value)]
+    with pytest.raises(ValueError, match="evidence at /cases/0/cells/"):
+      view(data, **options)
+  row["comparisons"] = [check]
+  assert view(data, **options) == clean
+
+
+def test_filtered_unique_requires_independent_roles():
+  from matrix_report import view
+
+  data = parameter_matrix()
+  case = data["cases"][0]
+  rows = case["cells"]
+  role = rows[-1]
+  check = role["comparisons"][0]
+  clean = view(data, field="unique")
+  for replacement in (
+    [],
+    [role, role],
+    [dict(role, status="unknown")],
+    [dict(role, component="other")],
+    [dict(role, profile={"mode": "decode"})],
+    [dict(role, unit="bytes", comparisons=[dict(check, unit="bytes")])],
+    [dict(role, comparisons=[dict(check, pointer="/components/0/parameters/unique")])],
+    [dict(role, comparisons=[dict(check, source="config")])],
+    [dict(role, comparisons=[dict(check, evidence={"state": "unknown"})])],
+  ):
+    case["cells"] = rows[:-1] + replacement
+    with pytest.raises(ValueError, match="evidence at /cases/0/cells/0"):
+      view(data, field="unique")
+    assert not view(data, model="org/b")["totals"]["total"]
+  case["cohort"] = "reference"
+  case["cells"] = rows[:1]
+  assert view(data, field="unique")["totals"] == clean["totals"]
+  case.update(cohort="public", cells=rows)
+  assert view(data, field="unique") == clean
+
+
 def measured_compute(key, value, unit, kind, locator):
   pointer = "/components/0/traces/1/compute/" + key
   source = {"kind": kind, "locator": locator}

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P652](#p652--check-live-qwen2-rotary-views) — **0/1 tasks complete** (T903).
+
 [P647–P651](#p647p651-design-and-acceptance) — **5/5 tasks complete** (T898–T902).
 
 [P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
@@ -6196,3 +6198,17 @@ the unresolved fields against the pinned offline inputs only.
 **Progress** — **1/1 engine tasks complete** (T902). **P1**
 
 - [x] **T902** *(DONE)* T898–T901. Reconcile observed calls with the frozen pairs, rerun mutation and restoration controls, compare matrix and compute artifacts, check the regression suites and record which unresolved fields have new evidence. — Each build matched 230,409 calls, rejected 12,332 edits and passed 4,367 Python and 93 Rust tests. [T902](calibration/verification.md#t902-results).
+
+
+## P652 — Check live Qwen2 rotary views
+
+**Progress** — **0/1 engine tasks complete** (T903). **P0**
+
+[T902](calibration/verification.md#t902-results) reproduced eight
+zero-stride substitutions. At each live product, compare the Q/K
+operand with the head split and transpose of its actual projection,
+and each angle operand with its original table expanded on axis 1.
+Verify shape, dtype, strides and offset along with object origin.
+Keep the check local to the observed Qwen2 implementation.
+
+- [ ] **T903** *(TODO)* T902. Reject aliased Q, K, cosine and sine inputs. Cover prefill, cached decode and restoration. Replay the eight pinned Qwen2 pairs in both builds, check the matrix suite and preserve the existing reports.

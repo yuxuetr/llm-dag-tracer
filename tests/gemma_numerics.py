@@ -441,6 +441,77 @@ def check_greedy(
   }
 
 
+def generation_delta(actual, reference, layers: int) -> dict:
+  """Compare two native runs, including histories not stored in DynamicCache."""
+  output, calls = actual
+  clean, baseline = reference
+  if output.logits is None or clean.logits is None:
+    raise ValueError("missing logits in isolation run")
+  if any(len(steps) != 3 for steps in (calls, baseline, output.logits, clean.logits)):
+    raise ValueError("incomplete isolation steps")
+  if not torch.equal(output.sequences, clean.sequences):
+    raise NumericalConflict("different generated sequences")
+  errors, mismatches = {}, []
+  for i, (call, target) in enumerate(zip(calls, baseline, strict=True)):
+    if not torch.equal(call["input_ids"], target["input_ids"]):
+      raise NumericalConflict(f"{i}.input_ids")
+    if call["cache_lengths"] != target["cache_lengths"]:
+      raise NumericalConflict(f"{i}.cache_lengths")
+    for row in (call, target):
+      if set(row["positions"]) != set(range(layers)):
+        raise ValueError(f"{i}: incomplete positions")
+    for j, pos in target["positions"].items():
+      if not torch.equal(call["positions"][j], pos):
+        raise NumericalConflict(f"{i}.layer {j}.positions")
+    states, expected = call["states"], target["states"]
+    if len(expected) != 2 * layers or states.keys() != expected.keys():
+      raise ValueError(f"{i}: incomplete histories")
+    for key, value in {**expected, "logits": clean.logits[i]}.items():
+      name = f"{i}.{key}"
+      observed = output.logits[i] if key == "logits" else states[key]
+      delta, close = measure(name, observed, value, torch.float32)
+      errors[name] = delta.max().item()
+      if not close:
+        mismatches.append(name)
+  return {"errors": errors, "mismatches": mismatches}
+
+
+@torch.no_grad()
+def check_isolation(attention_first: bool) -> dict:
+  model, ids, _ = timing_inputs(64, 1, None, attention_first, 6)
+  ids = ids[:, :1]
+  prior = ids.flip(0)
+  reference = generate_steps(deepcopy(model), ids, None)
+  controls = {}
+  for reset in ("neither", "rg_lru", "first_conv", "conv", "both"):
+    # Keep interventions local to one disposable, independently primed instance.
+    native = deepcopy(model)
+    generate_steps(native, prior, None)
+    blocks = [
+      layer.temporal_block
+      for layer in native.model.layers
+      if hasattr(layer.temporal_block, "rg_lru")
+    ]
+    for i, block in enumerate(blocks):
+      if reset in ("rg_lru", "both"):
+        block.rg_lru.recurrent_states.zero_()
+      if reset in ("conv", "both") or (reset == "first_conv" and i == 0):
+        block.conv1d_state.zero_()
+    result = generation_delta(
+      generate_steps(native, ids, None), reference, model.config.num_hidden_layers
+    )
+    if reset in ("conv", "both") and any(result["errors"].values()):
+      raise NumericalConflict(f"{reset}: clearing convolution tails did not restore exact values")
+    controls[reset] = result
+  return {
+    "layer_types": model.config.layer_types,
+    "input_ids": ids.tolist(),
+    "prior_input_ids": prior.tolist(),
+    "continuation": reference[0].sequences[:, 1:].tolist(),
+    "controls": controls,
+  }
+
+
 @torch.no_grad()
 def check_native_timing(
   width: int, length: int, masked_id: int, *, attention_first: bool = False
@@ -952,6 +1023,7 @@ if __name__ == "__main__":
     "decode_steps": 2,
     "greedy": {
       "dtype": "torch.float32",
+      "isolation_profiles": [check_isolation(first) for first in (False, True)],
       "stopping_profiles": [
         check_greedy(
           64, 6, 77, attention_first=first, window=6, eos_ids=eos, min_new_tokens=minimum

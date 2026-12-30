@@ -27516,3 +27516,23 @@ All 59 greedy tests passed per build, including ten faults covering
 jointly truncated evidence, surplus steps, padding, score processing,
 positions, counters, state and logits. Run `python tests/check_warnings.py
 -q tests/test_recurrent_numerics.py -k greedy` with the same environment.
+
+### T864 results
+
+Run the [T856 command](#t856-results) and inspect
+`greedy.isolation_profiles`. On both T863 builds each control used
+a separate CPU model copy, primed with the two reversed one-token
+prompts at width 64. Each new request received a fresh external
+cache. All ten controls matched the [T860 table](#t860-results),
+including every error and mismatched tensor name in the local
+`isolation.json` for each build. The 270 tensor comparisons include
+30 raw logit batches. All inputs, continuations, per-layer positions
+and cache counts matched fresh generation.
+
+Clearing only the first convolution restored its local state but
+left 20 or 14 differences downstream. Clearing all convolution tails
+restored all values exactly on these fixtures. These interventions
+apply only to disposable test copies. A real application cannot infer
+a safe reset procedure from this observation. The isolation tests
+include nine fault controls for missing observations, timing,
+tokens, non-finite logits and incomplete restoration.

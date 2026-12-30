@@ -1293,3 +1293,76 @@ def test_gemma_greedy_stop_fault(monkeypatch, fault, clue):
       eos_ids=(87, 57) if fault == "extra" else (87,),
       min_new_tokens=int(fault.endswith("release")),
     )
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_gemma_isolation(first):
+  from gemma_numerics import check_isolation
+
+  report = check_isolation(first)
+  assert report["prior_input_ids"] == report["input_ids"][::-1]
+  controls = report["controls"]
+  assert set(controls) == {"neither", "rg_lru", "conv", "both", "first_conv"}
+  assert controls["neither"] == controls["rg_lru"]
+  assert len(controls["neither"]["mismatches"]) == (20 if first else 26)
+  assert len(controls["first_conv"]["mismatches"]) == (14 if first else 20)
+  for reset, summary in controls.items():
+    assert len(summary["errors"]) == 27
+    if reset in ("conv", "both"):
+      assert not summary["mismatches"]
+      assert max(summary["errors"].values()) == 0
+    else:
+      assert all(f"{i}.logits" in summary["mismatches"] for i in range(3))
+      assert ("0.key_2" in summary["mismatches"]) is (not first)
+      initial = "0.recurrent_1" if first else "0.recurrent_0"
+      assert (initial in summary["mismatches"]) is (reset != "first_conv")
+
+
+@pytest.mark.parametrize(
+  "fault",
+  [
+    "positions",
+    "cache_lengths",
+    "input_ids",
+    "histories",
+    "sequences",
+    "steps",
+    "logits",
+    "missing logits",
+    "restore",
+  ],
+)
+def test_gemma_isolation_fault(monkeypatch, fault):
+  import gemma_numerics as n
+
+  capture = n.generate_steps
+
+  def damaged(model, ids, *args):
+    tail = model.model.layers[0].temporal_block.conv1d_state
+    output, calls = capture(model, ids, *args)
+    if tail is None:
+      return output, calls
+    if fault == "positions":
+      calls[1][fault][2][0, 0] += 1
+    elif fault == "cache_lengths":
+      calls[2][fault]["layers"][2] -= 1
+    elif fault == "input_ids":
+      calls[1][fault][1, 0] += 1
+    elif fault == "histories":
+      del calls[2]["states"]["recurrent_3"]
+    elif fault == "steps":
+      calls.pop()
+    elif fault == "logits":
+      output.logits[2][0, 0] = torch.nan
+    elif fault == "missing logits":
+      output.logits = None
+    elif fault == "restore":
+      if not tail.any():
+        calls[1]["states"]["conv_0"][0, 0] += 1
+    else:
+      output.sequences[0, -1] += 1
+    return output, calls
+
+  monkeypatch.setattr(n, "generate_steps", damaged)
+  with pytest.raises(ValueError, match=fault):
+    n.check_isolation(False)

@@ -1900,6 +1900,13 @@ tokens agree. On the tested builds a new single-token prompt can
 consume convolution history left by the preceding request. Use a
 fresh instance for independent reference runs.
 
+[`greedy.isolation_profiles`](calibration/verification.md#t864-results)
+compares five interventions on disposable instances. Each key under
+`errors` identifies a zero-based generation step and the logit or
+state tensor. Clearing all convolution tails restored the fresh
+results exactly in this experiment. Clearing RG-LRU state alone
+left the observed differences unchanged.
+
 [`greedy.eos_profiles`](calibration/verification.md#t862-results)
 exercises a minimum of three new tokens with a three-token horizon.
 Compare `raw_argmax` with `score_argmax` to see when suppressing EOS

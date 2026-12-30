@@ -28282,3 +28282,30 @@ Run `tests/test_verification_matrix.py` with
 `-k 'full_indexer_dispatch or full_router_preserves or conditional_arithmetic or full_products'`.
 Both builds passed ten tests and Pyright. Ruff passed. The counts
 measure dispatches and leave each opaque kernel cost unknown.
+
+### T889 results
+
+For row 01 prefill at f83e42b, adding one SiLU repeat increased
+the subtotal by 196,608 FLOPs. The same edit in decode added
+24,576 FLOPs. Both passed a graph-only recount. The updated
+`scalar_work` checks the number of originals for each representative.
+Calls outside the stack must appear once. The official model
+independently supplies the layer schedule in `expanded_products`.
+
+In both T888 environments, record the same full forward, with
+the new operators included in the dispatch observation. Compare
+the 138 graph expansions to their original calls. Each build
+matched 7,336 SiLU, 350 GELU, 260 ReLU, 802 sigmoid, 48 tanh,
+3,856 exp, 9,480 neg and 116 each of sine and cosine. The 22,364
+calls include the 204 tanh approximations of GELU. The original
+1,298 conditional calls and 3,031 opaque calls also matched in
+both builds. No history construction contributed to decode.
+
+For each observed overload on each path change the first matching
+graph node, its namespace and its multiplicity separately. Compare
+against the saved dispatch multiset, then restore the original
+node. Both builds rejected 605 edits of each kind. The six new
+tests failed first, including an omitted activation in the last
+original layer. Add `full_activation_dispatch or full_gelu_dispatch
+or full_scalar_repeat or scalar_products` to the T888 selection.
+All 17 tests and Pyright passed in both builds. Ruff passed.

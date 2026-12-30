@@ -2790,3 +2790,51 @@ def test_full_router_preserves_fp32_expert_bias():
     matrix.expanded_products(model, graph)
   model.model.layers[-1].feed_forward.expert_bias = bias
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_activation_dispatch(capture, mode):  # noqa: F811
+  import torch
+
+  raw, _, _, graphs = capture
+  graph = matrix.GraphIR.model_validate_json(graphs[mode])
+  model = matrix.full_model(json.loads(raw))
+  clean = matrix.expanded_products(model, graph)
+  # A single change in the last original block leaves the representative intact.
+  activation = model.model.layers[-1].mlp.act_fn
+  activation.forward = torch.nn.Identity().forward
+  with pytest.raises(ValueError, match=r"layers\.1.*silu"):
+    matrix.expanded_products(model, graph)
+  del activation.forward
+  for op in ("aten.silu.default", "aten.neg.default", "aten.cos.default", "aten.sin.default"):
+    site = next(n for n in graph.nodes if n.op == op)
+    saved = site.namespace
+    site.namespace += "/extra"
+    with pytest.raises(ValueError, match=op):
+      matrix.expanded_products(model, graph)
+    site.namespace = saved
+  assert matrix.expanded_products(model, graph) == clean
+
+
+def test_full_gelu_dispatch(capture):  # noqa: F811
+  from llm_dag_tracer import trace_model
+
+  cfg = dict(json.loads(capture[0]), hidden_act="gelu_pytorch_tanh")
+  graph = trace_model(cfg, seq_len=4, enrich=False)
+  model = matrix.full_model(cfg)
+  assert matrix.expanded_products(model, graph)
+  gelu = next(n for n in graph.nodes if n.op == "aten.gelu.default")
+  assert gelu.attrs.pop("approximate") == "'tanh'"
+  with pytest.raises(ValueError, match="gelu"):
+    matrix.expanded_products(model, graph)
+
+
+@pytest.mark.parametrize("op", ["aten.silu.default", "aten.mul.Tensor", "aten.cos.default"])
+def test_full_scalar_repeat(capture, op):  # noqa: F811
+  graph = matrix.GraphIR.model_validate_json(capture[3]["prefill"])
+  site = next(n for n in graph.nodes if n.op == op and n.outputs[0].dtype == "float32")
+  assert site.repeat_count
+  site.repeat_count += 1
+  counts = matrix.operator_audit([("graph", graph)])
+  with pytest.raises(ValueError, match=site.id):
+    matrix.scalar_work(graph, counts)

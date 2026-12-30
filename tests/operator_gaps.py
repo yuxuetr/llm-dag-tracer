@@ -349,6 +349,15 @@ _FULL_CALLS = _CONDITIONAL | {
   "aten.topk.default",
   "aten.searchsorted.Tensor",
   "aten.index_put_.default",
+  "aten.silu.default",
+  "aten.gelu.default",
+  "aten.relu.default",
+  "aten.sigmoid.default",
+  "aten.tanh.default",
+  "aten.exp.default",
+  "aten.neg.default",
+  "aten.sin.default",
+  "aten.cos.default",
 }
 
 
@@ -364,13 +373,19 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
     ):
       continue
     layer = match_folded_layer_namespace(node.namespace)
-    if not layer or not node.repeat_count or node.repeat_count != len(origins.get(layer[0], [])):
+    if layer:
+      idx, prefix, _ = layer
+      owners = [
+        prefix.rpartition(".")[0] + f".{i}" + node.namespace.removeprefix(prefix)
+        for i in origins.get(idx, [])
+      ]
+    else:
+      owners = [node.namespace]
+    if not owners or node.repeat_count != len(owners):
       raise ValueError(f"wrong repeat or owner for {node.op} at {node.id}")
-    idx, prefix, _ = layer
     inputs = tuple((tuple(t.shape), t.dtype) for t in node.inputs)
-    for i in origins[idx]:
-      owner = prefix.rpartition(".")[0] + f".{i}" + node.namespace.removeprefix(prefix)
-      name = root + "." + owner.replace("/", ".")
+    for owner in owners:
+      name = root + "." + owner.replace("/", ".") if owner else root
       expected[name, node.op, inputs, tuple(sorted(node.attrs.items()))] += 1
   if observed != expected:
     bad = next(iter((expected - observed) or (observed - expected)))
@@ -403,7 +418,7 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
         if op == "aten.index_put_.default":
           operands = (args[0], *args[1], *args[2:])
         inputs = []
-        attrs = {k: str(v) for k, v in (kwargs or {}).items()}
+        attrs = {k: repr(v) for k, v in (kwargs or {}).items()}
         for i, value in enumerate(operands):
           if isinstance(value, torch.Tensor):
             inputs.append((tuple(value.shape), str(value.dtype).removeprefix("torch.")))
@@ -598,6 +613,9 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
   if len(sites) != len(nodes) or len(nodes) != graph.summary.num_ops:
     raise ValueError("missing or duplicate scalar input sites")
   paths = _Paths(graph)
+  repeats = {
+    g.traced_layer_idx: len(g.original_layer_indices) for g in graph.layer_folding.mappings
+  }
   explicit: Counter[str] = Counter()
   other: Counter[str] = Counter()
   fused: Counter[str] = Counter()
@@ -616,6 +634,9 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
     ):
       continue
     repeat = node.repeat_count
+    layer = match_folded_layer_namespace(node.namespace)
+    if repeat != (repeats.get(layer[0]) if layer else 1):
+      raise ValueError(f"wrong scalar repeat at {node.id}")
     if (
       not repeat
       or repeat < 0

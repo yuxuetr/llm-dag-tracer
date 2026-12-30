@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P605–P609](#p605p609-design-and-acceptance) — **0/5 tasks complete** (T856–T860).
+
 [P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
 [P604](#p604--check-the-request-metadata-used-in-trace-comparisons) — **1/1 tasks complete** (T855).
@@ -5615,3 +5617,52 @@ port conflicts and non-strict handling of incomplete evidence.
 **Progress** — **1/1 engine tasks complete** (T854). **P1**
 
 - [x] **T854** *(DONE)* T850–T853. Repeat immutable pin discovery, Rust export, frozen public and compute replays, CPU controls and regression gates in both environments. Report reproducibility, remaining gaps and priorities without adding synthetic cases to the public denominator. — Each build passed 4,117 Python and 93 Rust tests. Public matrices and compute reports matched T847 twice. [T854](calibration/verification.md#t854-results).
+
+## P605–P609 design and acceptance
+
+At bf3e186 the [T854 greedy probe](calibration/verification.md#t854-results)
+checks final decisions only in an ad hoc run. On both builds, generating
+twice on one instance with different one-token prompts at batch two
+changed the second request's logits by up to 0.131 against a clean
+prefix, despite identical selected tokens. Lengths five, six and eight
+passed with a six-token window. Validate actual block positions and all
+eight states separately at each step. Keep fresh, reused and direct
+forward runs separate. Never seed the reference from a live cache.
+
+The sparse matrix so far uses default widths or late synthetic edits.
+At ten query heads, two KV heads, hidden width 160, LRU width 120 and
+kernel two, each recurrent block stores 960 FP32 bytes per sequence.
+An attention layer adds 64 elements per token. Check each equation
+independently, including which totals require a proven layer count.
+Reuse the existing verifier and CPU controls. No wire changes or new
+backend assumptions. Keep synthetic checks out of public coverage.
+
+## P605 — Replay greedy generation against full prefixes
+
+**Progress** — **0/1 engine tasks complete** (T856). **P0**
+
+- [ ] **T856** *(TODO)* T854. Promote all eight masked cases. Check original block positions, counters, every state, raw logits and selected tokens with fresh full-prefix calls. Reject missing observations and isolated edits.
+
+## P606 — Separate request reuse from window eviction
+
+**Progress** — **0/1 engine tasks complete** (T857). **P0**
+
+- [ ] **T857** *(TODO)* T856. Compare fresh and reused calls on both schedules with a six-token window. Test short, boundary and longer prompts with and without explicit masks. Locate stale state separately from positions and tokens. Retain the cold-start limit.
+
+## P607 — Verify independent sparse cache dimensions
+
+**Progress** — **0/1 engine tasks complete** (T858). **P0**
+
+- [ ] **T858** *(TODO)* T857. Combine independent LRU channels, grouped KV and a short kernel. Drop individual raw dimensions and challenge known axes, per-layer growth and fixed bytes. Prevent unsupported aggregate conclusions. Preserve determinate conflicts.
+
+## P608 — Replay grouped sparse captures with the official model
+
+**Progress** — **0/1 engine tasks complete** (T859). **P0**
+
+- [ ] **T859** *(TODO)* T858. Verify grouped captures with and without pinned graphs. Test omitted declarations, corrupted original modules, changed ports, missing evidence and restoration. Keep raw and module-backed outcomes distinct.
+
+## P609 — Reconcile generation and configuration verification
+
+**Progress** — **0/1 engine tasks complete** (T860). **P1**
+
+- [ ] **T860** *(TODO)* T856–T859. Repeat offline pin discovery, numerical reports, Rust exports and public and compute replays. Run both regression environments and record remaining evidence gaps, including the backend requirements for opaque costs.

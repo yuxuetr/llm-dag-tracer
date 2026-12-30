@@ -25307,3 +25307,32 @@ Reconcile against T800's other supplemental reports with T803 replacing
 T798. Both builds rejected 1,584 selector edits. For an original null,
 replace it with integer zero to avoid a no-op mutation. The three new
 links concern forward decisions. No pretrained values were tested.
+
+### T804 results
+
+Run `python -m pytest -q tests/test_decoder_fields.py tests/test_config_inventory.py tests/test_position_fields.py`
+and the [T803 decoder command](#t803-results) in both environments.
+All four new test families failed before the implementation. Each
+build passed 61 tests, Ruff and Pyright, verified 25 summaries and
+90 selectors and rejected 1,638 selector edits. Only the six rows
+below changed from T803. All use BF16 and the paired T773 requests.
+
+| Row | One edit at a time | Observed consumer in both runs |
+| --- | --- | --- |
+| 11, 46 | Enable use_mrope | Qwen2 full-width split-half rotation |
+| 18 | Disable is_llama_config, enable rope_interleaved separately | LlamaForCausalLM, split-half rotation |
+| 33 | Double full_attn_mod | All 32 layers use the 262,144 window mask |
+| 33 | Double interpolate_factor | LongRoPE probes at 4,096 and 131,072 |
+| 33 | Enable lm_head_bias | No bias from final norm to logits |
+| 39 | Halve kv_channels | K/V head width 128 |
+| 67 | Change activation from swiglu to relu | hidden_act controls the SiLU gate |
+
+For every edit, require the changed field to survive configuration
+loading. Compare operators, namespaces, attributes, outputs and edges.
+Check the original and edited stacks, their layer assignments, masks,
+projections, rotary helpers at the position boundaries and the live
+MLP. For Phi also verify the output projection. Controls reject a
+substituted activation, altered head width, extra bias or disconnected
+mask. The short profiles do not observe sliding-window eviction.
+These nine retained declarations have no inference credit. The result
+is limited to the two local implementations and exercised paths.

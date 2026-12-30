@@ -12,6 +12,7 @@ import cache_profiles
 import config_inventory
 from checkpoint_cohort import DEEPSEEK_FP8, storage_delta, unpack_pair
 from decoder_fields import (
+  ATTENTION_EXTRAS,
   FALCON_SWITCHES,
   LFM2_EXTRAS,
   MAMBA_EXTRAS,
@@ -39,6 +40,7 @@ PAIRED = {
   "recurrent": recurrent_fields,
 }
 DECODERS = {
+  **{arch: set(keys) for arch, keys in ATTENTION_EXTRAS.items()},
   "OlmoForCausalLM": {"clip_qkv"},
   "OlmoeForCausalLM": {"clip_qkv"},
   "PhiForCausalLM": {"num_key_value_heads"},
@@ -256,6 +258,53 @@ def decoder_scope(key: str, row: dict, check: dict, inputs: dict) -> bool:
     )
   if value is None:
     return False
+  if architecture in ATTENTION_EXTRAS:
+
+    def field(name):
+      return inputs.get("/" + name, {}).get("value")
+
+    if (
+      scope != "stored_only"
+      or check.get("consumer") != ATTENTION_EXTRAS[architecture][key]
+      or not _same_value(field(key), value, "")
+      or not _same_value(effective, alternate, "")
+    ):
+      return False
+    if key == "kv_channels":
+      h, n = field("hidden_size"), field("num_attention_heads")
+      return (
+        all(type(x) is int and x > 0 for x in (h, n, value))
+        and h == n * value
+        and type(control) is int
+        and value == 2 * control
+        and control > 0
+        and _same_value(effective, value, "")
+      )
+    if key == "activation":
+      return value == "swiglu" and control == "relu" and effective == field("hidden_act") == "silu"
+    if key in ("full_attn_mod", "interpolate_factor"):
+      if type(value) is not int or value != 1 or control != 2:
+        return False
+      if key == "full_attn_mod":
+        window = field("sliding_window")
+        return (
+          type(window) is int
+          and window > 0
+          and _same_value(effective, {"mask": "sliding_attention", "window": window}, "")
+        )
+      start, end = field("original_max_position_embeddings"), field("max_position_embeddings")
+      return (
+        type(start) is int
+        and type(end) is int
+        and 0 < start < end
+        and (field("rope_scaling/type") or field("rope_parameters/rope_type")) == "longrope"
+        and _same_value(effective, {"rope_type": "longrope", "boundaries": [start, end]}, "")
+      )
+    if key == "is_llama_config":
+      return value is True and effective == field("architectures/0") == architecture
+    if key == "lm_head_bias":
+      return value is False and effective is False
+    return value is False and effective == "split_half"
   if architecture == "FalconForCausalLM":
     if value is not FALCON_SWITCHES[key] or control is not (not value):
       return False

@@ -683,3 +683,103 @@ def test_null_attention_evidence_separates_raw_and_resolved(family, arch, monkey
     patch.setattr(graphs[-1].trace, "cache_len", 12)
     with pytest.raises(ValueError, match="decode"):
       decoder_fields(raw, model, graphs)
+
+
+@pytest.mark.parametrize(
+  "family,arch,extras",
+  [
+    ("qwen2", "Qwen2ForCausalLM", {"use_mrope": False}),
+    (
+      "llama",
+      "LlamaForCausalLM",
+      {"is_llama_config": True, "rope_interleaved": False, "activation": "swiglu"},
+    ),
+    (
+      "phi3",
+      "Phi3ForCausalLM",
+      {"full_attn_mod": 1, "interpolate_factor": 1, "lm_head_bias": False},
+    ),
+    ("nemotron", "NemotronForCausalLM", {"kv_channels": 8}),
+  ],
+)
+def test_retained_attention_extras_require_live_consumers(family, arch, extras, monkeypatch):
+  import torch
+  from config_inventory import leaves, typed
+  from config_review import supported_scope
+  from decoder_fields import decoder_fields
+
+  raw: dict = dict(
+    model_type=family,
+    architectures=[arch],
+    num_hidden_layers=2,
+    hidden_size=32,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    intermediate_size=64,
+    hidden_act="relu2" if family == "nemotron" else "silu",
+    max_position_embeddings=32,
+    vocab_size=64,
+    pad_token_id=0,
+    eos_token_id=2,
+    **extras,
+  )
+  if family == "phi3":
+    raw.update(
+      sliding_window=64,
+      original_max_position_embeddings=16,
+      rope_parameters={
+        "rope_type": "longrope",
+        "partial_rotary_factor": 0.5,
+        "original_max_position_embeddings": 16,
+        "factor": 2.0,
+        "short_factor": [1.0, 1.5],
+        "long_factor": [2.0, 3.0],
+      },
+    )
+  raw, model, graphs = paired(raw)
+  inputs = {pointer: typed(v) for pointer, v in leaves(raw)}
+  row = dict(decoder_fields(raw, model, graphs), architecture=arch)
+  assert row["selectors"].keys() == extras.keys()
+  expected = {
+    "use_mrope": "split_half",
+    "rope_interleaved": "split_half",
+    "activation": "silu",
+    "is_llama_config": "LlamaForCausalLM",
+    "kv_channels": 8,
+    "full_attn_mod": {"mask": "sliding_attention", "window": 64},
+    "interpolate_factor": {"rope_type": "longrope", "boundaries": [16, 32]},
+    "lm_head_bias": False,
+  }
+  for key, item in row["selectors"].items():
+    assert item["scope"] == "stored_only"
+    assert item["effective"] == item["control_effective"] == expected[key]
+    assert supported_scope("decoders", key, row, item, inputs)
+    for edit in (
+      {"consumer": "other"},
+      {"scope": "inference"},
+      {"effective": "other", "control_effective": "other"},
+      {"control": raw[key]},
+    ):
+      assert not supported_scope("decoders", key, row, dict(item, **edit), inputs)
+  assert not decoder_fields({k: v for k, v in raw.items() if k not in extras}, model, graphs)[
+    "selectors"
+  ]
+  with monkeypatch.context() as patch:
+    last = model.model.layers[-1]
+    if family == "llama":
+      # Keep the same folding groups so the activation probe sees the substitution.
+      for layer in model.model.layers:
+        patch.setattr(layer.mlp, "act_fn", torch.nn.ReLU())
+    elif family == "phi3":
+      patch.setattr(model.lm_head, "bias", torch.nn.Parameter(torch.empty(64, device="meta")))
+    else:
+      patch.setattr(last.self_attn, "head_dim", 4)
+    with pytest.raises(ValueError, match="activation|projection|head_dim|bias|width"):
+      decoder_fields(raw, model, graphs)
+  graph = graphs[1].model_copy(deep=True)
+  call = next(
+    node for node in graph.nodes if node.op == "aten.scaled_dot_product_attention.default"
+  )
+  call.inputs[3].source_node_id = "missing"
+  with pytest.raises(ValueError, match="mask"):
+    decoder_fields(raw, model, [graphs[0], graph])

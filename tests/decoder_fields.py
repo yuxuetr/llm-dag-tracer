@@ -12,6 +12,20 @@ from llm_dag_tracer.causal_inventory import full_model
 from llm_dag_tracer.schema import check_config_scalars, granite_routing_disabled
 from llm_dag_tracer.semantics import HYBRID_ATTENTION_TYPES, _Paths
 
+ATTENTION_EXTRAS = {
+  "Qwen2ForCausalLM": {"use_mrope": "rotary_emb"},
+  "LlamaForCausalLM": {
+    "is_llama_config": "architectures/0",
+    "rope_interleaved": "rotary_emb",
+    "activation": "hidden_act",
+  },
+  "Phi3ForCausalLM": {
+    "full_attn_mod": "sliding_window",
+    "interpolate_factor": "rotary_emb",
+    "lm_head_bias": "lm_head.bias",
+  },
+  "NemotronForCausalLM": {"kv_channels": "self_attn.head_dim"},
+}
 FALCON_SWITCHES = {
   "alibi": False,
   "new_decoder_architecture": True,
@@ -70,6 +84,12 @@ def selector(raw, key, observed, scope, effective, control, control_effective, *
 
 
 def control_value(key, value, effective=None):
+  if key == "kv_channels":
+    if type(value) is not int or value <= 1 or value % 2:
+      raise ValueError("invalid kv_channels")
+    return value // 2
+  if key == "activation":
+    return "relu"
   if key == "ssm_cfg":
     if value != {} or type(effective) is not int or effective <= 0:
       raise ValueError("expected empty ssm_cfg and a positive state width")
@@ -118,11 +138,12 @@ def retained(raw, model, graphs, names, observe):
     alternate = full_model(changed).eval()
     if not verify._same_value(control, getattr(alternate.config, key, None), ""):
       raise ValueError(f"wrong /{key} control")
-    pair = control_graphs(changed, graphs) if key in MAMBA_EXTRAS or key in MIXER_EXTRAS else graphs
-    if key in MIXER_EXTRAS:
+    compare = key in MIXER_EXTRAS or type(model).__name__ in ATTENTION_EXTRAS
+    pair = control_graphs(changed, graphs) if key in MAMBA_EXTRAS or compare else graphs
+    if compare:
       for before, after in zip(graphs, pair, strict=True):
         if before.edges != after.edges or any(
-          (a.op, a.namespace, a.attrs) != (b.op, b.namespace, b.attrs)
+          (a.op, a.namespace, a.attrs, a.outputs) != (b.op, b.namespace, b.attrs, b.outputs)
           for a, b in zip(before.nodes, after.nodes, strict=True)
         ):
           raise ValueError(f"unexpected graph change for /{key}")
@@ -897,6 +918,40 @@ def falcon_fields(raw, model, graphs):
   }
 
 
+def attention_consumers(raw, model, graphs):
+  # position_fields checks the live split-half paths and probes the official
+  # rotary helper at the configured boundaries, including the LongRoPE switch.
+  (grid,) = position_fields(raw, model, graphs)["grids"]
+  verify.dense_decoder_paths(model, graphs)
+  layers = model.model.layers
+  family = model.config.model_type
+  if family == "phi3":
+    for graph in graphs:
+      verify.output_projection(model, graph)
+    kinds = {verify.framework_layer_type(layer, i) for i, layer in enumerate(layers)}
+    if kinds != {"sliding_attention"} or model.lm_head.bias is not None:
+      raise ValueError("unexpected Phi mask or head bias")
+    return {
+      "full_attn_mod": {"mask": kinds.pop(), "window": model.config.sliding_window},
+      "interpolate_factor": {
+        "rope_type": grid["parameters"]["rope_type"],
+        "boundaries": [p["boundary"] for p in grid["probes"]],
+      },
+      "lm_head_bias": model.lm_head.bias is not None,
+    }
+  if family == "nemotron":
+    return {"kv_channels": layers[0].self_attn.head_dim}
+  if grid["unrotated"] or grid["parameters"]["rope_type"] != "default":
+    raise ValueError("unexpected rotary layout")
+  if family == "qwen2":
+    return {"use_mrope": "split_half"}
+  return {
+    "rope_interleaved": "split_half",
+    "is_llama_config": type(model).__name__,
+    "activation": model.config.hidden_act,
+  }
+
+
 def null_attention(raw, model, graphs, key):
   phi = key == "num_key_value_heads"
   n, hidden = raw["num_attention_heads"], raw["hidden_size"]
@@ -964,6 +1019,12 @@ def decoder_fields(raw: dict, model, graphs: list[GraphIR]) -> dict:
   if raw["model_type"] != model.config.model_type:
     raise ValueError("wrong decoder family")
   family = raw["model_type"]
+  names = ATTENTION_EXTRAS.get(type(model).__name__, {})
+  if names.keys() & raw.keys():
+    return {
+      "selectors": retained(raw, model, graphs, names, attention_consumers),
+      "checks": {"layers": {"observed": len(model.model.layers), "status": "verified"}},
+    }
   key = "num_key_value_heads" if family == "phi" else "clip_qkv"
   if family in ("olmo", "olmoe", "phi") and key in raw and raw[key] is None:
     return null_attention(raw, model, graphs, key)

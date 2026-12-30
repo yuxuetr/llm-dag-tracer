@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P646](#p646--bind-bias-operands-to-registered-parameters) — **0/1 tasks complete** (T897).
+[P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
 
 [P642–P645](#p642p645-design-and-acceptance) — **4/4 tasks complete** (T893–T896).
 
@@ -6132,7 +6132,7 @@ Use only the existing offline public pairs and synthetic controls.
 
 ## P646 — Bind bias operands to registered parameters
 
-**Progress** — **0/1 engine tasks complete** (T897). **P0**
+**Progress** — **1/1 engine tasks complete** (T897). **P0**
 
 [T896](calibration/verification.md#t896-results) accepted swapping
 equal-size key and value biases in the model and convolution bias
@@ -6144,4 +6144,4 @@ checks independent. Preserve valid folded calls, tied parameters,
 the root head and Mamba's convolution weight views. Restrict this
 check to the direct bias evidence observed here.
 
-- [ ] **T897** *(TODO)* T896. Reject same-shape parameter swaps at the functional and graph boundaries. Check both request modes, restore inputs and replay the public calls in both builds without changing the reported work.
+- [x] **T897** *(DONE)* T896. Reject same-shape parameter swaps at the functional and graph boundaries. Check both request modes, restore inputs and replay the public calls in both builds without changing the reported work. — Each build rejected 548 new bias edits and all 8,892 prior controls. The 138 compute paths reproduced unchanged. [T897](calibration/verification.md#t897-results).

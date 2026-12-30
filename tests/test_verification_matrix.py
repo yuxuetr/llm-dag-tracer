@@ -1332,11 +1332,99 @@ def test_verified_header_requires_digest_and_shard_count():
   inventory = {"header_sha256": "a" * 64, "shards": 1, "issues": {}}
   row: dict = next(matrix.storage_cells({"inventory": inventory}))
   data["cases"][0]["cells"] = [row]
+  with pytest.raises(ValueError, match="/cases/0/cells/0"):
+    view(data)
+  data["cases"][0]["archive"] = {"inventory": inventory}
   assert view(data)["totals"]["counts"]["verified"] == 1
   for change in ({"header_sha256": "bad"}, {"shards": True}, {"shards": 0}):
     row["comparisons"][0]["evidence"] = dict(inventory, **change)
     with pytest.raises(ValueError, match="/cases/0/cells/0"):
       view(data)
+
+
+@pytest.mark.parametrize("field", matrix.STORAGE)
+def test_checkpoint_match_requires_its_archive(field):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  case["cohort"] = "public"
+  inv = {
+    "header_sha256": "a" * 64,
+    "shards": 2,
+    "issues": {},
+    "storage_bytes": 16,
+    "dtype_breakdown": [{"dtype": "float32", "param_count": 4, "bytes": 16}],
+  }
+  archive = case["archive"] = {
+    "index_sha256": "c" * 64,
+    "inventory": inv,
+    "index": {"shards": 2, "total_size": 16},
+  }
+  case["cells"] = list(matrix.storage_cells(archive))
+  row: dict = next(x for x in case["cells"] if x["field"] == field)
+  check = row["comparisons"][0]
+  options = {"model": "org/a", "field": field, "require_field": ["checkpoint." + field]}
+  assert not view(data, **options)["failures"]
+  edits: tuple[tuple[dict, str, object], ...] = (
+    (check["evidence"], "header_sha256", "b" * 64),
+    (check["evidence"], "shards", 3),
+    (check, "source", "other"),
+    (check, "pointer", "/other"),
+    (row, "comparisons", [check, check]),
+    (archive["index"], "shards", 2.0),
+    (archive["index"], "shards", 3),
+    (archive, "inventory", None),
+  )
+  for target, name, bad in edits:
+    saved = target[name]
+    target[name] = bad
+    with pytest.raises(ValueError, match="/cases/0/cells/"):
+      view(data, **options)
+    target[name] = saved
+  # Move both sides together without changing the archived evidence.
+  saved = check["expected"]
+  check["observed"] = check["expected"] = ["bad"] if isinstance(saved, list) else saved + 1
+  with pytest.raises(ValueError, match="/cases/0/cells/"):
+    view(data, **options)
+  check["observed"] = check["expected"] = saved
+  if field in ("tensor_shapes", "storage_dtype", "storage_bytes"):
+    for invalid in ([{}], ["typo"], []):
+      inv["issues"] = {"projection": invalid}
+      with pytest.raises(ValueError, match="/cases/0/cells/"):
+        view(data, **options)
+    inv["issues"] = {}
+  assert not view(data, **options)["failures"]
+
+
+@pytest.mark.parametrize("field", ["tensor_shapes", "storage_dtype", "index_total_size"])
+def test_checkpoint_reader_rejects_false_reconciliation(field):
+  from matrix_report import view
+
+  data = mixed_matrix()
+  case = data["cases"][0]
+  inv = {
+    "header_sha256": "d" * 64,
+    "shards": 2,
+    "storage_bytes": 16,
+    "issues": {},
+    "dtype_breakdown": [{"dtype": "float32", "param_count": 4, "bytes": 16}],
+  }
+  archive = case["archive"] = {
+    "index_sha256": "a" * 64,
+    "index": {"shards": 2, "total_size": 16},
+    "inventory": inv,
+  }
+  case["cells"] = list(matrix.storage_cells(archive))
+  if field == "index_total_size":
+    archive["index"]["total_size"] = 32
+  else:
+    inv["issues"]["projection"] = ["dtype" if field == "storage_dtype" else "missing"]
+  with pytest.raises(ValueError, match="/cases/0/cells/"):
+    view(data, field=field)
+  assert view(data, field="storage_bytes")["totals"]["counts"] == {"verified": 1}
+  case["cells"] = list(matrix.storage_cells(archive))
+  assert view(data)["totals"]["counts"]["verified"] == 4
 
 
 def test_matrix_drift_checks_individual_cells():

@@ -1162,8 +1162,12 @@ Use `--cohort public` to count pinned releases separately from fixtures.
 Fractions apply only to selected cells. Empty scopes return null.
 The reader checks the values, types, units and source records behind
 each selected verified cell. A stale match fails with its matrix pointer.
-Use `--baseline` for changes to the whole archive, including coordinated
-edits to both sides of a comparison.
+For [checkpoint matches](calibration/verification.md#t812-results)
+the digest and shard count must agree with the embedded inventory.
+The reader also checks the relevant tensor issues, byte totals or
+index metadata for the selected field. A dtype discrepancy can coexist
+with verified tensor shapes. Use `--baseline` with an independently
+trusted matrix to detect coordinated changes to an archive and its cells.
 
 `--require-field` checks every selected release against its planned requests.
 For public traces this includes batch 1 with eight prefill tokens and a

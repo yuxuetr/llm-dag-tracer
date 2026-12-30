@@ -25656,3 +25656,55 @@ src and tests for both builds. The ten local artifacts in
 parallel plans and two CSVs. Run `shasum -a 256 --check SHA256SUMS`
 inside that directory. The artifacts are generated locally and
 excluded from version control.
+
+### T812 results
+
+On both T811 builds, changing only a verified checkpoint comparison's
+header_sha256 to 64 hexadecimal f characters previously passed the
+standalone reader for 228 cells. The 66 storage_bytes matches were
+already protected. Changing the verdict and copying expected into
+observed also hid three DeepSeek index conflicts and SmolLM-135M's
+dtype mismatch. The underlying archives were unchanged.
+
+Run the [matrix query](../README.md#per-release-field-verification)
+on T773, T805 and T811 with `--cohort public`. Each build reproduced
+its T773 public summary byte for byte. For each native release use
+`--model REPO --field FIELD --require-field checkpoint.FIELD` with
+the corresponding name and field. Keep real disagreements visible.
+On copies of the 294 verified cells, change the digest, increment
+the proof's shard count, replace the pointer or source, move both
+values together or duplicate the comparison. Each build rejected
+all 1,764 edits plus the four false promotions. Restoring the
+originals preserved every verdict, including 32 single-file exclusions
+and 15 unavailable cells. The reader checks internal consistency.
+Use a trusted baseline to detect replacement of both records.
+
+Nine focused tests failed on the old reader. Three malformed issue
+list cases also failed before validating their contents. In each
+environment `python -m pytest -q tests/test_verification_matrix.py tests/test_checkpoint_cohort.py tests/test_config_inventory.py tests/test_attention_fields.py` passed 159 tests. Ruff lint and formatting
+passed for 105 files and Pyright passed on src and tests.
+
+The wider T811 run used the T805 regression selection plus
+test_meta_loader, test_repo_probe and test_exporter_cli. Each build
+passed 1,862 tests, with 197 deselected. One PyTorch warning remains
+in test_folding_readonly_properties_and_heterogeneous_configs. The
+official RecurrentGemma RG-LRU assigns recurrent_states during export
+without registering it as a buffer. The warning remains visible.
+`cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli`
+passed all 93 tests per build. The complete Python suite was last run
+at T773. No remote model code or learned weights were used.
+
+#### Priorities after T812
+
+1. Check whether a fresh and a reused RecurrentGemma instance have
+   the same initial state on identical requests. Compare state owners
+   and two-step results against a small seeded official CPU example
+   before treating the export warning as harmless.
+2. Retain the 14 parallelism gaps until independent training or
+   deployment evidence is available. Revisit FP8 runtime behavior with
+   actual input-dependent kernel measurements. A published scale
+   value sample at the exact revision would answer a separate question.
+3. Of the [476 open native cells](#t773-results), 450 concern compute.
+   Inspect the [scoped subtotals](#t770-results) and preserve unknown
+   internal work on 36 profiles. All 36 involve top-k selection.
+   The two search profiles and one indexed-write profile overlap them.

@@ -105,25 +105,88 @@ def storage_widths(inventory: dict) -> tuple[int | None, list[str]]:
   return sum(sizes.values()), sorted(invalid)
 
 
-def backed_bytes(case: dict, row: dict) -> bool:
+def backed_checkpoint(case: dict, row: dict) -> bool:
+  """Recheck the selected field against the archive, including on filtered reads."""
   archive = case.get("archive")
-  inventory = archive.get("inventory") if isinstance(archive, dict) else None
-  if not isinstance(inventory, dict) or not isinstance(inventory.get("issues"), dict):
+  if not isinstance(archive, dict) or len(row["comparisons"]) != 1:
     return False
-  size, invalid = storage_widths(inventory)
+  inventory = archive.get("inventory")
+  if not isinstance(inventory, dict):
+    return False
+  check = row["comparisons"][0]
+  proof = check["evidence"]
+  indexed = "index_sha256" in archive
+  index = archive.get("index")
+  shards = inventory.get("shards", None if indexed else 1)
+  if (
+    row["component"] != "text"
+    or row["profile"] != {"source": "archive"}
+    or check["pointer"] != "/archive/inventory"
+    or proof["header_sha256"] != inventory.get("header_sha256")
+    or not _same_value(proof["shards"], shards, "")
+  ):
+    return False
+  if indexed:
+    if (
+      not isinstance(index, dict)
+      or not _same_value(index.get("shards"), shards, "")
+      or not isinstance(archive["index_sha256"], str)
+      or not re.fullmatch("[0-9a-f]{64}", archive["index_sha256"])
+    ):
+      return False
+  elif index is not None or shards != 1:
+    return False
+
+  field, observed = row["field"], check["observed"]
+  if field == "shard_ownership":
+    return (
+      indexed
+      and row["unit"] == "shards"
+      and check["source"] == "checkpoint_header"
+      and _same_value(shards, observed, "")
+    )
+  size = inventory.get("storage_bytes")
+  if field == "index_total_size":
+    return (
+      indexed
+      and isinstance(index, dict)
+      and row["unit"] == "bytes"
+      and check["source"] == "index.metadata.total_size"
+      and type(size) is int
+      and size > 0
+      and _same_value(size, observed, "")
+      and _same_value(size, index.get("total_size"), "")
+      and _same_value(size, inventory.get("index_total_size", size), "")
+    )
+  issues = inventory.get("issues")
+  if not isinstance(issues, dict):
+    return False
+  failures = set()
+  for errors in issues.values():
+    if not isinstance(errors, list) or not errors or not all(isinstance(e, str) for e in errors):
+      return False
+    failures.update(errors)
+  if failures - {"shape", "dtype", "missing", "unexpected", "bytes", "unknown_storage_type"}:
+    return False
+  if field == "storage_bytes":
+    total, invalid = storage_widths(inventory)
+    return (
+      row["unit"] == "bytes"
+      and check["source"] == "checkpoint_header"
+      and total is not None
+      and not invalid
+      and _same_value(total, size, "")
+      and _same_value(total, observed, "")
+      and not failures.intersection({"bytes", "unknown_storage_type"})
+    )
+  if field not in ("tensor_shapes", "storage_dtype"):
+    return False
+  relevant = {"dtype"} if field == "storage_dtype" else {"shape", "missing", "unexpected"}
   return (
-    size is not None
-    and not invalid
-    and _same_value(size, inventory.get("storage_bytes"), "")
-    and all(
-      isinstance(issues, list) and "bytes" not in issues for issues in inventory["issues"].values()
-    )
-    and all(
-      _same_value(size, check["observed"], "")
-      and check["evidence"]["header_sha256"] == inventory.get("header_sha256")
-      and _same_value(check["evidence"]["shards"], inventory.get("shards", 1), "")
-      for check in row["comparisons"]
-    )
+    row["unit"] == "issues"
+    and check["source"] == "framework_model:stored_tensors"
+    and observed == []
+    and not relevant.intersection(failures)
   )
 
 
@@ -276,11 +339,7 @@ def view(
         not isinstance(row.get("comparisons"), list)
         or not row["comparisons"]
         or not all(backed_match(row, r) for r in row["comparisons"])
-        or (
-          row["group"] == "checkpoint"
-          and row["field"] == "storage_bytes"
-          and not backed_bytes(case, row)
-        )
+        or (row["group"] == "checkpoint" and not backed_checkpoint(case, row))
       ):
         raise ValueError(f"missing or conflicting evidence at /cases/{i}/cells/{j}")
       selected.append(row)

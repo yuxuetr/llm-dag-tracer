@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P599–P603](#p599p603-design-and-acceptance) — **4/5 tasks complete** (T850–T854).
+[P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
 [P604](#p604--check-the-request-metadata-used-in-trace-comparisons) — **1/1 tasks complete** (T855).
 
@@ -5612,6 +5612,6 @@ port conflicts and non-strict handling of incomplete evidence.
 
 ## P603 — Reconcile sparse and numerical validation
 
-**Progress** — **0/1 engine tasks complete** (T854). **P1**
+**Progress** — **1/1 engine tasks complete** (T854). **P1**
 
-- [ ] **T854** *(TODO)* T850–T853. Repeat immutable pin discovery, Rust export, frozen public and compute replays, CPU controls and regression gates in both environments. Report reproducibility, remaining gaps and priorities without adding synthetic cases to the public denominator.
+- [x] **T854** *(DONE)* T850–T853. Repeat immutable pin discovery, Rust export, frozen public and compute replays, CPU controls and regression gates in both environments. Report reproducibility, remaining gaps and priorities without adding synthetic cases to the public denominator. — Each build passed 4,117 Python and 93 Rust tests. Public matrices and compute reports matched T847 twice. [T854](calibration/verification.md#t854-results).

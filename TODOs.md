@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P642–P645](#p642p645-design-and-acceptance) — **1/4 tasks complete** (T893–T896).
+[P642–P645](#p642p645-design-and-acceptance) — **2/4 tasks complete** (T893–T896).
 
 [P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
 
@@ -6112,9 +6112,9 @@ Use only the existing offline public pairs and synthetic controls.
 
 ## P643 — Verify remaining explicit scalar arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T894). **P0**
+**Progress** — **1/1 engine tasks complete** (T894). **P0**
 
-- [ ] **T894** *(TODO)* T893. Match in-place addition and division, reverse subtraction, reciprocal and polar calls. Check cold and cached RWKV separately and keep weight rescaling outside request work. Test missing, changed and restored operations.
+- [x] **T894** *(DONE)* T893. Match in-place addition and division, reverse subtraction, reciprocal and polar calls. Check cold and cached RWKV separately and keep weight rescaling outside request work. Test missing, changed and restored operations. — Both builds reconciled the remaining 4,014,752 prefill and 542,206 decode explicit FLOPs. RWKV setup is separate. [T894](calibration/verification.md#t894-results).
 
 ## P644 — Verify function and comparison inputs
 

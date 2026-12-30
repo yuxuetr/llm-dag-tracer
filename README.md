@@ -1619,6 +1619,16 @@ and category, with source pointers relative to the matrix case.
 `no_sites` means no matching sites in that capture. The original
 FLOP verdicts remain in `claims`. No overall FLOP total is implied.
 
+During the [full-depth replay](calibration/verification.md#t890-results),
+the verifier checks original module calls against the folded graph.
+It compares input shapes, effective dtypes, arguments and multiplicity
+for routing, indexing, conditional work, selected activations,
+normalizations and reductions. Explicit softmax is checked after
+its input cast. The softmax inside fused attention remains part of
+the separate SDPA reference. For LFM2 MoE, BF16 parameter casting
+preserves the FP32 routing bias. The replay checks call counts
+without observing expert IDs, input values or kernel instructions.
+
 To [rebuild all native fields](calibration/verification.md#t879-results)
 without a baseline matrix, use the original graph directory, matching
 Rust executable, pinned config caches and validated paired reports.

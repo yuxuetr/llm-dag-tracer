@@ -28309,3 +28309,40 @@ tests failed first, including an omitted activation in the last
 original layer. Add `full_activation_dispatch or full_gelu_dispatch
 or full_scalar_repeat or scalar_products` to the T888 selection.
 All 17 tests and Pyright passed in both builds. Ruff passed.
+
+### T890 results
+
+The graph and the full forward expose different overloads.
+Compare `aten.layer_norm.default` to `aten.native_layer_norm.default`
+with the normalized dimensions, epsilon and any affine operands.
+The backend selector has no native argument. Compare explicit
+softmax to `aten._softmax.default` after the requested cast. Keep
+`_safe_softmax` inside SDPA separate. A square appears as a power
+of two in dispatch. Powers with a scalar base during rotary setup
+are outside this comparison. The two integer mask scans on row 15
+are excluded from floating work.
+
+| Expanded calls on the 138 paths | Per build |
+| --- | ---: |
+| Powers with tensor base, including 138 squares | 14,058 |
+| Reciprocal square roots | 14,016 |
+| Means | 13,872 |
+| Sums | 5,912 |
+| Explicit softmax | 1,154 |
+| LayerNorm | 1,076 |
+| Floating cumulative sums | 420 |
+| Maxima along an axis | 118 |
+
+Both builds matched these 50,626 additional dispatches. The T889
+mutation procedure now rejects 1,064 substitutions, 1,064 owner
+changes and 1,064 repeat changes per build. Each restored graph
+matched its original observations. The three new tests failed first.
+The T889 selection plus `full_norm_dispatch or full_reduction_dispatch`
+passed 20 tests on each build, including two axes of equal length
+and moving a reciprocal root between same-shaped normalizations.
+Both Pyright runs and Ruff passed.
+
+The independent execution checks call multiplicity and the operands
+needed by the formulas. It cannot see through a fused implementation
+or certify values of tensors with the same shape and dtype. The
+explicit arithmetic subtotal still excludes conditional work.

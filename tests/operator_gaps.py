@@ -345,20 +345,38 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
 
 
 _CONDITIONAL = {"aten.softplus.default", "aten.scatter_add_.default"}
-_FULL_CALLS = _CONDITIONAL | {
-  "aten.topk.default",
-  "aten.searchsorted.Tensor",
-  "aten.index_put_.default",
-  "aten.silu.default",
-  "aten.gelu.default",
-  "aten.relu.default",
-  "aten.sigmoid.default",
-  "aten.tanh.default",
-  "aten.exp.default",
+_FLOAT_ONLY = {
+  "aten.scatter_add_.default",
+  "aten.cumsum.default",
+  "aten.sum.dim_IntList",
+  "aten.max.dim",
   "aten.neg.default",
-  "aten.sin.default",
-  "aten.cos.default",
 }
+_DISPATCH = {
+  "aten.layer_norm.default": "aten.native_layer_norm.default",
+  "aten.softmax.int": "aten._softmax.default",
+  "aten.square.default": "aten.pow.Tensor_Scalar",
+}
+_FULL_CALLS = (
+  _CONDITIONAL
+  | _FLOAT_ONLY
+  | set(_DISPATCH.values())
+  | {
+    "aten.topk.default",
+    "aten.searchsorted.Tensor",
+    "aten.index_put_.default",
+    "aten.silu.default",
+    "aten.gelu.default",
+    "aten.relu.default",
+    "aten.sigmoid.default",
+    "aten.tanh.default",
+    "aten.exp.default",
+    "aten.sin.default",
+    "aten.cos.default",
+    "aten.mean.dim",
+    "aten.rsqrt.default",
+  }
+)
 
 
 def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
@@ -366,11 +384,12 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
   origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
   expected = Counter()
   for node in graph.nodes:
-    if node.kind != "op" or node.op not in _FULL_CALLS:
+    op = _DISPATCH.get(node.op, node.op)
+    if node.kind != "op" or op not in _FULL_CALLS:
       continue
-    if node.op == "aten.scatter_add_.default" and not node.outputs[0].dtype.startswith(
-      ("float", "bfloat")
-    ):
+    if not node.inputs or not node.outputs:
+      raise ValueError(f"missing operands for {node.op} at {node.id}")
+    if op in _FLOAT_ONLY and not node.inputs[0].dtype.startswith(("float", "bfloat")):
       continue
     layer = match_folded_layer_namespace(node.namespace)
     if layer:
@@ -383,10 +402,23 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
       owners = [node.namespace]
     if not owners or node.repeat_count != len(owners):
       raise ValueError(f"wrong repeat or owner for {node.op} at {node.id}")
-    inputs = tuple((tuple(t.shape), t.dtype) for t in node.inputs)
+    inputs = [(tuple(t.shape), t.dtype) for t in node.inputs]
+    attrs = node.attrs.copy()
+    if node.op == "aten.layer_norm.default":
+      # The native operator has no cuDNN switch and keeps absent affine arguments.
+      attrs.pop("arg_5", None)
+      if len(inputs) == 1:
+        attrs.update(arg_2="None", arg_3="None")
+    elif node.op == "aten.softmax.int":
+      # Explicit casts precede _softmax on meta. SDPA uses a distinct _safe_softmax.
+      shape, dtype = inputs[0]
+      inputs[0] = (shape, attrs.get("arg_2", dtype))
+      attrs["arg_2"] = "False"
+    elif node.op == "aten.square.default" and not attrs:
+      attrs["arg_1"] = "2"
     for owner in owners:
       name = root + "." + owner.replace("/", ".") if owner else root
-      expected[name, node.op, inputs, tuple(sorted(node.attrs.items()))] += 1
+      expected[name, op, tuple(inputs), tuple(sorted(attrs.items()))] += 1
   if observed != expected:
     bad = next(iter((expected - observed) or (observed - expected)))
     kind = "conditional" if bad[1] in _CONDITIONAL else "full-depth"
@@ -409,10 +441,8 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
   class FullCalls(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
       op = str(func)
-      # The integer scatter for indexer ranks is a different operation.
-      if op in _FULL_CALLS and not (
-        op == "aten.scatter_add_.default" and not args[0].is_floating_point()
-      ):
+      # Indexer ranks and mask scans are integer work.
+      if op in _FULL_CALLS and (op not in _FLOAT_ONLY or args[0].is_floating_point()):
         owner = max(counter.mod_tracker.parents, key=len)
         operands = args
         if op == "aten.index_put_.default":

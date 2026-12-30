@@ -2838,3 +2838,68 @@ def test_full_scalar_repeat(capture, op):  # noqa: F811
   counts = matrix.operator_audit([("graph", graph)])
   with pytest.raises(ValueError, match=site.id):
     matrix.scalar_work(graph, counts)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_norm_dispatch(capture, mode):  # noqa: F811
+  from llm_dag_tracer import trace_model
+
+  cfg = json.loads(capture[0])
+  for family, architecture, changes in (
+    ("olmo", "OlmoForCausalLM", [("aten.layer_norm.default", "arg_4", "0.1")]),
+    (
+      "qwen2",
+      "Qwen2ForCausalLM",
+      [("aten.pow.Tensor_Scalar", "arg_1", "3"), ("aten.mean.dim", "arg_1", "[0]")],
+    ),
+  ):
+    model = matrix.full_model(dict(cfg, model_type=family, architectures=[architecture]))
+    graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
+    clean = matrix.expanded_products(model, graph)
+    for op, arg, value in changes:
+      site = next(n for n in graph.nodes if n.op == op)
+      old = site.attrs[arg]
+      site.attrs[arg] = value
+      with pytest.raises(ValueError, match=op.split(".")[1]):
+        matrix.expanded_products(model, graph)
+      site.attrs[arg] = old
+    if family == "qwen2":
+      # Moving one root to a different norm preserves its shape and the total.
+      a, b = [n for n in graph.nodes if n.op == "aten.rsqrt.default"][:2]
+      assert a.inputs[0].shape == b.inputs[0].shape and a.namespace != b.namespace
+      owner = b.namespace
+      b.namespace = a.namespace
+      with pytest.raises(ValueError, match="rsqrt"):
+        matrix.expanded_products(model, graph)
+      b.namespace = owner
+    assert matrix.expanded_products(model, graph) == clean
+
+
+def test_full_reduction_dispatch(capture):  # noqa: F811
+  from llm_dag_tracer import trace_model
+
+  cfg = dict(
+    json.loads(capture[0]),
+    model_type="qwen3_moe",
+    architectures=["Qwen3MoeForCausalLM"],
+    num_experts=4,
+    num_experts_per_tok=2,
+    moe_intermediate_size=16,
+    dtype="bfloat16",
+  )
+  model = matrix.full_model(cfg)
+  graph = trace_model(model.config, seq_len=4, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  for op in ("aten.softmax.int", "aten.sum.dim_IntList"):
+    site = next(n for n in graph.nodes if n.op == op)
+    # Four tokens and four experts make either softmax axis the same width.
+    original = site.attrs["arg_1"]
+    site.attrs["arg_1"] = "0" if op == "aten.softmax.int" else "[0]"
+    with pytest.raises(ValueError, match=op.split(".")[1]):
+      matrix.expanded_products(model, graph)
+    site.attrs["arg_1"] = original
+    site.op = "aten.detach.default"
+    with pytest.raises(ValueError, match=op.split(".")[1]):
+      matrix.expanded_products(model, graph)
+    site.op = op
+  assert matrix.expanded_products(model, graph) == clean

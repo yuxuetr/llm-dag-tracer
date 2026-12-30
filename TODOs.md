@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P631–P634](#p631p634-design-and-acceptance) — **0/4 tasks complete** (T882–T885).
+[P631–P634](#p631p634-design-and-acceptance) — **1/4 tasks complete** (T882–T885).
 
 [P626–P629](#p626p629-design-and-acceptance) — **4/4 tasks complete** (T877–T880).
 
@@ -5957,9 +5957,9 @@ Retain native replay for substitutions across all sources.
 
 ## P631 — Check per-layer cache counts
 
-**Progress** — **0/1 engine tasks complete** (T882). **P0**
+**Progress** — **1/1 engine tasks complete** (T882). **P0**
 
-- [ ] **T882** *(TODO)* T880. Bind the two element fields to a unique decode measurement, the declared depth and original layer map. Require unsigned counts, correct length and exact sum. Test omitted, duplicate and altered peers on filtered queries.
+- [x] **T882** *(DONE)* T880. Bind the two element fields to a unique decode measurement, the declared depth and original layer map. Require unsigned counts, correct length and exact sum. Test omitted, duplicate and altered peers on filtered queries. — Both builds preserved 138 queries and rejected 3,588 changes per matrix on T773, T867 and T880. [T882](calibration/verification.md#t882-results).
 
 ## P632 — Recompute token growth from paired ports
 

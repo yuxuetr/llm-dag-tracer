@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P636](#p636--check-direct-layer-map-queries) — **0/1 tasks complete** (T887).
+
 [P635](#p635--verify-public-request-and-logits-ports) — **1/1 tasks complete** (T886).
 
 [P631–P634](#p631p634-design-and-acceptance) — **4/4 tasks complete** (T882–T885).
@@ -5999,3 +6001,19 @@ reject four correct observations. Leave exact cast attribution
 to the independent graph replay.
 
 - [x] **T886** *(DONE)* T885. Validate prefill and decode input and output queries against the public profiles, vocabulary and decode states. Cover missing support, substitutions, RWKV, promoted logits, old reports and restored evidence on both builds. — Both builds retained 276 clean queries and rejected 2,137 edits per matrix, including all 276 original shape changes. [T886](calibration/verification.md#t886-results).
+
+
+## P636 — Check direct layer map queries
+
+**Progress** — **0/1 engine tasks complete** (T887). **P0**
+
+At febb201 replacing the first owner with one failed all 69 public
+cache checks per build but passed all 69 direct layer queries.
+The original maps use one layer type per representative. Both traces
+agree on folding for 67 folded and two unfolded models. Verify these
+properties on direct reads using the existing depth and schedule
+witnesses. Do not require cache counts to read an independent layer
+map. Distinguishing equal-shaped parameter layouts still needs
+the original graphs and official model.
+
+- [ ] **T887** *(TODO)* T886. Apply layer checks to filtered public representative queries. Verify shared layer type, dense owner order, both folding flags, original depth and identity when unfolded. Recheck prior matrices, edits and restored results.

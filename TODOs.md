@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P642–P645](#p642p645-design-and-acceptance) — **0/4 tasks complete** (T893–T896).
+
 [P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
 
 [P637–P640](#p637p640-design-and-acceptance) — **4/4 tasks complete** (T888–T891).
@@ -6081,3 +6083,47 @@ on all paths. A failed match must identify the original module.
 Keep the traced request, MAC counters and partial verdicts unchanged.
 
 - [x] **T892** *(DONE)* T891. Reject same-cost substitutions and extra original calls, test attention and LongRoPE boundaries and complex products, replay all 138 paths and compare per-op totals and saved reports in both builds. — Each build checked 194,185 calls and rejected 138 same-cost substitutions. All 4,328 Python tests passed. [T892](calibration/verification.md#t892-results).
+
+## P642–P645 design and acceptance
+
+On T892 both builds accepted the same two-layer Qwen2 model
+after its last query projection stopped passing bias to functional
+linear. The parameter, output shape and product work stayed intact.
+[T892](calibration/verification.md#priorities-after-t892) also
+identified a gap of 83,561,888 prefill and 12,180,478 decode FLOPs
+between the explicit subtotal and the checked call formulas.
+
+Extend the original forward observer. Compare biased linear and
+Conv1d calls at their functional boundary before lowering, then
+match remaining explicit operations by ATen overload. Require the
+original module, effective operands, arguments and multiplicity.
+Test omission and substitution with unchanged product totals.
+Recalculate selected costs from observed dimensions, including
+padded convolution outputs before cropping. Separate RWKV parameter
+setup, integer scans, conditional bounds and fused internals.
+Keep both public protocols and partial compute verdicts unchanged.
+Use only the existing offline public pairs and synthetic controls.
+
+## P642 — Verify functional bias calls
+
+**Progress** — **0/1 engine tasks complete** (T893). **P0**
+
+- [ ] **T893** *(TODO)* T892. Reject skipped or extra bias calls and changed convolution geometry. Exercise folded and unfolded owners, keyword arguments, padded RecurrentGemma prefill, decode and shared weights. Reconcile bias counts on the pinned requests.
+
+## P643 — Verify remaining explicit scalar arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T894). **P0**
+
+- [ ] **T894** *(TODO)* T893. Match in-place addition and division, reverse subtraction, reciprocal and polar calls. Check cold and cached RWKV separately and keep weight rescaling outside request work. Test missing, changed and restored operations.
+
+## P644 — Verify function and comparison inputs
+
+**Progress** — **0/1 engine tasks complete** (T895). **P1**
+
+- [ ] **T895** *(TODO)* T894. Check scalar-base power, floating clamp and maximum calls against original operands and bounds. Test same-size substitutions, integer exclusions and zero-FLOP function entries. Explain the scope in the replay instructions.
+
+## P645 — Reconcile explicit work with the public matrix
+
+**Progress** — **0/1 engine tasks complete** (T896). **P1**
+
+- [ ] **T896** *(TODO)* T893–T895. Recalculate each public path from observed calls in both builds. Compare per-operator, function and comparison counts, mutation controls and restored reports. Replay the historical matrix, check regression suites and record remaining evidence gaps.

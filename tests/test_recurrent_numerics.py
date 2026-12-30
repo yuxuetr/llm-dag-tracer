@@ -1423,3 +1423,60 @@ def test_gemma_batch_transition_fault(monkeypatch, fault):
   else:
     with pytest.raises(RuntimeError, match="other failure|Expected size 64"):
       n.check_batch_transition(48, False, 1, 1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("width,denominator,span", [(10, 5, 6), (14, 7, 8)])
+@pytest.mark.parametrize("kv,length", [(1, 3), (2, 8), (4, 5)])
+def test_gemma_odd_precision(kv, length, width, denominator, span, dtype):
+  from gemma_numerics import check_attention_precision
+
+  row = check_attention_precision(kv, length, dtype, head_dim=width)
+  assert row["head_dim"] == width
+  assert row["rotary_denominator"] == denominator
+  assert row["rotary_span"] == span
+  expected = [10000 ** (-i / denominator) for i in range(0, denominator, 2)]
+  assert row["inv_freq"] == torch.tensor(expected, dtype=dtype).tolist()
+  assert len(row["replay"]) == 24 and not any(row["replay"].values())
+  assert len(row["drift"]) == 21
+  assert not row["drift"]["decode.2.local.key"]["within_fp32_tolerance"]
+  assert not row["drift"]["decode.2.prefix.output"]["within_fp32_tolerance"]
+
+
+@pytest.mark.parametrize("name", ["inv_freq", "original_inv_freq"])
+@pytest.mark.parametrize("fault", ["denominator", "missing"])
+def test_gemma_odd_precision_grid_fault(monkeypatch, name, fault):
+  import gemma_numerics as n
+
+  original = n.attention_inputs
+
+  def changed(*args, **kwargs):
+    model, ids, mask, positions = original(*args, **kwargs)
+    grid = model.model.layers[0].temporal_block.rotary_emb
+    # Four bins in either case. The physical width must not become the denominator.
+    value = 10000 ** (-torch.arange(0, 8, 2).float() / 8)
+    setattr(grid, name, value if fault == "denominator" else None)
+    return model, ids, mask, positions
+
+  monkeypatch.setattr(n, "attention_inputs", changed)
+  with pytest.raises(ValueError, match=name):
+    n.check_attention_precision(2, 8, torch.float16, head_dim=14)
+
+
+@pytest.mark.parametrize("role", ["query", "keys"])
+def test_gemma_odd_precision_suffix_fault(monkeypatch, role):
+  from gemma_numerics import NumericalConflict, check_attention_precision
+  from transformers.models.recurrent_gemma import modeling_recurrent_gemma as impl
+
+  rotate = impl.apply_rotary_pos_emb
+
+  def changed(*args, **kwargs):
+    q, k = rotate(*args, **kwargs)
+    if q.size(2) == 1:
+      target = q if role == "query" else k
+      target[..., 8] += 1
+    return q, k
+
+  monkeypatch.setattr(impl, "apply_rotary_pos_emb", changed)
+  with pytest.raises(NumericalConflict, match=f"decode.1.{role}"):
+    check_attention_precision(2, 8, torch.bfloat16, head_dim=14)

@@ -27715,3 +27715,31 @@ Every restoration preserved the original raw gap and effective
 match. The T869 selection plus both new cases passed 97 tests per
 build. Nine ownership and schedule checks were repeated after
 making the missing-block guard explicit for Pyright.
+
+### T871 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k 'gemma and (odd or attention or precision)'`
+and `python tests/gemma_numerics.py` on both T867 builds. All 18 new
+tests failed before implementation. All 49 selected checks then passed.
+Omitting `reduced_attention.odd_profiles` reproduced T867 byte for byte.
+
+With seed 833, window six and batch two, cross widths 10 and 14,
+FP16 and BF16, KV counts 1, 2, 4 and prefix lengths 3, 5, 8. Verify
+both rounded tables. Construct each rotated prefix from pairs and
+append the unchanged suffix. Check full Q, K and V, retained KV, mask,
+context and output at prefill and two decode steps. The 36 cases
+gave 864 exact same-dtype replays per build. Substituting the physical
+width as denominator, removing either table or changing the first
+unrotated channel in Q or K failed the respective controls.
+
+The FP64 reference uses [T861](#t861-results)'s adjusted base, with
+the original denominator. All 432 local and 324 full-prefix drift
+comparisons exceeded the existing FP32 tolerance. Each row below
+shows maximum absolute differences over nine synthetic requests.
+
+| Dtype | Head width | Local | Full prefix |
+| --- | ---: | ---: | ---: |
+| FP16 | 10 | 0.002179 | 0.001747 |
+| FP16 | 14 | 0.002080 | 0.001899 |
+| BF16 | 10 | 0.018051 | 0.017093 |
+| BF16 | 14 | 0.016089 | 0.023880 |

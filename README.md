@@ -1939,6 +1939,13 @@ CPU path at its original precision. Under `drift`, compare `.local.`
 errors from measured inputs with `.prefix.` errors from an independent
 FP64 calculation over the entire prefix. Both use the FP32 threshold.
 
+[`reduced_attention.odd_profiles`](calibration/verification.md#t871-results)
+uses head widths 10 and 14. Inspect `rotary_denominator` (5 or 7)
+and `rotary_span` (6 or 8) separately. The stored `inv_freq` values
+include the cast to FP16 or BF16 before the FP32 trigonometric
+calculation. Replay checks every query and key channel, including
+the suffix outside the rotation.
+
 `export_max_absolute_errors` compares each program with the native
 call using the same inputs. The initial decode histories come from
 an explicitly timed native prefill. `drift` reports maximum absolute

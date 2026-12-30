@@ -957,9 +957,11 @@ def check_attention(kv: int, length: int, *, head_dim: int | None = None) -> dic
 
 
 @torch.no_grad()
-def check_attention_precision(kv: int, length: int, dtype: torch.dtype) -> dict:
+def check_attention_precision(
+  kv: int, length: int, dtype: torch.dtype, *, head_dim: int | None = None
+) -> dict:
   """Separate rounding at each observed input from full-prefix error on the T833 grid."""
-  model, ids, mask, positions = attention_inputs(kv, length)
+  model, ids, mask, positions = attention_inputs(kv, length, head_dim)
   model.to(dtype)
   frozen = deepcopy(model).double()
   cfg = model.config
@@ -968,9 +970,18 @@ def check_attention_precision(kv: int, length: int, dtype: torch.dtype) -> dict:
   width, window = cfg.head_dim, cfg.attention_window_size
   groups = cfg.num_attention_heads // kv
   theta = cfg.rope_parameters["rope_theta"]
-  size = int(width * cfg.rope_parameters["partial_rotary_factor"])
+  denominator = int(width * cfg.rope_parameters["partial_rotary_factor"])
+  bins = torch.arange(0, denominator, 2).float()
+  size = 2 * bins.numel()
   # model.to(dtype) also casts the frequency buffer before the FP32 trig functions.
-  freq = (1 / theta ** (torch.arange(0, size, 2).float() / size)).to(dtype).float()
+  rounded = (1 / theta ** (bins / denominator)).to(dtype)
+  for name in ("inv_freq", "original_inv_freq"):
+    delta, _ = measure(name, getattr(block.rotary_emb, name, None), rounded, dtype)
+    if delta.any():
+      raise NumericalConflict(f"{name}: wrong rounded frequency grid")
+  freq = rounded.float()
+  # The FP64 complex reference divides by the physical span.
+  reference_theta = theta ** (size / denominator)
   history_k, history_v = [], []
   replay, drift = {}, {}
 
@@ -1066,7 +1077,9 @@ def check_attention_precision(kv: int, length: int, dtype: torch.dtype) -> dict:
 
     for role, source, actual in (("query", q, rq), ("key", k, rk)):
       record(
-        "local." + role, actual[..., :size], rotate(source[..., :size].double(), timing, theta)
+        "local." + role,
+        actual[..., :size],
+        rotate(source[..., :size].double(), timing, reference_theta),
       )
     reference, _ = attend(
       rq.double(), live_k.double(), live_v.double(), expected["mask"].unsqueeze(1)
@@ -1080,7 +1093,15 @@ def check_attention_precision(kv: int, length: int, dtype: torch.dtype) -> dict:
     record("prefix.key", slot.keys, expected["key"])
     record("prefix.value", slot.values, expected["value"])
     record("prefix.output", outputs[0], expected["attention"])
-  return {"dtype": str(dtype), "kv_heads": kv, "length": length, "replay": replay, "drift": drift}
+  row = {"dtype": str(dtype), "kv_heads": kv, "length": length, "replay": replay, "drift": drift}
+  if head_dim is not None:
+    row.update(
+      head_dim=width,
+      rotary_denominator=denominator,
+      rotary_span=size,
+      inv_freq=block.rotary_emb.inv_freq.tolist(),
+    )
+  return row
 
 
 if __name__ == "__main__":
@@ -1147,6 +1168,13 @@ if __name__ == "__main__":
     "reduced_attention": {
       "seed": 833,
       "window": 6,
+      "odd_profiles": [
+        check_attention_precision(kv, length, dtype, head_dim=width)
+        for width in (10, 14)
+        for dtype in (torch.float16, torch.bfloat16)
+        for kv in (1, 2, 4)
+        for length in (3, 5, 8)
+      ],
       "profiles": [
         check_attention_precision(kv, length, dtype)
         for dtype in (torch.float16, torch.bfloat16)

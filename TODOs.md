@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P585–P589](#p585p589-design-and-acceptance) — **3/5 tasks complete** (T836–T840).
 
+[P590](#p590--require-connected-bias-operands) — **0/1 tasks complete** (T841).
+
 [P579–P583](#p579p583-design-and-acceptance) — **5/5 tasks complete** (T830–T834).
 
 [P584](#p584--restore-decode-for-recurrent-only-recurrentgemma) — **1/1 tasks complete** (T835).
@@ -5426,6 +5428,19 @@ No new GraphIR fields, loaders or changes to downstream cards.
 **Progress** — **1/1 engine tasks complete** (T838). **P1**
 
 - [x] **T838** *(DONE)* T833. Compare FP16 and BF16 rotation, sliding histories and grouped attention on padded CPU profiles. Check native replay and independent local FP64 references separately with single-fault controls. Preserve the FP32 threshold. — 432 exact same-precision comparisons per build. All 378 FP64 controls exceeded the unchanged FP32 threshold. [T838](calibration/verification.md#t838-results).
+
+## P590 — Require connected bias operands
+
+**Progress** — **0/1 engine tasks complete** (T841). **P0**
+
+Run before T839. On the folded T836 kernel-two graph, removing
+the activation edge to Conv1d still credits 480 traced and 960
+expanded bias additions on both builds. Reuse the existing fused
+operator input guard for biased linear and convolution calls
+and addmm. Preserve intact neighbors and existing matrix counters.
+
+- [ ] **T841** *(TODO)* T836. Require bound operands for bias work. Reject missing and duplicate activation edges and absent weights, and replay intact controls.
+
 
 ## P588 — Check temporal compute against independent counts
 

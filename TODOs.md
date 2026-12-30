@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P612–P616](#p612p616-design-and-acceptance) — **4/5 tasks complete** (T863–T867).
+[P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
 [P617](#p617--check-attention-settings-in-sparse-references) — **1/1 tasks complete** (T868).
 
@@ -5766,6 +5766,6 @@ has a bias. Preserve the raw gap and the separate graph checks.
 
 ## P616 — Reconcile offline evidence and regression
 
-**Progress** — **0/1 engine tasks complete** (T867). **P1**
+**Progress** — **1/1 engine tasks complete** (T867). **P1**
 
-- [ ] **T867** *(TODO)* T863–T866. Reproduce CPU reports and frozen public and compute matrices on locked and source builds. Check available pins and measured kernel evidence, Rust compatibility, regression membership and remaining unknowns. Do not credit synthetic controls as release evidence.
+- [x] **T867** *(DONE)* T863–T866. Reproduce CPU reports and frozen public and compute matrices on locked and source builds. Check available pins and measured kernel evidence, Rust compatibility, regression membership and remaining unknowns. Do not credit synthetic controls as release evidence. — Both builds passed 4,226 unique Python and 93 Rust tests. Frozen public and compute reports matched T860. All 12 archived reports passed checksum verification. [T867](calibration/verification.md#t867-results).

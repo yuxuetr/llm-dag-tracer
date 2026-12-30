@@ -1443,6 +1443,17 @@ def test_public_active_count(field, declared):
   options: dict = {"model": "org/a", "field": field, "require_field": ["parameters." + field]}
   clean = view(data, **options)
   assert not clean["failures"]
+  for key in ("num_experts", "num_experts_per_tok"):
+    inactive = dict(
+      active, group="architecture", field=key, status="not_applicable", comparisons=[]
+    )
+    base = rows if declared else [*rows, inactive]
+    for duplicate in ([inactive, *base], [*base, inactive]):
+      case["cells"] = duplicate
+      with pytest.raises(ValueError, match="evidence"):
+        view(data, **options)
+      assert view(data, field="unique")["totals"]["counts"] == {"verified": 1}
+    case["cells"] = rows
   for other in (value + 1, value - 4, value + 12, float(value), False):
     original = active["comparisons"][0]
     active["comparisons"] = [dict(original, observed=other, expected=other)]

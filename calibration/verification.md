@@ -27983,3 +27983,17 @@ promote one opaque kernel. The new command and an independent
 the same 832 differences per build. Restored reports yielded no
 changes. Missing graphs, missing required pairs and filtered
 comparisons gave nonzero exits.
+
+### T881 results
+
+At 016e505 a duplicate marked `not_applicable` bypassed the
+active-count check. Extend `test_public_active_count` with copies
+of each expert field, before and after the original. The eight
+variants failed before the fix. All 128 matrix tests now pass
+on each build.
+
+For each [T878](#t878-results) query insert an inapplicable row
+with no comparisons for each expert field in turn. On T773,
+T867 and T873 both insertion orders were rejected for all 144
+routed and 408 dense queries per build and matrix. Unique totals
+remained readable. Removing the extra row restored every result.

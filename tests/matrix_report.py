@@ -201,18 +201,21 @@ def backed_parameters(case: dict, row: dict) -> bool:
   if case["cohort"] != "public" or field not in fields:
     return True
   experts = {"num_experts", "num_experts_per_tok"}
+  seen = set()
   counts = {}
   for cell in case["cells"]:
     key = cell["field"]
     expert = active and cell["group"] == "architecture" and key in experts
-    if expert and cell["status"] == "not_applicable":
-      continue
     if not expert and (cell["group"] != "parameters" or key not in fields):
+      continue
+    if key in seen:
+      return False
+    seen.add(key)
+    if expert and cell["status"] == "not_applicable":
       continue
     checks = cell.get("comparisons")
     if (
-      key in counts
-      or cell["component"] != "text"
+      cell["component"] != "text"
       or cell["profile"] != {}
       or cell["status"] != "verified"
       or cell.get("reason")

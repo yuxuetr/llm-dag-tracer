@@ -25496,3 +25496,32 @@ Each build passed 23 Python tests and the PyO3 test. Raw inputs
 remain available for inspection. Unsupported widths yield no byte
 estimate. The checker compares typed metadata recursively. Ruff
 and Pyright passed for the four changed files. No schema changed.
+
+### T808 results
+
+Use the [T807 environments](#t807-results), run
+`python -m pytest -q tests/test_config_inventory.py` and replay
+[config_review](../README.md#per-release-field-verification).
+Filter on `quantized_layout`. The three new cases failed before
+implementation. Each build passed 26 tests, Ruff and Pyright.
+
+Apply the installed quantizer's pre-load replacement to two complete
+official meta decoders. Change only activation_scheme to static for
+the second. Expand gate/up and down across all 256 experts in each
+of 58 routed layers. Each original archived decoder weight and its
+F32 inverse-scale grid must match one projection exactly. The
+additional predictor is checked separately by [T780](#t780-results).
+
+| Rows | Linears | Grouped banks | Decoder pairs | Predictor pairs | Dynamic / static activation elements | Meta scale dtype |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 9 and 14 each | 488 | 116 | 45,032 | 776 | 0 / 30,184 | float32 |
+| 15 | 610 | 116 | 45,154 | 778 | 0 / 30,306 | float8_e8m0fnu |
+
+Per decoder, 61 layers have five MLA and three dense or shared
+projections. V3.2 adds two indexer projections per layer. Static
+requires an FP32 scalar for every linear and 116 vectors of length
+256. Neither the dynamic decoder nor the pinned headers contain
+activation parameters. Missing or false values on all 12 selector
+keys and swapped archive digests or pair totals were rejected in
+both builds. This establishes the parameter layout only. No device
+loader, accelerated FP8 forward or learned scales were exercised.

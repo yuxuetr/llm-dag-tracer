@@ -22,6 +22,7 @@ from decoder_fields import (
   decoder_fields,
   expected_width,
 )
+from fp8_fields import ACTIVATION, activation_layout, layout_matches
 from generative_cohort import PUBLIC_REQUESTS
 from matrix_report import trace_dtype
 from position_fields import position_fields
@@ -179,20 +180,22 @@ def storage_fields(case: dict) -> dict:
       for i, width in enumerate(block)
     },
   }
+  selectors = {
+    path: {
+      "source": "/" + path,
+      "expected": value,
+      "observed": actual,
+      "status": "verified" if _same_value(value, actual, "") else "mismatch",
+      "scope": "storage",
+    }
+    for path, (value, actual) in observed.items()
+  }
+  selectors[ACTIVATION] = activation_layout(config, tensors)
   return {
     "header_sha256": digest,
     "index_sha256": spec["sha256"],
     "pairs": inventory["quant_aux_tensor_count"],
-    "selectors": {
-      path: {
-        "source": "/" + path,
-        "expected": value,
-        "observed": actual,
-        "status": "verified" if _same_value(value, actual, "") else "mismatch",
-        "scope": "storage",
-      }
-      for path, (value, actual) in observed.items()
-    },
+    "selectors": selectors,
   }
 
 
@@ -577,12 +580,27 @@ def supported_scope(name: str, key: str, row: dict, check: dict, inputs: dict) -
   if name == "routers" and key in ("n_group", "topk_group"):
     return greedy_scope(key, row, check, inputs)
   if name == "storage":
-    return (
-      scope == "storage"
-      and all(row.get(k) for k in ("header_sha256", "index_sha256"))
-      and type(row.get("pairs")) is int
-      and row["pairs"] > 0
-    )
+    if (
+      not all(row.get(k) for k in ("header_sha256", "index_sha256"))
+      or type(row.get("pairs")) is not int
+      or row["pairs"] <= 0
+    ):
+      return False
+    if row.get("repo") in DEEPSEEK_FP8:
+      archive = row.get("archive", {})
+      inventory = archive.get("inventory", {})
+      if (
+        row["header_sha256"] != inventory.get("header_sha256")
+        or row["index_sha256"] != archive.get("index_sha256")
+        or not _same_value(row["pairs"], inventory.get("quant_aux_tensor_count"), "")
+      ):
+        return False
+      if key == ACTIVATION:
+        fp8 = archive.get("storage_delta", {}).get("fp8", {})
+        return layout_matches(check, inputs) and _same_value(
+          check["decoder_pairs"], fp8.get("decoder_pairs"), ""
+        )
+    return scope == "storage"
   if key in TIME_STEPS:
     n = check.get("samples")
     if scope != "initialization" or type(n) is not int or n <= 0:
@@ -647,6 +665,8 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
       raise ValueError(f"{repo}: different {name} graph or request")
     if name == "decoders":
       keys = DECODERS.get(base["architecture"], set())
+    if name == "storage" and repo in DEEPSEEK_FP8:
+      keys = keys | {ACTIVATION}
     expected = {p[1:] for p in pointers if p[1:] in keys or p[1:].split("/")[0] in keys}
     if expected != row["selectors"].keys():
       raise ValueError(f"{repo}: wrong {name} selectors {expected ^ row['selectors'].keys()}")
@@ -702,7 +722,7 @@ def reconcile(base: dict, pointers: list[str], reports: dict) -> list[dict]:
         if k not in ("source", "expected", "observed", "status", "scope")
       }
       if name == "storage":
-        details = {k: report[k] for k in ("header_sha256", "index_sha256", "pairs")}
+        details.update({k: report[k] for k in ("header_sha256", "index_sha256", "pairs")})
       if details:
         item["evidence"] = details
     result.append(item)

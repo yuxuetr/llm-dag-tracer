@@ -35,6 +35,49 @@ def test_storage_review_rejects_a_different_pin():
     storage_fields({"repo": "deepseek-ai/DeepSeek-R1", "revision": "0" * 40, "sha256": "a" * 64})
 
 
+@pytest.mark.parametrize("name", ["DeepSeek-R1", "DeepSeek-V3", "DeepSeek-V3.2"])
+def test_fp8_activation_layout(tmp_path, name):
+  from dataclasses import replace
+
+  from checkpoint_cohort import unpack_pair
+  from fp8_fields import activation_layout, layout_matches
+
+  from llm_dag_tracer.repo_probe import read_indexed_safetensors
+
+  raw, index, _ = unpack_pair(tmp_path, "deepseek-ai/" + name)
+  cfg = json.loads(raw)
+  tensors = read_indexed_safetensors(index).tensors
+  selector = activation_layout(cfg, tensors)
+  indexed = name.endswith("3.2")
+  dense = 610 if indexed else 488
+  assert selector["scope"] == "quantized_layout"
+  assert selector["observed"] == "dynamic" and selector["control"] == "static"
+  assert selector["activation_elements"] == 0
+  assert selector["control_elements"] == dense + 116 * 256
+  assert selector["linears"] == dense and selector["expert_banks"] == 116
+  assert selector["decoder_pairs"] == dense + 58 * 256 * 3
+  assert selector["meta_scale_dtype"] == ("float8_e8m0fnu" if indexed else "float32")
+  inputs = {"/" + k: {"value": v} for k, v in cfg.items()}
+  assert layout_matches(selector, inputs)
+  for field in ("control", "control_elements", "linears", "expert_banks", "meta_scale_dtype"):
+    assert not layout_matches(dict(selector, **{field: None}), inputs)
+  assert not layout_matches(dict(selector, activation_elements=False), inputs)
+  assert not layout_matches(dict(selector, scope="inference"), inputs)
+  if name == "DeepSeek-R1":
+    for key in (
+      "model.layers.60.mlp.experts.255.up_proj.weight_scale_inv",
+      "model.layers.0.self_attn.q_a_proj.weight",
+    ):
+      entry = tensors[key]
+      tensors[key] = replace(entry, shape=entry.shape[::-1])
+      with pytest.raises(ValueError, match="FP8"):
+        activation_layout(cfg, tensors)
+      tensors[key] = entry
+    tensors["model.layers.0.self_attn.q_a_proj.activation_scale"] = entry
+    with pytest.raises(ValueError, match="activation_scale"):
+      activation_layout(cfg, tensors)
+
+
 def graph_context():
   from generative_cohort import PUBLIC_REQUESTS
 

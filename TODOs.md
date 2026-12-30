@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P551–P554](#p551p554-design-and-acceptance) — **1/4 tasks complete** (T802–T805).
+[P551–P554](#p551p554-design-and-acceptance) — **2/4 tasks complete** (T802–T805).
 
 [P550](#p550--reject-reversed-olmo-qkv-limits) — **1/1 tasks complete** (T801).
 
@@ -4997,9 +4997,9 @@ can independently distinguish the inputs.
 
 ## P552 — Verify nullable decoder inputs
 
-**Progress** — **0/1 engine tasks complete** (T803). **P0**
+**Progress** — **1/1 engine tasks complete** (T803). **P0**
 
-- [ ] **T803** *(TODO)* T802. Audit rows 1, 5 and 30 against the full official stack, both pinned paths, omission and changed controls. Check Phi KV owners and live cache extents. Reject missing null evidence and stale control values.
+- [x] **T803** *(DONE)* T802. Audit rows 1, 5 and 30 against the full official stack, both pinned paths, omission and changed controls. Check Phi KV owners and live cache extents. Reject missing null evidence and stale control values. — Three inference links. 81 decoder selectors and 1,584 rejected edits per build. [T803](calibration/verification.md#t803-results).
 
 ## P553 — Locate consumers for retained decoder settings
 

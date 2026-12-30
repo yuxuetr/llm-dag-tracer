@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P642–P645](#p642p645-design-and-acceptance) — **2/4 tasks complete** (T893–T896).
+[P642–P645](#p642p645-design-and-acceptance) — **3/4 tasks complete** (T893–T896).
 
 [P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
 
@@ -6118,9 +6118,9 @@ Use only the existing offline public pairs and synthetic controls.
 
 ## P644 — Verify function and comparison inputs
 
-**Progress** — **0/1 engine tasks complete** (T895). **P1**
+**Progress** — **1/1 engine tasks complete** (T895). **P1**
 
-- [ ] **T895** *(TODO)* T894. Check scalar-base power, floating clamp and maximum calls against original operands and bounds. Test same-size substitutions, integer exclusions and zero-FLOP function entries. Explain the scope in the replay instructions.
+- [x] **T895** *(DONE)* T894. Check scalar-base power, floating clamp and maximum calls against original operands and bounds. Test same-size substitutions, integer exclusions and zero-FLOP function entries. Explain the scope in the replay instructions. — Both builds checked 346 additional calls and preserved the integer indexing distinction. [T895](calibration/verification.md#t895-results).
 
 ## P645 — Reconcile explicit work with the public matrix
 

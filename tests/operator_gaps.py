@@ -347,9 +347,12 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
 _CONDITIONAL = {"aten.softplus.default", "aten.scatter_add_.default"}
 _NONINTEGER = {
   "aten.add.Tensor",
+  "aten.add_.Tensor",
   "aten.sub.Tensor",
+  "aten.rsub.Scalar",
   "aten.mul.Tensor",
   "aten.div.Tensor",
+  "aten.div_.Tensor",
   "aten.scatter_add_.default",
   "aten.cumsum.default",
   "aten.sum.dim_IntList",
@@ -381,6 +384,8 @@ _FULL_CALLS = (
     "aten.cos.default",
     "aten.mean.dim",
     "aten.rsqrt.default",
+    "aten.reciprocal.default",
+    "aten.polar.default",
   }
 )
 
@@ -557,9 +562,10 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
       }
     elif decode:
       history = graph.trace.cache_len
-      # A direct LongRoPE decode still initializes long_inv_freq on its first call.
+      # Direct traces include first-call LongRoPE initialization and RWKV rescaling.
       rope = getattr(model.config, "rope_parameters", None) or {}
-      prefix_model = deepcopy(model) if rope.get("rope_type") == "longrope" else model
+      cold = rope.get("rope_type") == "longrope" or model.config.model_type == "rwkv"
+      prefix_model = deepcopy(model) if cold else model
       initial = prefix_model(
         input_ids=torch.ones((batch, history), dtype=torch.long), use_cache=True
       )

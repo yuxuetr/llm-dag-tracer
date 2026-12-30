@@ -2928,6 +2928,9 @@ def test_full_binary_dispatch(capture, mode):  # noqa: F811
   fn.forward = lambda x: original(x) * 1.0
   with pytest.raises(ValueError, match=r"layers\.1.*mul.Tensor"):
     matrix.expanded_products(model, graph)
+  fn.forward = lambda x: original(x).add_(0.0)
+  with pytest.raises(ValueError, match=r"layers\.1.*add_.Tensor"):
+    matrix.expanded_products(model, graph)
   del fn.forward
   assert matrix.expanded_products(model, graph) == clean
 
@@ -2964,6 +2967,11 @@ def test_full_binary_longrope_cold_decode(capture):  # noqa: F811
   with pytest.raises(ValueError, match=r"rotary_emb.*div.Tensor"):
     matrix.expanded_products(model, graph)
   site.attrs["arg_1"] = divisor
+  inverse = next(n for n in graph.nodes if n.op == "aten.reciprocal.default")
+  inverse.op = "aten.detach.default"
+  with pytest.raises(ValueError, match="rotary_emb.*reciprocal"):
+    matrix.expanded_products(model, graph)
+  inverse.op = "aten.reciprocal.default"
   assert matrix.expanded_products(model, graph) == clean
 
 
@@ -2976,6 +2984,11 @@ def test_full_binary_complex_rotation():
   model = matrix.full_model(cfg)
   graph = trace_model(model.config, seq_len=4, enrich=False)
   assert matrix.expanded_products(model, graph)
+  polar = next(n for n in graph.nodes if n.op == "aten.polar.default")
+  polar.inputs[1].shape.reverse()
+  with pytest.raises(ValueError, match="polar"):
+    matrix.expanded_products(model, graph)
+  polar.inputs[1].shape.reverse()
   site = next(
     n for n in graph.nodes if n.op == "aten.mul.Tensor" and n.inputs[0].dtype == "complex64"
   )
@@ -3046,4 +3059,35 @@ def test_full_conv_bias(fold):
   with pytest.raises(ValueError, match=r"layers\.3.*conv_1d.*conv1d"):
     matrix.expanded_products(model, graph)
   del conv.forward
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_full_rwkv_setup(mode):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  cfg = tiny_config("rwkv")
+  model = matrix.full_model(dict(cfg.to_dict(), architectures=["RwkvForCausalLM"]))
+  graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  assert not model.rwkv.layers_are_rescaled
+  work = matrix.scalar_work(graph, matrix.operator_audit([("graph", graph)]))
+  # The two output weights in each block are rescaled once on a cold call.
+  block = 32 * 32 + 32 * 64
+  assert work["weight_divisions_by_divisor"] == {"1": 2 * block, "2": block}
+  assert "aten.div_.Tensor" not in work["explicit_flops"]
+  assert work["explicit_flops"]["aten.rsub.Scalar"] == 3 * 5 * 32
+  for op in ("aten.div_.Tensor", "aten.rsub.Scalar"):
+    site = next(n for n in graph.nodes if n.op == op)
+    value = site.attrs["arg_1"]
+    site.attrs["arg_1"] = "4"
+    with pytest.raises(ValueError, match="rwkv.*" + op):
+      matrix.expanded_products(model, graph)
+    site.attrs["arg_1"] = value
+  model.rwkv.layers_are_rescaled = True
+  with pytest.raises(ValueError, match="rwkv.*div_.Tensor"):
+    matrix.expanded_products(model, graph)
+  model.rwkv.layers_are_rescaled = False
   assert matrix.expanded_products(model, graph) == clean

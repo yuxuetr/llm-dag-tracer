@@ -28541,3 +28541,39 @@ Compare per request with the bias entries of `explicit_flops`.
 
 These counts attest to bias application and geometry. They cannot
 establish the numerical contents of the tensors.
+
+### T894 results
+
+The original observer accepted an extra in-place addition of
+zero in the last Qwen2 activation, a missing LongRoPE reciprocal,
+a reversed polar operand shape and changed RWKV divisors. The
+controls now fail at their original owners in both builds.
+
+Building the prefix on the measured RWKV instance hid all 24
+weight divisions in public decode. A cold standalone request
+executes two per block. Like LongRoPE, RWKV now builds history
+on a separate meta copy. The decode replay consumes that state
+and checks the cold setup calls separately from their cost.
+A warmed model cannot stand in for the cold trace. The three-block
+control checks 6,144 parameter elements divided by one and 3,072
+by two, all outside the explicit request subtotal. Integer state
+increments are outside floating-point work.
+
+Both builds passed 18 targeted tests and full replay on public
+rows 09, 12, 15, 33, 60 and 65 in both modes. Across the original
+69 pairs, count the first operand elements for each non-setup call,
+twice for polar conversion. The sine and cosine in polar are counted
+separately as functions. Each request matched its saved breakdown.
+
+| Request operation | Calls per mode | Prefill FLOPs | Decode FLOPs |
+| --- | ---: | ---: | ---: |
+| In-place add | 60 | 3,932,160 | 491,520 |
+| In-place divide | 623 | 35,440 | 4,430 |
+| Reverse subtraction | 60 | 46,080 | 46,080 |
+| Polar conversion | 2 | 1,024 | 128 |
+| Reciprocal | 1 | 48 | 48 |
+| Total | 746 | 4,014,752 | 542,206 |
+
+These values reconcile the nonzero explicit difference after
+[T893](#t893-results). The conditional and opaque costs remain
+outside that comparison.

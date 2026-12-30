@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P618–P622](#p618p622-design-and-acceptance) — **0/5 tasks complete** (T869–T873).
+[P618–P622](#p618p622-design-and-acceptance) — **1/5 tasks complete** (T869–T873).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5795,9 +5795,9 @@ release credit for synthetic inputs.
 
 ## P618 — Verify original and active rotary tables
 
-**Progress** — **0/1 engine tasks complete** (T869). **P0**
+**Progress** — **1/1 engine tasks complete** (T869). **P0**
 
-- [ ] **T869** *(TODO)* T867. Check both independent tables in sparse references and complete prefill and decode captures. Reject missing, aliased, corrupted and same-size wrong-denominator tables. Preserve clean and meta-only controls.
+- [x] **T869** *(DONE)* T867. Check both independent tables in sparse references and complete prefill and decode captures. Reject missing, aliased, corrupted and same-size wrong-denominator tables. Preserve clean and meta-only controls. — Each build passed 95 focused tests and rejected 28 reversible edits in both captured modes and the sparse reference. [T869](calibration/verification.md#t869-results).
 
 ## P619 — Verify attention parameter ownership and settings
 

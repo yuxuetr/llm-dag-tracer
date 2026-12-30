@@ -513,6 +513,76 @@ def check_isolation(attention_first: bool) -> dict:
 
 
 @torch.no_grad()
+def check_batch_transition(
+  width: int, attention_first: bool, prior_batch: int, length: int
+) -> dict:
+  model, ids, _ = timing_inputs(width, length, None, attention_first, 6)
+  _, previous, _ = timing_inputs(width, 8, None, attention_first, 6)
+  prior, ids = previous[:prior_batch, :8], ids[:, :length]
+  cfg = model.config
+
+  def run(native):
+    try:
+      result = generate_steps(native, ids, None)
+    except RuntimeError as exc:
+      # Only classify the native single-token cat error with the wrong
+      # hidden-width tail actually present on the first recurrent layer.
+      block = next(
+        layer.temporal_block
+        for layer in native.model.layers
+        if hasattr(layer.temporal_block, "rg_lru")
+      )
+      tail = block.conv1d_state
+      if (
+        length == 1
+        and cfg.hidden_size != width
+        and f"Expected size {cfg.hidden_size} but got size {width} for tensor number 1" in str(exc)
+        and tail is not None
+        and tail.shape == (ids.size(0), cfg.hidden_size, cfg.conv1d_width - 1)
+      ):
+        return None
+      raise
+    output, calls = result
+    if len(calls) != 3 or output.logits is None or len(output.logits) != 3:
+      raise ValueError("incomplete transition steps")
+    return result
+
+  fresh = run(deepcopy(model))
+  native = deepcopy(model)
+  native(prior, use_cache=True, cache=DynamicCache(config=cfg))
+  reused = run(native)
+  report: dict = {
+    "layer_types": cfg.layer_types,
+    "lru_width": width,
+    "prior_input_ids": prior.tolist(),
+    "input_ids": ids.tolist(),
+    "fresh": "cold_start" if fresh is None else "ran",
+    "reused": "cold_start" if reused is None else "ran",
+  }
+  if reused is None:
+    return report
+  if fresh is not None:
+    report["generation_delta"] = generation_delta(reused, fresh, cfg.num_hidden_layers)
+  # A warm request may succeed even when a fresh cached request cannot
+  # start. Uncached full prefixes still give an independent logit reference.
+  output, _ = reused
+  errors, mismatches = [], []
+  for i, logits in enumerate(output.logits):
+    prefix = output.sequences[:, : length + i]
+    target = deepcopy(model)(prefix, use_cache=False).logits[:, -1]
+    delta, close = measure(f"{i}.logits", logits, target, torch.float32)
+    errors.append(delta.max().item())
+    if not close:
+      mismatches.append(i)
+  return {
+    **report,
+    "continuation": output.sequences[:, length:].tolist(),
+    "prefix_errors": errors,
+    "prefix_mismatches": mismatches,
+  }
+
+
+@torch.no_grad()
 def check_native_timing(
   width: int, length: int, masked_id: int, *, attention_first: bool = False
 ) -> dict:
@@ -1024,6 +1094,13 @@ if __name__ == "__main__":
     "greedy": {
       "dtype": "torch.float32",
       "isolation_profiles": [check_isolation(first) for first in (False, True)],
+      "batch_transitions": [
+        check_batch_transition(width, first, batch, length)
+        for first in (False, True)
+        for width in (48, 64)
+        for batch in (1, 2)
+        for length in (1, 2)
+      ],
       "stopping_profiles": [
         check_greedy(
           64, 6, 77, attention_first=first, window=6, eos_ids=eos, min_new_tokens=minimum

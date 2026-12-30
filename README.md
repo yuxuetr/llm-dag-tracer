@@ -1907,6 +1907,13 @@ state tensor. Clearing all convolution tails restored the fresh
 results exactly in this experiment. Clearing RG-LRU state alone
 left the observed differences unchanged.
 
+[`greedy.batch_transitions`](calibration/verification.md#t865-results)
+starts a new request after one eight-token prefill. Check `fresh`
+and `reused` before interpreting the errors. `cold_start` means
+the native run failed during convolution initialization. If only
+the reused run succeeds, its logits can still be checked against
+uncached prefixes. No fresh cached comparison is reported in that case.
+
 [`greedy.eos_profiles`](calibration/verification.md#t862-results)
 exercises a minimum of three new tokens with a three-token horizon.
 Compare `raw_argmax` with `score_argmax` to see when suppressing EOS

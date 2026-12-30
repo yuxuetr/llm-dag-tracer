@@ -1366,3 +1366,60 @@ def test_gemma_isolation_fault(monkeypatch, fault):
   monkeypatch.setattr(n, "generate_steps", damaged)
   with pytest.raises(ValueError, match=fault):
     n.check_isolation(False)
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("width", [48, 64])
+@pytest.mark.parametrize("prior_batch", [1, 2])
+@pytest.mark.parametrize("length", [1, 2])
+def test_gemma_batch_transition(first, width, prior_batch, length):
+  from gemma_numerics import check_batch_transition
+
+  result = check_batch_transition(width, first, prior_batch, length)
+  assert len(result["prior_input_ids"]) == prior_batch
+  assert all(len(p) == 8 for p in result["prior_input_ids"])
+  cold = width == 48 and length == 1
+  assert result["fresh"] == ("cold_start" if cold else "ran")
+  if cold and prior_batch == 1:
+    assert result["reused"] == "cold_start"
+    assert "prefix_errors" not in result and "generation_delta" not in result
+    return
+  assert result["reused"] == "ran"
+  stale = length == 1 and prior_batch == 2
+  assert result["prefix_mismatches"] == ([0, 1, 2] if stale else [])
+  assert len(result["prefix_errors"]) == 3
+  if cold:
+    assert "generation_delta" not in result
+  else:
+    delta = result["generation_delta"]
+    assert len(delta["errors"]) == 27
+    if stale:
+      assert len(delta["mismatches"]) == (20 if first else 26)
+    else:
+      assert max(delta["errors"].values()) == 0
+
+
+@pytest.mark.parametrize("fault", ["unrelated", "no_tail", "missing"])
+def test_gemma_batch_transition_fault(monkeypatch, fault):
+  import gemma_numerics as n
+
+  capture = n.generate_steps
+
+  def damaged(*args):
+    if fault == "unrelated":
+      raise RuntimeError("other failure")
+    if fault == "no_tail":
+      raise RuntimeError(
+        "Sizes of tensors must match except in dimension 2. Expected size 64 but got size 48 for tensor number 1 in the list."
+      )
+    output, calls = capture(*args)
+    output.logits = output.logits[:-1]
+    return output, calls
+
+  monkeypatch.setattr(n, "generate_steps", damaged)
+  if fault == "missing":
+    with pytest.raises(ValueError, match="steps"):
+      n.check_batch_transition(64, False, 1, 1)
+  else:
+    with pytest.raises(RuntimeError, match="other failure|Expected size 64"):
+      n.check_batch_transition(48, False, 1, 1)

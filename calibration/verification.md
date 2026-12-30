@@ -27536,3 +27536,32 @@ apply only to disposable test copies. A real application cannot infer
 a safe reset procedure from this observation. The isolation tests
 include nine fault controls for missing observations, timing,
 tokens, non-finite logits and incomplete restoration.
+
+### T865 results
+
+Run the [T856 command](#t856-results) and inspect
+`greedy.batch_transitions`. The prior request consists of exactly
+one eight-token cached prefill, with no following decode. Use seed
+813, a six-token window, no padding, both T863 layer orders and
+a second batch of two. Unlike the planning probe, the first request
+does not generate additional tokens. The following maxima compare
+the three reused generation calls against fresh uncached prefixes.
+
+| LRU width | Prior batch | New prompt | Largest logit error, recurrent / attention first |
+| --- | ---: | ---: | --- |
+| 64 | 2 | 1 | 0.122864 / 0.081126 |
+| 64 | 1 | 1 | within tolerance / within tolerance |
+| 48 | 2 | 1 | 0.098640 / 0.047797 |
+| 48 | 1 | 1 | initialization failed / initialization failed |
+| 48 or 64 | 1 or 2 | 2 | within tolerance / within tolerance |
+
+Both builds produced 12 out-of-tolerance steps among 42 completed
+comparisons. All ten clean transitions also matched fresh cached
+generation exactly. The two stale width-64 transitions disagreed
+on 26 and 20 of the 27 tensors. At width 48 a fresh single-token
+request could not start. The same-batch warm run reused a tail of
+width 48 and produced measurable logits. Changing batch size
+reinitialized a tail of hidden width 64 and reproduced the native
+concatenation failure. Only this error with the observed wrong
+shape is classified. The other failures propagate. Both builds
+passed 89 focused tests, including 16 transitions and three faults.

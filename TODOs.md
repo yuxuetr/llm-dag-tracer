@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P579–P583](#p579p583-design-and-acceptance) — **1/5 tasks complete** (T830–T834).
+[P579–P583](#p579p583-design-and-acceptance) — **2/5 tasks complete** (T830–T834).
 
 [P578](#p578--check-recurrentgemma-final-normalization-and-capped-logits) — **1/1 tasks complete** (T829).
 
@@ -5349,9 +5349,9 @@ from synthetic graphs.
 
 ## P580 — Check sliding attention against the full model
 
-**Progress** — **0/1 engine tasks complete** (T831). **P0**
+**Progress** — **1/1 engine tasks complete** (T831). **P0**
 
-- [ ] **T831** *(TODO)* T830. Verify all original attention owners, rotary buffers and independent grid, head grouping, scale, causal mask offsets and retained KV updates. Check MHA, GQA and MQA, crossed histories, window limits and inactive layers.
+- [x] **T831** *(DONE)* T830. Verify all original attention owners, rotary buffers and independent grid, head grouping, scale, causal mask offsets and retained KV updates. Check MHA, GQA and MQA, crossed histories, window limits and inactive layers. — 83 tests passed per build. All six T824 history controls failed as required in a separate replay. [T831](calibration/verification.md#t831-results).
 
 ## P581 — Follow both RecurrentGemma residuals
 

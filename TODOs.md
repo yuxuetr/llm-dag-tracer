@@ -7,7 +7,7 @@ generative model verification, then completeness and breadth.
 
 [P597](#p597--correct-recurrentgemma-parameter-roles) — **1/1 tasks complete** (T848).
 
-[P598](#p598--require-supported-defaults-in-locked-replay) — **0/1 tasks complete** (T849).
+[P598](#p598--require-supported-defaults-in-locked-replay) — **1/1 tasks complete** (T849).
 
 [P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
@@ -5537,7 +5537,7 @@ an arbitrary temporal block as an attention module.
 
 ## P598 — Require supported defaults in locked replay
 
-**Progress** — **0/1 engine tasks complete** (T849). **P0**
+**Progress** — **1/1 engine tasks complete** (T849). **P0**
 
 Run before T847. In both builds at 9139c82, changing the observed
 default activation to relu passed strict verification with and
@@ -5546,7 +5546,7 @@ the matrix but the locked verifier does not request it. Reuse the
 existing effective rows. Avoid claiming inactive attention settings
 or replacing the missing declaration.
 
-- [ ] **T849** *(TODO)* T845–T848. Check module-backed RecurrentGemma defaults in locked replay. Reject changed and missing values with and without the graph pair. Preserve explicitly declared fields and inactive attention cases.
+- [x] **T849** *(DONE)* T845–T848. Check module-backed RecurrentGemma defaults in locked replay. Reject changed and missing values with and without the graph pair. Preserve explicitly declared fields and inactive attention cases. — Both builds rejected all eight activation edits with matching clean controls. [T849](calibration/verification.md#t849-results).
 
 ## P596 — Reconcile the native and architecture audit
 

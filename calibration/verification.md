@@ -25729,3 +25729,26 @@ to recalculate the actual coverage from the captured graphs.
 Four targeted tests first failed on the old reader. Running
 `python -m pytest -q tests/test_verification_matrix.py tests/test_attention_fields.py tests/test_operator_work.py`
 passed 164 tests per build. Ruff and focused Pyright passed.
+
+### T814 results
+
+The old decode graph gave each of blocks 0, 1 and 3 an unused
+[B,64,4] convolution history. The official temporal block reads and
+updates its own conv1d_state and rg_lru.recurrent_states outside
+DynamicCache. Bind these attributes to the explicit graph inputs,
+return both updates, and restore the prior references in a finally
+block. Prefill uses the same isolation with caching disabled.
+
+The four-layer fixture uses a width-four depthwise filter. Per
+sequence its fixed storage is 3 × 64 × (3 × dtype_bytes + 4).
+FP32 stays at 3,072 bytes by coincidence. BF16 rises from 1,536 to
+1,920 bytes. The sole sliding layer uses two 16-wide KV heads and
+keeps min(history, 5) positions in the six-token window test.
+
+In both environments eight cases failed before the change. Exercise
+batch two at history lengths 2, 5 and 7, inspect every input and output,
+then force an exception after block zero and a stale state return.
+Run `python tests/check_warnings.py -q tests/test_config.py tests/test_meta_loader.py`.
+Each build passed 366 tests with zero warnings, including repeated
+export. Removed the old RG-LRU warning allowance. No warning filter
+or upstream code changed. Focused Pyright and Ruff passed.

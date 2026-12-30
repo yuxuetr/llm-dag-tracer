@@ -39,10 +39,6 @@ ATTRIBUTES: dict[str, tuple[int, tuple[str, ...]]] = {
     2,
     (r"self\.m\.(encoder|decoder)\.(block\.\d+\.(res_unit[123]\.)?)?conv(_t)?[12]\.weight",),
   ),
-  "tests/test_meta_loader.py::test_folding_readonly_properties_and_heterogeneous_configs": (
-    1,
-    (r"self\.m\.model\.layers\.\d+\.temporal_block\.rg_lru\.recurrent_states",),
-  ),
 }
 
 

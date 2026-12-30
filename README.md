@@ -365,6 +365,14 @@ match 62 of the 69 public passes against archived inventories. Three have
 conflicting index sizes and one has a storage dtype mismatch. Three lack
 an archive at the original revision.
 
+**Re-trace RecurrentGemma decode graphs** if any recurrent block
+lacks `past_recurrent_i` or carries a full convolution kernel. The
+[corrected state ports](calibration/verification.md#t814-results)
+carry the previous K−1 projections and a separate FP32 accumulator.
+An old FP32 total can agree even when both ports are wrong. Use
+explicit positions and keep each sequence's state together. The
+uncached prefill graph returns logits only.
+
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).
 Earlier Granite reports can retain an unused rotary base. Earlier

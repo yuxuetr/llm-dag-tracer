@@ -1811,3 +1811,88 @@ def test_olmo_clip_qkv_preserves_null_zero_and_positive_limits(family):
     assert cfg.clip_qkv == folded.clip_qkv == limit
     compare_config(raw, {"components": [{"id": "text"}], "evidence": {}}, "text")
   assert load_config({"model_type": "llama", "clip_qkv": -1.0})[0].clip_qkv == -1.0
+
+
+@pytest.mark.parametrize("dtype,size", [("float32", 4), ("bfloat16", 2)])
+@pytest.mark.parametrize("past", [2, 5, 7])
+def test_recurrent_gemma_history_and_accumulator(dtype, size, past):
+  from llm_dag_tracer import trace_model
+
+  cfg = tf.AutoConfig.for_model(
+    "recurrent_gemma",
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    attention_window_size=6,
+    vocab_size=128,
+  )
+  graph = trace_model(cfg, mode="decode", batch_size=2, cache_len=past, dtype=dtype, enrich=False)
+  cache = graph.summary.kv_cache
+  assert cache is not None and cache.cache_kind == "hybrid"
+  assert cache.per_layer_elems_per_token == [0, 0, 64, 0]
+  assert cache.fixed_state_bytes == 3 * 64 * (3 * size + 4)
+  for prefix, specs, length in (
+    ("past_", graph.inputs, past),
+    ("present_", graph.outputs, past + 1),
+  ):
+    actual = {
+      x.name.removeprefix(prefix): (x.shape, x.dtype) for x in specs if x.name.startswith(prefix)
+    }
+    assert actual == {
+      **{f"conv_{i}": ([2, 64, 3], dtype) for i in (0, 1, 3)},
+      **{f"recurrent_{i}": ([2, 64], "float32") for i in (0, 1, 3)},
+      **{f"{role}_2": ([2, 2, min(length, 5), 16], dtype) for role in ("key", "value")},
+    }
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_recurrent_gemma_state_is_restored_even_on_failure(mode):
+  cfg = tf.AutoConfig.for_model(
+    "recurrent_gemma",
+    hidden_size=64,
+    intermediate_size=128,
+    num_hidden_layers=4,
+    num_attention_heads=4,
+    vocab_size=128,
+  )
+  prep = prepare_meta_model(cfg, mode=mode, seq_len=4, cache_len=4)
+  with torch.random.fork_rng(devices=[]):
+    prep.wrapper.m = tf.AutoModelForCausalLM.from_config(cfg).eval()
+  inputs = tuple(torch.ones_like(t, device="cpu") for t in prep.example_inputs)
+  layers = prep.wrapper.get_submodule("m.model.layers")
+  block = layers.get_submodule("0.temporal_block")
+  conv = torch.zeros(1, 64, 3)
+  state = torch.zeros(1, 64)
+  block.conv1d_state = conv
+  lru = block.get_submodule("rg_lru")
+  lru.recurrent_states = state
+
+  def fail(*args):
+    assert lru.recurrent_states is not state
+    raise RuntimeError("after first block")
+
+  with block.register_forward_hook(fail), pytest.raises(RuntimeError, match="after first block"):
+    prep.wrapper(*inputs)
+  assert block.conv1d_state is conv and lru.recurrent_states is state
+  prep.wrapper(*inputs)
+  assert block.conv1d_state is conv and lru.recurrent_states is state
+  other = layers.get_submodule("3.temporal_block")
+  assert other.conv1d_state is None and other.get_submodule("rg_lru").recurrent_states is None
+  if mode == "decode":
+    saved = []
+
+    def remember(*args):
+      saved.append(lru.recurrent_states)
+
+    def stale(*args):
+      lru.recurrent_states = saved.pop()
+
+    with (
+      block.register_forward_pre_hook(remember),
+      block.register_forward_hook(stale),
+      pytest.raises(ValueError, match="layer 0 did not update"),
+    ):
+      prep.wrapper(*inputs)
+    assert block.conv1d_state is conv and lru.recurrent_states is state

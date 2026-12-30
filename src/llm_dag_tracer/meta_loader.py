@@ -2860,6 +2860,39 @@ def _pool_sentence(
   return nn.functional.normalize(work, dim=-1).to(vector.dtype)
 
 
+def _recurrent_gemma_forward(model: Any, kwargs: dict, cache=None):
+  """Expose module-owned histories through the same slots as cache-owned histories."""
+  saved = []
+  try:
+    for i, layer in enumerate(model.base_model.layers):
+      block = layer.temporal_block
+      if not hasattr(block, "rg_lru"):
+        continue
+      saved.append((i, block, block.conv1d_state, block.rg_lru.recurrent_states))
+      if cache is None:
+        block.conv1d_state = block.rg_lru.recurrent_states = None
+      else:
+        slot = cache.layers[i]
+        block.conv1d_state = slot.conv_states[0]
+        block.rg_lru.recurrent_states = slot.recurrent_states[0]
+    result = model(**kwargs)
+    if cache is not None:
+      for i, block, _, _ in saved:
+        slot = cache.layers[i]
+        if (
+          block.conv1d_state is slot.conv_states[0]
+          or block.rg_lru.recurrent_states is slot.recurrent_states[0]
+        ):
+          raise ValueError(f"RecurrentGemma layer {i} did not update both states.")
+        slot.conv_states[0] = block.conv1d_state
+        slot.recurrent_states[0] = block.rg_lru.recurrent_states
+    return result
+  finally:
+    for _, block, conv, recurrent in saved:
+      block.conv1d_state = conv
+      block.rg_lru.recurrent_states = recurrent
+
+
 class PrefillWrapper(nn.Module):
   """Explicit tensor-in, tensor-out prefill wrapper for upstream text models."""
 
@@ -2868,6 +2901,9 @@ class PrefillWrapper(nn.Module):
     self.m = model
     self.pooling = pooling
     self._bert_pretraining = type(model).__name__ == "BertForPreTraining"
+    self._recurrent_gemma = (
+      getattr(getattr(model, "config", None), "model_type", None) == "recurrent_gemma"
+    )
     sig_params = inspect.signature(model.forward).parameters
     has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
     self._accepts_attention_mask = "attention_mask" in sig_params or has_var_kw
@@ -2881,7 +2917,7 @@ class PrefillWrapper(nn.Module):
       kwargs["attention_mask"] = attention_mask
     if self._accepts_use_cache:
       kwargs["use_cache"] = False
-    output = self.m(**kwargs)
+    output = _recurrent_gemma_forward(self.m, kwargs) if self._recurrent_gemma else self.m(**kwargs)
     if self.pooling is not None:
       return _pool_sentence(output.last_hidden_state, attention_mask, self.pooling)
     if self._bert_pretraining:
@@ -3032,7 +3068,10 @@ class DecodeWrapper(nn.Module):
       self._cache_kwarg: cache,
       "use_cache": True,
     }
-    out = self.m(**call_kwargs)
+    if self.traced_cfg.model_type == "recurrent_gemma":
+      out = _recurrent_gemma_forward(self.m, call_kwargs, cache)
+    else:
+      out = self.m(**call_kwargs)
     outputs: list[torch.Tensor] = [_extract_primary_output_tensor(out)]
     past = getattr(out, "cache", None)
     if past is None:
@@ -4576,6 +4615,12 @@ def _resolve_linear_state_specs(
 
   recurrent_spec: tuple[tuple[int, ...], torch.dtype] | None = None
   layer_type = _layer_attn_kind(config, layer_idx)
+  if config.model_type == "recurrent_gemma":
+    if conv_spec is None or conv_spec[0][1:] != (config.lru_width, config.conv1d_width):
+      raise ValueError(f"Invalid RecurrentGemma convolution at layer {layer_idx}.")
+    # The block appends the current projection before applying the width-K filter.
+    width, kernel = conv_spec[0][1:]
+    return ((batch_size, width, kernel - 1), target_dtype), ((batch_size, width), torch.float32)
   if config.model_type in ("mamba", "falcon_mamba") and conv_spec is not None:
     # The reference selective scan accumulates FP32 state even for BF16 convolutions.
     recurrent_spec = ((batch_size, conv_spec[0][1], config.state_size), torch.float32)

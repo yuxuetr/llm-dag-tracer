@@ -28346,3 +28346,81 @@ The independent execution checks call multiplicity and the operands
 needed by the formulas. It cannot see through a fused implementation
 or certify values of tensors with the same shape and dtype. The
 explicit arithmetic subtotal still excludes conditional work.
+
+### T891 results
+
+Run the [T817](#t817-results) offline matrix and compute commands
+with the two T888 environments. Compare each fresh matrix with
+T885 on the same build. The 75 public summaries also reproduce
+T773. Use the verified graph digests and keep prefill and decode
+separate. For each of the 1,064 path and overload pairs in T890,
+remove one actual occurrence, add one, then change an argument
+on one occurrence. Both builds rejected all 3,192 changes to the
+observations as well as the 3,192 graph edits. Restoration matched.
+
+**Independent arithmetic check.** Before `_check_full_calls`,
+group the dispatch tuples by original request and overload.
+For every input use the product of its dimensions times the
+observed frequency. Reapply the [scalar formulas](../docs/model-evidence-v1.md#operator-work)
+to these inputs. For a reduction of width W count W−1 additions
+per row, plus one division for a mean. Count `square` together
+with second powers. Compare each resulting subtotal to the matching
+entry in `explicit_flops`. Check direct function counts separately,
+including the sine and cosine implied by each polar conversion.
+
+| Regression sums over 69 requests | Prefill | Decode |
+| --- | ---: | ---: |
+| Full calls checked through T890 | 40,387 | 36,932 |
+| Explicit scalar FLOPs with matching dispatch formulas | 2,436,864,888 | 259,535,495 |
+| All recorded explicit scalar FLOPs | 6,924,067,080 | 1,190,005,889 |
+| Of which explicit add and multiply still outside T890 | 4,377,766,352 | 916,843,662 |
+
+**Boundary check.** Row 33 has two extra 48-element FP32 multiplies
+in its decode graph compared with a model that has constructed its
+own cache. With the same 13-token prefix, repeat decode with the
+original, cleared and repopulated `long_inv_freq` attribute. Only
+the cold call computes the two multiplies, one division, one
+reciprocal and one power on each of 48 elements. That gives 192
+scalar FLOPs and 48 powers for LongRoPE setup. A synthetic Phi-3
+CPU control with partial rotation and a limit of eight positions
+reproduced the five extra calls at histories 4, 7, 8 and 9. With
+the same preexisting keys the logits matched exactly. This does
+not establish equivalence to re-encoding those keys on a new grid.
+
+A separate probe builds history on another copy for LongRoPE
+and excludes the internals of functional SDPA when collecting
+explicit pointwise calls. With complex rotation included, all
+138 paths on both builds matched the four binary overloads.
+[Graph-only comparisons](#t755-results) still cannot detect an
+omitted call in a late original layer.
+
+
+For a same-cost control, replace the first two-input floating
+`aten.add.Tensor` with matching dtypes and no attributes by
+`aten.sub.Tensor`. On all 138 graph copies per build, the scalar
+subtotal stayed unchanged. Both the scalar recount with recalculated
+per-op details and the T890 call comparison accepted the edit.
+The pinned graph digests and the unmodified saved per-op breakdown
+already detect a graph-only substitution. This probe isolates the
+lack of an independent check during initial evidence generation.
+
+**Compatibility.** Both compute exports, full matrices and fresh
+native-only rebuilds match T885 byte for byte. The T867, T873 and
+T880 comparisons show no native changes. Against T773 only the
+previously identified `/tie_embedding` comparison differs. All
+69 native passes still have 5,197 verified of 5,673 applicable
+fields. The 476 open checks cover 414 partial FLOP claims, 36
+opaque costs, 19 checkpoint fields, five missing position limits
+and two RWKV output mismatches. All 75 public releases have
+5,300 of 6,296 applicable fields verified. None has complete coverage.
+
+
+Both environments passed all 4,324 distinct Python tests, including
+the two-rank Gloo check. The warning guard accepted 18 reviewed
+warnings. Both Pyright runs, Ruff on 106 files and 93 Rust tests per
+build passed. Existing macOS SDK warnings remain. The Gemma numerical
+controls reproduced T885, including 54 in-tolerance FP32 and 108
+out-of-tolerance lower precision scan comparisons. In the ignored
+`out/verification-matrix/t891` directory, `shasum -a 256 --check SHA256SUMS`
+verified 12 artifacts, including per-request dispatch counts and
+formula checks under the corresponding matrix digest.

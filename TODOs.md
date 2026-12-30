@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P546–P549](#p546p549-design-and-acceptance) — **2/4 tasks complete** (T797–T800).
+[P546–P549](#p546p549-design-and-acceptance) — **3/4 tasks complete** (T797–T800).
 
 [P541–P545](#p541p545-design-and-acceptance) — **5/5 tasks complete** (T792–T796).
 [T796 results](calibration/verification.md#t796-results) — 12 inputs classified on Bamba,
@@ -4939,9 +4939,9 @@ tests, offline regressions and replay with both Transformers builds.
 
 ## P548 — Distinguish greedy and grouped DeepSeek V2 routing
 
-**Progress** — **0/1 engine tasks complete** (T799). **P1**
+**Progress** — **1/1 engine tasks complete** (T799). **P1**
 
-- [ ] **T799** *(TODO)* T798. Bind both greedy controls to all original gates, graph representatives and a synthetic tie-free CPU probe. Vary each group setting separately under both methods. Require a positive grouped effect and reject stale, missing or mistyped evidence.
+- [x] **T799** *(DONE)* T798. Bind both greedy controls to all original gates, graph representatives and a synthetic tie-free CPU probe. Vary each group setting separately under both methods. Require a positive grouped effect and reject stale, missing or mistyped evidence. — Two inactive greedy inputs. Both builds passed 56 tests and 156 synthetic gate calls. [T799](calibration/verification.md#t799-results).
 
 ## P549 — Reconcile the six reviewed declarations
 

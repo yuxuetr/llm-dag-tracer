@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P631–P634](#p631p634-design-and-acceptance) — **0/4 tasks complete** (T882–T885).
+
 [P626–P629](#p626p629-design-and-acceptance) — **4/4 tasks complete** (T877–T880).
 
 [P630](#p630--reject-duplicate-expert-declarations) — **1/1 tasks complete** (T881).
@@ -5931,3 +5933,48 @@ ignoring inapplicable rows. Keep unique parameter queries independent.
 **Progress** — **1/1 engine tasks complete** (T880). **P1**
 
 - [x] **T880** *(DONE)* T877–T879. Verify original, changed and restored public reports on locked and source builds. Check the older matrices and numerical controls, compare fresh exports and reconcile test IDs. Report remaining gaps separately from replay success. — Both builds passed 4,292 unique Python tests and 93 Rust tests. All 14 archived reports passed checksum checks. Native and field coverage remained unchanged. [T880](calibration/verification.md#t880-results).
+
+
+## P631–P634 design and acceptance
+
+At bd12731 both T880 environments still lack the three sets of
+shard headers and five explicit Mamba position limits. A filtered
+required query accepted 345 altered public cache fields per build.
+Changing both sides of a comparison preserved the verdict for
+every field on each of the 69 native passes. Original graph replay
+detects these edits but requires the captures and the Rust CLI.
+
+For a public decode query use the existing observations in the
+matrix. Bind the requested measurement to its original source,
+check the declared depth and layer owners, then expand the paired
+past and present ports. The 13 to 14 token transition reproduces
+all current per-layer rates. On six profiles using one model dtype
+for fixed states gives the wrong byte count. Use each port's own
+precision. Keep this check local to the public reader. The observed
+step alone cannot establish an amortized rate for a grouped index
+or a saturated window. Do not infer those from a zero difference.
+Retain native replay for substitutions across all sources.
+
+## P631 — Check per-layer cache counts
+
+**Progress** — **0/1 engine tasks complete** (T882). **P0**
+
+- [ ] **T882** *(TODO)* T880. Bind the two element fields to a unique decode measurement, the declared depth and original layer map. Require unsigned counts, correct length and exact sum. Test omitted, duplicate and altered peers on filtered queries.
+
+## P632 — Recompute token growth from paired ports
+
+**Progress** — **0/1 engine tasks complete** (T883). **P0**
+
+- [ ] **T883** *(TODO)* T882. Pair decode inputs and outputs, check ownership and expand the rates and growing bytes per sequence. Test balanced edits, invalid shapes, broken pairs, MLA index keys, unfolded layers and the state-free Nemotron MLP owner.
+
+## P633 — Verify fixed states and cache layout
+
+**Progress** — **0/1 engine tasks complete** (T884). **P0**
+
+- [ ] **T884** *(TODO)* T883. Recompute fixed bytes from the individual state widths and infer the layout from the observed roles. Test mixed BF16 and FP32, numbered RWKV slots, pure and hybrid states and conflicting evidence. Document the public query scope.
+
+## P634 — Reconcile cache evidence and native replay
+
+**Progress** — **0/1 engine tasks complete** (T885). **P1**
+
+- [ ] **T885** *(TODO)* T882–T884. Repeat clean, edited and restored queries on old and fresh matrices on both builds. Reconcile native graph replay, numerical and compute controls, Python and Rust regressions and remaining public evidence gaps.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P637–P640](#p637p640-design-and-acceptance) — **3/4 tasks complete** (T888–T891).
+[P637–P640](#p637p640-design-and-acceptance) — **4/4 tasks complete** (T888–T891).
 
 [P636](#p636--check-direct-layer-map-queries) — **1/1 tasks complete** (T887).
 
@@ -6060,6 +6060,6 @@ measurements. Preserve both build-specific paths and the T885 outputs.
 
 ## P640 — Replay the operator evidence
 
-**Progress** — **0/1 engine tasks complete** (T891). **P1**
+**Progress** — **1/1 engine tasks complete** (T891). **P1**
 
-- [ ] **T891** *(TODO)* T888–T890. Replay all 138 public requests in both builds. Reconcile actual and expected call counts, altered and restored evidence, historical matrix and compute exports, Python and Rust regressions and remaining gaps.
+- [x] **T891** *(DONE)* T888–T890. Replay all 138 public requests in both builds. Reconcile actual and expected call counts, altered and restored evidence, historical matrix and compute exports, Python and Rust regressions and remaining gaps. — Both builds reproduced the historical reports and rejected 6,384 changes each. All 4,324 Python and 93 Rust tests passed. [T891](calibration/verification.md#t891-results).

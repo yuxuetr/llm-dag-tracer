@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P653–P657](#p653p657-design-and-acceptance) — **0/5 tasks complete** (T904–T908).
+
 [P652](#p652--check-live-qwen2-rotary-views) — **1/1 tasks complete** (T903).
 
 [P647–P651](#p647p651-design-and-acceptance) — **5/5 tasks complete** (T898–T902).
@@ -6212,3 +6214,52 @@ Verify shape, dtype, strides and offset along with object origin.
 Keep the check local to the observed Qwen2 implementation.
 
 - [x] **T903** *(DONE)* T902. Reject aliased Q, K, cosine and sine inputs. Cover prefill, cached decode and restoration. Replay the eight pinned Qwen2 pairs in both builds, check the matrix suite and preserve the existing reports. — Each build rejected eight synthetic edits and 16 edits on public pairs. All 138 clean requests reproduced T902. [T903](calibration/verification.md#t903-results).
+
+
+## P653–P657 design and acceptance
+
+At e7b4ca7 each [T903 build](calibration/verification.md#priorities-after-t903)
+accepted 24 changes with unchanged product subtotals. On two-layer
+Qwen2, Llama and Mistral with four Q and KV heads, negate the first
+half instead of the second, exchange rotated Q and K, detach the last
+value projection or return the input of the last input norm. Repeat
+in prefill and cached decode. The current replay checks tensor sizes
+and selected input views but loses the producers at these joins.
+
+Follow only the observed operators in the existing full-depth replay.
+Require the same layer, role, original object and layout where applicable.
+Exercise a single changed operand behind a folded layer, missing evidence
+and clean restoration in both modes. Cover equal heads, grouped heads
+and the materialized KV repeats observed on meta. Keep prefix creation
+out of decode costs. Enable additional families only after confirming
+the live contract. Preserve public protocols, counts and partial coverage.
+
+## P653 — Check both halves and rotary sums
+
+**Progress** — **0/1 engine tasks complete** (T904). **P0**
+
+- [ ] **T904** *(TODO)* T903. Bind the negative second half and positive first half to the same original Qwen2 head as the cosine product. Require both products in the corresponding sum.
+
+## P654 — Check live attention inputs
+
+**Progress** — **0/1 engine tasks complete** (T905). **P0**
+
+- [ ] **T905** *(TODO)* T904. Require the rotated Q and K and the original V at SDPA. Check cache joins against each layer's actual history and trace grouped repeats through materialization. Reject swaps and detached inputs at consumption.
+
+## P655 — Check the normalized projection inputs
+
+**Progress** — **0/1 engine tasks complete** (T906). **P0**
+
+- [ ] **T906** *(TODO)* T905. Verify the link from each residual through its RMSNorm to Q/K/V and gate/up in Qwen2. Check the registered scale and the observed precision conversions. Reject bypasses without changing scalar work.
+
+## P656 — Verify the shared decoder path
+
+**Progress** — **0/1 engine tasks complete** (T907). **P1**
+
+- [ ] **T907** *(TODO)* T906. Compare Llama and Mistral against the measured contract on both builds. Share the proven checks and exercise residual, angle, rotation, normalization and SDPA substitutions on the original layers.
+
+## P657 — Reconcile full-depth results
+
+**Progress** — **0/1 engine tasks complete** (T908). **P1**
+
+- [ ] **T908** *(TODO)* T904–T907. Replay the 17 affected public pairs with late-layer changes and restoration. Compare all 69 clean pairs, public field matrix and compute exports with T902. Run regression gates on both builds and reassess open fields from available independent evidence.

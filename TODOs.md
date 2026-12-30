@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P618–P622](#p618p622-design-and-acceptance) — **4/5 tasks complete** (T869–T873).
+[P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
 [P623](#p623--recheck-compute-coverage-and-mac-evidence) — **1/1 tasks complete** (T874).
 
@@ -5869,6 +5869,6 @@ cohorts do not. Preserve their existing within-compute checks.
 
 ## P622 — Reconcile offline evidence and release coverage
 
-**Progress** — **0/1 engine tasks complete** (T873). **P1**
+**Progress** — **1/1 engine tasks complete** (T873). **P1**
 
-- [ ] **T873** *(TODO)* T869–T872. Reproduce numerical and public matrices on locked and source builds. Check available pins, measured costs, prior report compatibility, CLI controls and complete regression membership. Retain unresolved cells without independent evidence.
+- [x] **T873** *(DONE)* T869–T872. Reproduce numerical and public matrices on locked and source builds. Check available pins, measured costs, prior report compatibility, CLI controls and complete regression membership. Retain unresolved cells without independent evidence. — Each build passed 4,269 distinct Python and 93 Rust tests. All 12 archived reports passed checksum verification. Native and field coverage were unchanged. [T873](calibration/verification.md#t873-results).

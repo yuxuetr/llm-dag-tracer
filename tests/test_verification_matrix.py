@@ -1277,6 +1277,14 @@ def test_required_profiles_follow_the_public_requests():
   key = "paths.recurrent_gemma_state"
   assert required_profiles(case, key, {}) == [decode["profile"]]
   assert required_profiles(case, key, {"mode": "prefill"}) == []
+  key = "paths.recurrent_gemma_prefill"
+  assert required_profiles(case, key, {}) == [rows[0]["profile"]]
+  assert required_profiles(case, key, {"mode": "decode"}) == []
+  check = matrix._row(doc, "recurrent_gemma_prefill", "/trace", "match", "match", "graph", "check")
+  rows.append(matrix.cell(doc, "text", "paths", [check], profile=rows[0]["profile"]))
+  assert not view(data, model="org/a", require_field=[key])["failures"]
+  rows[-1]["profile"] = decode["profile"]
+  assert view(data, model="org/a", require_field=[key])["failures"]
 
 
 def rwkv_shape_matrix():

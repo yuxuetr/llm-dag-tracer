@@ -383,16 +383,24 @@ the convolution retains its history. For comparisons with unpadded
 execution, run each prompt separately. Left padding can change
 real token outputs even with explicit positions.
 
-On a RecurrentGemma decode GraphIR, use
-`check_paths(graph)["recurrent_gemma_state"]` from
-`llm_dag_tracer.semantics` to [check recorded connections](calibration/verification.md#t824-results).
-For a [full-depth check](calibration/verification.md#t825-results), pass the
-original official meta model and the graph to
-`llm_dag_tracer.verify.recurrent_geometry(model, graph)`. It returns
-`recurrent_gemma_state` on success and raises on incomplete or
-contradictory recurrent decode evidence. Prefill and attention-only
-stacks have no such result. This covers the observed tanh GELU
-lowering. For both modes, `verify.output_projection(model, graph)`
+For RecurrentGemma, `llm_dag_tracer.semantics.check_paths(graph)`
+checks the temporal connections in the observed tanh GELU lowering.
+Use the key for the request being verified.
+
+- [Prefill](calibration/verification.md#t836-results) uses
+  `recurrent_gemma_prefill` for the causal convolution, implicit
+  positions, grouped gates, FP32 scan and ordered readout writes.
+  An uncached single token reads the normalized drive directly.
+- [Decode](calibration/verification.md#t824-results) uses
+  `recurrent_gemma_state` for the explicit histories, update,
+  saved states and readout.
+
+Pass the original official meta model and graph to
+`llm_dag_tracer.verify.recurrent_geometry(model, graph)` for a
+[full-depth check](calibration/verification.md#t837-results).
+It returns the matching key, raises on incomplete or contradictory
+recurrent evidence and returns `None` for attention-only stacks.
+For both modes, `verify.output_projection(model, graph)`
 checks the [final RMSNorm and capped logits](calibration/verification.md#t829-results).
 It returns whether the embedding and head share weights and raises
 on disagreement.
@@ -409,8 +417,7 @@ Pass the original full-depth causal meta model to the `verify` functions.
 For [recurrent-only decode](calibration/verification.md#t835-results),
 the wrapper still requires the full mask extent when a mask is
 provided. No attention layer consumes it. The attention checks
-return `unsupported` and `None` respectively. The internal recurrent
-scan in a prefill graph remains outside these checks.
+return `unsupported` and `None` respectively.
 
 **Re-trace Granite Hybrid models using NoPE and routed Nemotron-H models**
 to refresh the [hybrid measurements](docs/model-evidence-v1.md#hybrid-expert-inventories).

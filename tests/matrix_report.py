@@ -283,11 +283,14 @@ def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:
       )
     )
     # Dtype filters must not hide a deleted request or its missing dtype evidence.
+    prefill_only = key == "paths.recurrent_gemma_prefill"
     filters = {k: v for k, v in profile.items() if k != "dtype"}
     return [
       dict(request, dtype=trace_dtype(case, request))
       for request in PUBLIC_REQUESTS
-      if (not decode_only or request["mode"] == "decode") and matches(request, filters)
+      if (not decode_only or request["mode"] == "decode")
+      and (not prefill_only or request["mode"] == "prefill")
+      and matches(request, filters)
     ]
   if key == "runtime.logits_shape" and case.get("family") == "rwkv":
     profiles = [

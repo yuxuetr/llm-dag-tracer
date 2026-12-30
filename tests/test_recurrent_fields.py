@@ -184,20 +184,25 @@ def test_fixed_state_fields(states, monkeypatch):
 
 
 @pytest.mark.parametrize("fold", [True, False])
-def test_gemma_temporal_owners(fold, monkeypatch):
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_gemma_temporal_owners(mode, fold, monkeypatch):
   from llm_dag_tracer.semantics import check_paths
 
   cfg = tiny_config("recurrent_gemma")
   cfg.lru_width, cfg.conv1d_width = 48, 2
   cfg.block_types = ["attention", "recurrent"]
   model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
-  graph = trace_model(cfg, mode="decode", cache_len=3, fold_layers=fold, enrich=False)
-  path = "recurrent_gemma_state"
+  graph = trace_model(cfg, mode=mode, seq_len=3, cache_len=3, fold_layers=fold, enrich=False)
+  path = "recurrent_gemma_state" if mode == "decode" else "recurrent_gemma_prefill"
   assert verify.recurrent_geometry(model, graph) == path
   layer = model.model.layers[3]
   owner = layer.temporal_block
   for obj, key, bad in (
     (owner.conv_1d, "groups", 1),
+    (owner.conv_1d, "stride", (2,)),
+    (owner.conv_1d, "padding", (0,)),
+    (owner.conv_1d, "dilation", (2,)),
+    (owner.conv_1d, "padding_mode", "reflect"),
     (owner, "lru_width", 64),
     (owner, "conv1d_width", 4),
     (owner.rg_lru, "num_attention_heads", 2),
@@ -230,24 +235,31 @@ def test_gemma_temporal_owners(fold, monkeypatch):
       with pytest.raises(ValueError):
         verify.recurrent_geometry(model, graph)
 
-  tail = next(n for n in graph.nodes if n.label == "present_conv_1")
+  if mode == "decode":
+    tail = next(n for n in graph.nodes if n.label == "present_conv_1")
+  else:
+    tail = next(n for n in graph.nodes if n.op == "aten.copy_.default")
+    with monkeypatch.context() as change:
+      change.setitem(tail.attrs, "non_blocking", "True")
+      with pytest.raises(ValueError, match=path + ": mismatch"):
+        verify.recurrent_geometry(model, graph)
   edge = next(e for e in graph.edges if e.dst_node == tail.id)
   graph.edges.remove(edge)
   with pytest.raises(ValueError, match=path + ": unsupported"):
     verify.recurrent_geometry(model, graph)
   graph.edges.append(edge)
   assert verify.recurrent_geometry(model, graph) == path
-  prefill = trace_model(cfg, seq_len=3, fold_layers=fold, enrich=False)
-  assert verify.recurrent_geometry(model, prefill) is None
 
 
-def test_gemma_attention_only_has_no_recurrent_path():
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_gemma_attention_only_has_no_recurrent_path(mode):
   from llm_dag_tracer.semantics import check_paths
 
   cfg = tiny_config("recurrent_gemma")
   cfg.block_types = ["attention"]
   model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
-  graph = trace_model(cfg, mode="decode", cache_len=3, enrich=False)
+  graph = trace_model(cfg, mode=mode, seq_len=3, cache_len=3, enrich=False)
+  assert check_paths(graph)["recurrent_gemma_prefill"] == "unsupported"
   assert check_paths(graph)["recurrent_gemma_state"] == "unsupported"
   assert verify.recurrent_geometry(model, graph) is None
 

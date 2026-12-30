@@ -3611,6 +3611,8 @@ def _mamba_states(model, graph: GraphIR) -> None:
 
 
 def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
+  from torch import nn
+
   cfg = model.config
   layers = model.model.layers
   schedule = cfg.layer_types
@@ -3634,12 +3636,19 @@ def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
     conv = getattr(block, "conv_1d", None)
     if (
       lru is None
-      or conv is None
+      or type(conv) is not nn.Conv1d
       or lru in owners
       or conv in owners
       or getattr(block, "lru_width", None) != width
       or getattr(block, "conv1d_width", None) != kernel
       or conv.groups != width
+      or conv.in_channels != width
+      or conv.out_channels != width
+      or conv.kernel_size != (kernel,)
+      or conv.stride != (1,)
+      or conv.dilation != (1,)
+      or conv.padding != (kernel - 1,)
+      or conv.padding_mode != "zeros"
       or list(conv.weight.shape) != [width, 1, kernel]
       or lru.num_attention_heads != heads
       or lru.block_width * heads != width
@@ -3692,13 +3701,13 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
       _Paths(graph).hybrid_handoffs(cfg, graph.layer_folding.mappings, conv_activation)
     except (KeyError, IndexError, ValueError) as exc:
       raise ValueError(f"{graph.trace.mode} hybrid handoff: {exc}") from exc
-  if not selective and family != "rwkv" and graph.trace.mode != "decode":
+  if not selective and family not in ("rwkv", "recurrent_gemma") and graph.trace.mode != "decode":
     return None
   if selective or family in ("zamba", "rwkv", "recurrent_gemma"):
     if family == "recurrent_gemma":
       if not _recurrent_gemma_owners(model, graph):
         return None
-      path = "recurrent_gemma_state"
+      path = "recurrent_gemma_state" if graph.trace.mode == "decode" else "recurrent_gemma_prefill"
     elif selective:
       _mamba_states(model, graph)
       try:

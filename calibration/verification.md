@@ -26580,3 +26580,20 @@ aliases the sum. For FP16 and BF16 only the unrounded sum may
 continue. A one-token prefix records an internal FP32 cast and
 returns the drive directly. Neither case establishes external state
 ports. The scope is the observed meta lowering with implicit positions.
+
+### T837 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_fields.py tests/test_verification_matrix.py -k 'gemma or required_profiles_follow'`.
+Both builds passed 14 tests. Before the change prefill returned
+no result, changes to a nonrepresentative convolution stride were
+accepted and the new matrix key required a decode profile too.
+Check the original convolution class, channel layout, kernel,
+stride, dilation, padding and groups in addition to the T825
+owner and layer checks. A prefill cell cannot be supplied by a
+decode profile or vice versa.
+
+Repeat the two [T834 edits](#priorities-after-t834) independently.
+The full model now rejects each with `recurrent_gemma_prefill: mismatch`
+on both builds. Attention, normalization and output verdicts stay
+unchanged. An intact prefill still has no decode state verdict.
+No new public case or serialized evidence field is implied.

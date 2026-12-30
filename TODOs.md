@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P592–P596](#p592p596-design-and-acceptance) — **0/5 tasks complete** (T843–T847).
+
 [P585–P589](#p585p589-design-and-acceptance) — **5/5 tasks complete** (T836–T840).
 
 [P590](#p590--require-connected-bias-operands) — **1/1 tasks complete** (T841).
@@ -5469,3 +5471,56 @@ Keep native initialization failures separate from supplied history.
 **Progress** — **1/1 engine tasks complete** (T840). **P1**
 
 - [x] **T840** *(DONE)* T836–T839. Recheck both framework builds, T834 edits, Python and Rust interoperability and archived public matrix and compute reports. Record reproducible scope, outstanding evidence and next priorities. — Each build passed 4,053 Python and 93 Rust tests. All archived public runtime rows and T834 compute results remain unchanged. [T840](calibration/verification.md#t840-results).
+
+
+## P592–P596 design and acceptance
+
+At a665e87 both T840 environments reproduce the native one-token
+64/48 channel failure while the supplied-history graph passes. The
+exception aborts the matrix. The current padded replay seeds decode
+from explicit positions only. Neither pin set contains RecurrentGemma.
+The unmodified official default configuration exports in both builds,
+but the matrix leaves active KV count, activation, RMS epsilon, rotary
+base and scaling and the five expert fields unknown.
+
+Use the existing offline checks and keep the public protocols stable.
+Attach a native diagnostic only to the actual failed call and withhold
+the five cache verifications when no native step was observed. Keep
+independently checked graph claims. For CPU comparisons use fresh
+models, independent caches and a full-prefix control at each step.
+For missing declarations require full-depth original owners and
+evidence on the exported field. Keep maximum context unknown without
+a bound. A public pin must supply repository, immutable revision and
+matching original bytes before inclusion. Preserve the T818 requirements
+for backend work, input-dependent FP8 and deployment topology. Recheck
+RWKV on a new upstream version or a changed frozen replay.
+
+## P592 — Separate native cold starts from supplied histories
+
+**Progress** — **0/1 engine tasks complete** (T843). **P0**
+
+- [ ] **T843** *(TODO)* T840. Compare widths 48 and 64 with histories one and two. Identify the observed native convolution failure, keep supplied-state checks, and reject unrelated failures and missing evidence.
+
+## P593 — Compare padded native timing across decode steps
+
+**Progress** — **0/1 engine tasks complete** (T844). **P0**
+
+- [ ] **T844** *(TODO)* T843. Compare implicit and explicit per-row positions, all histories and real-token logits through two CPU decode steps. Separate timing drift from cached execution errors and reject missing or changed observations.
+
+## P594 — Verify RecurrentGemma dense defaults and ownership
+
+**Progress** — **0/1 engine tasks complete** (T845). **P1**
+
+- [ ] **T845** *(TODO)* T844. Audit offline pins. Check the official dense projection shapes, biases, distinct ownership, activation, RMS epsilon and schedule. Require inventory evidence for inactive experts. Keep raw and effective fields separate.
+
+## P595 — Bind KV and partial rotary defaults to active layers
+
+**Progress** — **0/1 engine tasks complete** (T846). **P1**
+
+- [ ] **T846** *(TODO)* T845. Verify active attention dimensions and local frequency grids across original layers. Require both runtime paths for effective rotation. Exercise missing, altered, recurrent-only and explicitly declared controls.
+
+## P596 — Reconcile the native and architecture audit
+
+**Progress** — **0/1 engine tasks complete** (T847). **P1**
+
+- [ ] **T847** *(TODO)* T843–T846. Replay both builds, the official default and reduced synthetic controls, Rust exports, frozen public matrices, numerical checks and regressions. Record scope, remaining gaps and priorities.

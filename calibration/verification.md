@@ -26597,3 +26597,44 @@ The full model now rejects each with `recurrent_gemma_prefill: mismatch`
 on both builds. Attention, normalization and output verdicts stay
 unchanged. An intact prefill still has no decode state verdict.
 No new public case or serialized evidence field is implied.
+
+### T838 results
+
+Run `python tests/gemma_numerics.py` and
+`python tests/check_warnings.py -q tests/test_recurrent_numerics.py -k 'gemma_attention or gemma_precision_fault'`.
+Both builds passed 27 tests. Previous T834 JSON fields were
+unchanged. The new `reduced_attention.profiles` uses T833 seed
+833, batch two, four query heads, KV heads 1/2/4, prefix lengths
+3/5/8 and two decode calls, with FP16 and BF16 on CPU. Use the
+default masked CPU SDPA path without forced native GQA.
+
+For each of 54 calls per build, observe the first attention block's
+Q/K/V projections, actual SDPA arguments and the output projection
+input and result. Rebuild the partial rotation with the config
+frequency grid cast like the model buffer. Rebuild histories from
+projected tokens, including eviction. Check the physical grouped
+query packing on decode and repeated KV on prefill. Replay the same
+SDPA and linear kernels. All 432 comparisons were exact. The six
+negative controls independently alter query, key, retained value,
+context, mask or availability of retained keys.
+
+For the separate FP64 control use complex rotation on the rounded
+inputs, explicit grouped scores and probabilities, and a double
+output projection on the measured context. Also recompute retained
+K/V and attention output from the full token prefix. Each maximum
+below spans 27 comparisons per dtype per build.
+
+| Maximum absolute error | FP16 | BF16 |
+| --- | ---: | ---: |
+| Local rotary Q | 0.002308 | 0.014938 |
+| Local rotary K | 0.002248 | 0.015514 |
+| Local grouped context | 0.000880 | 0.007269 |
+| Local output projection | 0.000975 | 0.006655 |
+| Full prefix retained K | 0.002276 | 0.020141 |
+| Full prefix retained V | 0.001276 | 0.011558 |
+| Full prefix attention output | 0.001209 | 0.009177 |
+
+All 378 comparisons exceeded the T833 pointwise FP32 threshold
+on at least one element. Exact replay supports the recorded path
+at its own precision. It gives no FP64 accuracy guarantee. These
+are synthetic first-block observations with no pretrained weights.

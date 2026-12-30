@@ -20,6 +20,7 @@ from recurrent_numerics import (
 )
 from torch import Tensor
 from torch.nn import functional as F
+from torch.overrides import TorchFunctionMode
 from transformers import AutoModelForCausalLM, DynamicCache
 from transformers.cache_utils import DynamicSlidingWindowLayer
 
@@ -402,9 +403,7 @@ def attention_reference(model, ids: Tensor, positions: Tensor, mask: Tensor, sta
   }
 
 
-@torch.no_grad()
-def check_attention(kv: int, length: int) -> dict[str, float]:
-  """Compare native SDPA and its persistent cache against full-prefix grouped attention."""
+def attention_inputs(kv: int, length: int):
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(833)
     cfg = tiny_config("recurrent_gemma")
@@ -422,8 +421,16 @@ def check_attention(kv: int, length: int) -> dict[str, float]:
   if length > 4:
     mask[1, 4] = 0
   positions = (mask.cumsum(-1) - 1).clamp_min(0)
+  return model, ids, mask, positions
+
+
+@torch.no_grad()
+def check_attention(kv: int, length: int) -> dict[str, float]:
+  """Compare native SDPA and its persistent cache against full-prefix grouped attention."""
+  model, ids, mask, positions = attention_inputs(kv, length)
+  layer = model.model.layers[0]
   frozen = deepcopy(model).double()
-  cache = DynamicCache(config=cfg)
+  cache = DynamicCache(config=model.config)
   errors = {}
 
   def capture(module, args, kwargs, output):
@@ -466,6 +473,133 @@ def check_attention(kv: int, length: int) -> dict[str, float]:
   return errors
 
 
+@torch.no_grad()
+def check_attention_precision(kv: int, length: int, dtype: torch.dtype) -> dict:
+  """Separate rounding at each observed input from full-prefix error on the T833 grid."""
+  model, ids, mask, positions = attention_inputs(kv, length)
+  model.to(dtype)
+  frozen = deepcopy(model).double()
+  cfg = model.config
+  block = model.model.layers[0].temporal_block
+  cache = DynamicCache(config=cfg)
+  width, window = cfg.head_dim, cfg.attention_window_size
+  groups = cfg.num_attention_heads // kv
+  theta = cfg.rope_parameters["rope_theta"]
+  size = int(width * cfg.rope_parameters["partial_rotary_factor"])
+  # model.to(dtype) also casts the frequency buffer before the FP32 trig functions.
+  freq = (1 / theta ** (torch.arange(0, size, 2).float() / size)).to(dtype).float()
+  history_k, history_v = [], []
+  replay, drift = {}, {}
+
+  class Attention(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      kw = kwargs or {}
+      if func is F.scaled_dot_product_attention:
+        if kw.get("dropout_p") or kw.get("is_causal") or kw.get("scale") != width**-0.5:
+          raise NumericalConflict(f"{stage}.sdpa: unexpected parameters")
+        calls.append((*args, kw["attn_mask"]))
+      return func(*args, **kw)
+
+  def exact(role, actual, target):
+    key = f"{stage}.{role}"
+    error, _ = measure(key, actual, target, target.dtype)
+    replay[key] = error.max().item()
+    if replay[key]:
+      raise NumericalConflict(f"{key}: expected exact replay")
+
+  def record(role, actual, target):
+    key = f"{stage}.{role}"
+    error, close = measure(key, actual, target, dtype)
+    drift[key] = {"max_abs": error.max().item(), "within_fp32_tolerance": close}
+
+  for step, stage in enumerate(("prefill", "decode.1", "decode.2")):
+    end = length + step
+    start = end - 1 if step else 0
+    timing = positions[:, start:end]
+    expected = attention_reference(frozen, ids[:, :end], positions[:, :end], mask[:, :end], start)
+    calls, outputs, contexts = [], [], []
+    projected = {}
+
+    def capture(module, args, output, seen=projected):
+      if module in seen or output.dtype != dtype:
+        raise NumericalConflict("duplicate projection or wrong attention dtype")
+      seen[module] = output.unflatten(-1, (-1, width)).transpose(1, 2).clone()
+
+    with (
+      block.q_proj.register_forward_hook(capture),
+      block.k_proj.register_forward_hook(capture),
+      block.v_proj.register_forward_hook(capture),
+      block.o_proj.register_forward_pre_hook(lambda m, args, seen=contexts: seen.append(args[0])),
+      block.register_forward_hook(lambda m, args, out, seen=outputs: seen.append(out[0])),
+      Attention(),
+    ):
+      model(
+        ids[:, start:end],
+        attention_mask=mask[:, :end],
+        position_ids=timing,
+        cache=cache,
+        use_cache=True,
+      )
+    if len(calls) != 1 or len(projected) != 3 or len(outputs) != 1 or len(contexts) != 1:
+      raise ValueError(f"{stage}: missing or duplicate attention measurement")
+    query, keys, values, allowed = calls[0]
+    exact("mask", allowed, expected["mask"])
+    angles = timing[:, None, :, None].float() * freq
+    cos, sin = angles.cos().to(dtype), angles.sin().to(dtype)
+
+    def rotated(x, cos=cos, sin=sin):
+      left, right = x[..., :size].chunk(2, -1)
+      return torch.cat((left * cos - right * sin, right * cos + left * sin, x[..., size:]), -1)
+
+    q, k, v = (projected[m] for m in (block.q_proj, block.k_proj, block.v_proj))
+    rq, rk = rotated(q), rotated(k)
+    history_k.append(rk)
+    history_v.append(v)
+    # Rebuild the live interval without reading the native sliding cache.
+    first = max(0, start + 1 - window)
+    live_k = torch.cat(history_k, 2)[:, :, first:]
+    live_v = torch.cat(history_v, 2)[:, :, first:]
+    if step:
+      # Native CPU decode packs each contiguous query group along the sequence axis.
+      q_in = rq.reshape(rq.size(0), kv, groups, width)
+      k_in, v_in = live_k, live_v
+    else:
+      q_in = rq
+      k_in, v_in = (t.repeat_interleave(groups, dim=1) for t in (live_k, live_v))
+    exact("query", query, q_in)
+    exact("keys", keys, k_in)
+    exact("values", values, v_in)
+    slot = cache.layers[0]
+    if not isinstance(slot, DynamicSlidingWindowLayer):
+      raise TypeError(f"{stage}: missing sliding KV cache")
+    exact("retained_key", slot.keys, live_k[:, :, 1 - window :])
+    exact("retained_value", slot.values, live_v[:, :, 1 - window :])
+    context = F.scaled_dot_product_attention(
+      q_in, k_in, v_in, attn_mask=expected["mask"], scale=width**-0.5
+    )
+    context = context.reshape_as(rq).transpose(1, 2).flatten(2)
+    exact("context", contexts[0], context)
+    exact("output", outputs[0], project(block.o_proj, context))
+
+    for role, source, actual in (("query", q, rq), ("key", k, rk)):
+      record(
+        "local." + role, actual[..., :size], rotate(source[..., :size].double(), timing, theta)
+      )
+    reference, _ = attend(
+      rq.double(), live_k.double(), live_v.double(), expected["mask"].unsqueeze(1)
+    )
+    record("local.context", contexts[0], reference)
+    record(
+      "local.output",
+      outputs[0],
+      project(frozen.model.layers[0].temporal_block.o_proj, contexts[0].double()),
+    )
+    record("prefix.key", slot.keys, expected["key"])
+    record("prefix.value", slot.values, expected["value"])
+    record("prefix.output", outputs[0], expected["attention"])
+  return {"dtype": str(dtype), "kv_heads": kv, "length": length, "replay": replay, "drift": drift}
+
+
 if __name__ == "__main__":
   report = {
     "scope": "synthetic_cpu",
@@ -480,6 +614,16 @@ if __name__ == "__main__":
       "dtype": "torch.float32",
       "profiles": [
         {"kv_heads": kv, "length": length, "errors": check_attention(kv, length)}
+        for kv in (1, 2, 4)
+        for length in (3, 5, 8)
+      ],
+    },
+    "reduced_attention": {
+      "seed": 833,
+      "window": 6,
+      "profiles": [
+        check_attention_precision(kv, length, dtype)
+        for dtype in (torch.float16, torch.bfloat16)
         for kv in (1, 2, 4)
         for length in (3, 5, 8)
       ],

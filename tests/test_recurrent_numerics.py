@@ -687,6 +687,91 @@ def test_gemma_attention_cpu(kv, length):
   assert max(errors.values()) < 1e-5
 
 
+@pytest.mark.parametrize("kv,length", [(1, 3), (2, 5), (4, 8)])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_gemma_attention_precision(kv, length, dtype):
+  from gemma_numerics import check_attention_precision
+
+  row = check_attention_precision(kv, length, dtype)
+  stages = ("prefill", "decode.1", "decode.2")
+  exact = row["replay"]
+  assert set(exact) == {
+    f"{stage}.{role}"
+    for stage in stages
+    for role in (
+      "mask",
+      "query",
+      "keys",
+      "values",
+      "retained_key",
+      "retained_value",
+      "context",
+      "output",
+    )
+  }
+  assert not any(exact.values())
+  drift = row["drift"]
+  assert set(drift) == {
+    f"{stage}.{role}"
+    for stage in stages
+    for role in (
+      "local.query",
+      "local.key",
+      "local.context",
+      "local.output",
+      "prefix.key",
+      "prefix.value",
+      "prefix.output",
+    )
+  }
+  assert not drift["prefill.local.query"]["within_fp32_tolerance"]
+  assert not drift["decode.2.prefix.output"]["within_fp32_tolerance"]
+
+
+@pytest.mark.parametrize("fault", ["query", "keys", "retained_value", "context", "mask", "missing"])
+def test_gemma_precision_fault(monkeypatch, fault):
+  from gemma_numerics import check_attention_precision
+  from recurrent_numerics import NumericalConflict
+  from transformers.models.recurrent_gemma import modeling_recurrent_gemma as impl
+
+  rotate = impl.apply_rotary_pos_emb
+  forward = impl.RecurrentGemmaAttention.forward
+
+  def changed(q, k, *args, **kwargs):
+    query, keys = rotate(q, k, *args, **kwargs)
+    if query.size(2) == 1:
+      if fault == "query":
+        query = query.flip(0)
+      if fault == "keys":
+        keys = keys.flip(0)
+    return query, keys
+
+  def corrupt(self, hidden, **kwargs):
+    if fault == "mask" and hidden.size(1) == 1:
+      kwargs["attention_mask"][1, :, :, 1].logical_not_()
+    if fault == "context" and hidden.size(1) == 1:
+      with self.o_proj.register_forward_pre_hook(
+        lambda module, args: (args[0].flip(0),), prepend=True
+      ):
+        return forward(self, hidden, **kwargs)
+    result = forward(self, hidden, **kwargs)
+    if hidden.size(1) == 1:
+      slot = kwargs["cache"].layers[0]
+      if fault == "retained_value":
+        slot.values = slot.values.flip(2)
+      if fault == "missing":
+        slot.keys = None
+    return result
+
+  monkeypatch.setattr(impl, "apply_rotary_pos_emb", changed)
+  monkeypatch.setattr(impl.RecurrentGemmaAttention, "forward", corrupt)
+  role = "retained_key" if fault == "missing" else fault
+  with pytest.raises(
+    ValueError if fault == "missing" else NumericalConflict, match=f"decode.1.{role}"
+  ):
+    check_attention_precision(2, 8, torch.bfloat16)
+
+
 @pytest.mark.parametrize("fault", ["position", "mask", "value", "attention", "missing", "residual"])
 def test_gemma_attention_cpu_faults(monkeypatch, fault):
   from gemma_numerics import check_attention

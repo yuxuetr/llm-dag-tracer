@@ -291,11 +291,14 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
   from llm_dag_tracer.arithmetic import PRODUCTS
 
   totals: Counter[str] = Counter()
+  paths = _Paths(graph)
   for node in graph.nodes:
     op = node.op
     if node.kind != "op" or (op not in PRODUCTS and not node.flops):
       continue
     error = f"unverified product {op} at {node.id}"
+    if not verify._bound_operator_inputs(paths, node):
+      raise ValueError(error)
     try:
       args = [
         torch.empty(t.shape, device="meta", dtype=getattr(torch, t.dtype)) for t in node.inputs
@@ -305,11 +308,13 @@ def traced_products(graph: GraphIR) -> dict[str, int]:
           out = torch.nn.functional.linear(*args)
         elif op == "aten.bmm.default":
           out = torch.bmm(*args)
+        elif op == "aten.baddbmm.default" and not node.attrs:
+          out = torch.baddbmm(*args)
         elif op == "aten.matmul.default":
           out = torch.matmul(*args)
         elif op == "aten.einsum.default":
           out = torch.einsum(node.attrs["arg_0"][1:-1], *args)
-        elif op == "aten.conv1d.default":
+        elif op in ("nn.Conv1d", "aten.conv1d.default"):
           axes = [
             read_json_unique(node.attrs.get(f"arg_{i}", default))[0]
             for i, default in ((3, "[1]"), (4, "[0]"), (5, "[1]"))
@@ -371,8 +376,34 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
     if graph.model.num_experts:
       model.config._experts_implementation = "batched_mm"
     ids = torch.ones((batch, length), dtype=torch.long)
-    kwargs = {"attention_mask": torch.ones_like(ids)}
-    if decode:
+    kwargs: dict = {"attention_mask": torch.ones_like(ids)}
+    if decode and model.config.model_type == "recurrent_gemma":
+      from transformers import DynamicCache
+
+      # RecurrentGemma keeps both recurrent histories on its modules and returns no cache.
+      cfg = model.config
+      history = graph.trace.cache_len
+      cache = DynamicCache(config=cfg)
+      for i, layer in enumerate(model.model.layers):
+        block = layer.temporal_block
+        if hasattr(block, "rg_lru"):
+          block.conv1d_state = torch.zeros(
+            batch, cfg.lru_width, cfg.conv1d_width - 1, dtype=model.dtype
+          )
+          block.rg_lru.recurrent_states = torch.zeros(batch, cfg.lru_width, dtype=torch.float32)
+        else:
+          past = torch.zeros(
+            batch, cfg.num_key_value_heads, history, cfg.head_dim, dtype=model.dtype
+          )
+          cache.update(past, past.clone(), i)
+      kwargs = {
+        "cache": cache,
+        "position_ids": torch.full_like(ids, history),
+        "attention_mask": torch.ones((batch, history + length), dtype=torch.long)
+        if "sliding_attention" in cfg.layer_types
+        else {"sliding_attention": None},
+      }
+    elif decode:
       history = graph.trace.cache_len
       initial = model(input_ids=torch.ones((batch, history), dtype=torch.long), use_cache=True)
       if hasattr(initial, "state"):
@@ -434,8 +465,10 @@ def _product_role(path: str, layer_type: str | None) -> str:
     return "router"
   if any(p.startswith("shared_expert") or p == "shared_mlp" for p in parts):
     return "shared"
-  if "mlp" in parts or "feed_forward" in parts or layer_type == "mlp":
+  if "mlp" in parts or "mlp_block" in parts or "feed_forward" in parts or layer_type == "mlp":
     return "dense"
+  if parts[0] == "temporal_block" and layer_type in ("sliding_attention", "linear_attention"):
+    return "attention" if layer_type == "sliding_attention" else "recurrent"
   if (
     "self_attn" in parts
     or "self_attention" in parts
@@ -451,6 +484,13 @@ def _product_role(path: str, layer_type: str | None) -> str:
 
 def expanded_products(model, graph: GraphIR) -> dict[str, int]:
   """Match full-depth module counters to each original call, even for shared weights."""
+  if graph.model.model_type == "recurrent_gemma":
+    from llm_dag_tracer.arithmetic import graph_totals
+
+    # The two baddbmm calls share a module counter. Reject offsetting errors first.
+    if graph_totals(graph)["full_flops"] is None:
+      raise ValueError("incomplete RecurrentGemma products")
+    verify.recurrent_geometry(model, graph)
   stack = verify.layer_structure(model, graph)["stack"]
   kinds = [
     verify.framework_layer_type(block, i) for i, block in enumerate(model.get_submodule(stack))
@@ -472,10 +512,16 @@ def expanded_products(model, graph: GraphIR) -> dict[str, int]:
       continue
     layer = match_folded_layer_namespace(node.namespace)
     if not layer:
-      if node.namespace or node.label not in ("head", "lm_head") or node.repeat_count != 1:
+      head = node.namespace if node.op == "aten.linear.default" else node.label
+      if (
+        node.op not in ("aten.linear.default", "nn.Linear")
+        or (node.op == "nn.Linear" and node.namespace)
+        or head not in ("head", "lm_head")
+        or node.repeat_count != 1
+      ):
         raise ValueError(f"expected output head once at {node.id}")
       heads += 1
-      expected[node.label] += node.flops
+      expected[head] += node.flops
       roles["output_head"] += node.flops
       continue
     idx, prefix, _ = layer
@@ -487,7 +533,7 @@ def expanded_products(model, graph: GraphIR) -> dict[str, int]:
     ):
       raise ValueError(f"wrong repeat or owner at {node.id}")
     owner = node.namespace.replace("/", ".")
-    if node.op == "nn.Linear":
+    if node.op in ("nn.Linear", "nn.Conv1d"):
       owner += "." + node.label
     if node.op in ("nn.Linear", "aten.linear.default"):
       source = paths.by_weight.get(owner + ".weight")
@@ -574,7 +620,9 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
     if op in (
       "nn.Linear",
       "linear.default",
+      "nn.Conv1d",
       "conv1d.default",
+      "baddbmm.default",
       "scaled_dot_product_attention.default",
     ):
       # These captures have one bias or fused call per owner and operand tuple.
@@ -621,7 +669,7 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
       scatter["expanded_nodes"] += repeat
       scatter["expanded_flops"] += math.prod(node.inputs[1].shape) * repeat
       continue
-    if op in ("nn.Linear", "linear.default", "conv1d.default"):
+    if op in ("nn.Linear", "linear.default", "nn.Conv1d", "conv1d.default", "baddbmm.default"):
       amount = size  # Only the bias survives the matrix-only filter above.
     elif op in (
       "add.Tensor",
@@ -650,6 +698,7 @@ def scalar_work(graph: GraphIR, counts: dict) -> dict:
       "cos.default",
       "neg.default",
       "exp.default",
+      "sqrt.default",
       "rsqrt.default",
       "tanh.default",
     ):
@@ -780,8 +829,8 @@ def _kernel_work(node: OpNode, links: _Paths, path: str) -> dict[str, int]:
   args, outputs, attrs = node.inputs, node.outputs, node.attrs
   if (
     "attrs" not in node.model_fields_set
-    or any((node.id, i) not in links.links for i in range(len(args)))
-    or any(t.source_node_id == node.id for t in args)
+    or not verify._bound_operator_inputs(links, node)
+    or (node.op != "aten.baddbmm.default" and any(t.role != "activation" for t in args))
     or any(d <= 0 for t in args + outputs for d in t.shape)
     or (node.op != "aten.baddbmm.default" and node.flops)
   ):

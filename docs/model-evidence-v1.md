@@ -733,6 +733,9 @@ require input `[..., K]`, weight `[O, K]`, bias `[O]` and output
 `[..., O]` in the same floating dtype. The recorded positive counter
 must equal `2 × K × N`. For Conv1d, K is the per-group input width
 times kernel length. Check the group and output geometry first.
+For linear, Conv1d and addmm, require one valid edge per activation
+and matching metadata for each lifted operand. A missing operand or
+ambiguous edge leaves the bias work unknown.
 Count the bias once, leaving the matrix measurement intact. Bias-free
 pairs have no row. Extra operations, invalid bias shapes and counters
 that could include the addition yield `unknown`. The addmm case requires
@@ -740,9 +743,11 @@ default scaling, a bias vector [O], and matrices [M, K] and [K, O].
 Complex multiplication uses four real products and two additions.
 Scaling both components by a real scalar uses two products.
 
-For `aten.add_.Tensor` require a writable activation from an identified
-matrix product or multi-input einsum with positive contraction work.
-Check the destination port, shape and dtype. Count the write once even
+For `aten.add_.Tensor` require a writable activation from a matrix
+product or multi-input einsum with positive contraction work, or
+a fresh two-input `aten.mul.Tensor` with verified pointwise work.
+Check the operands of both calls and the destination port, shape
+and dtype. Count the write once even
 if multiple outputs alias the result. Exclude weight and buffer updates
 and leave unverified floating destinations unknown. A separate
 `aten.square.default` costs one multiplication per floating element.

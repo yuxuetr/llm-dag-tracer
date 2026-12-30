@@ -414,6 +414,10 @@ def count(
           or not target.dtype.startswith(("float", "bfloat"))
         ):
           return "unverified_destination"
+      elif destination is not None and destination.op == "aten.mul.Tensor":
+        # The RG-LRU adds its drive to a freshly allocated pointwise product.
+        if len(destination.inputs) != 2 or not isinstance(count(destination), tuple):
+          return "unverified_destination"
       elif target.dtype.startswith(("float", "bfloat")) and (
         destination is None
         or destination.op

@@ -26651,3 +26651,43 @@ the edge restores the entire report. Linear, Conv1d and addmm
 require unique connected activation inputs and matching lifted
 operands. This checks immediate operands only. The full path still
 requires independent semantic verification.
+
+### T839 results
+
+Run `python tests/check_warnings.py -q tests/test_verification_matrix.py -k gemma_compute_replay`.
+Eight profiles per build initially failed operator replay. The
+product counter had no baddbmm or collapsed Conv1d case and the
+full-model counter expected a cache on the causal output. Once
+these were fixed, the four decode scalar checks still missed the
+in-place add to the fresh pointwise product. Require both the
+addition and its destination to have bound inputs. All eight
+profiles now pass, including compensating two-FLOP changes to the
+two gates, missing operand controls and the pure recurrent stack.
+
+For each recurrent layer let B be batch, L current length, D hidden
+width, W recurrent width, H groups and K kernel width. The three
+projections use `3BLWD` MACs and the two gate products use
+`2BLW(W/H)`. Add `BW(L+K−1)K` MACs for the prefill convolution.
+Its bias is added before cropping. Decode instead uses `BWK`
+explicit products, `BW(K−1)` reduction additions and `BW` bias
+additions. The RG-LRU update adds another `BW` times to the
+FP32 product. Compare the two gate calls individually before
+comparing their shared module total.
+
+Use `traced_products`, `expanded_products` and `scalar_work` in
+`tests/operator_gaps.py` on T836 prefill and T824 decode GraphIR.
+Supply the matching original meta model. Prepare module histories
+and KV tensors outside PyTorch's full-depth counter. Products
+exclude that setup. Both builds agree on all twelve graphs each
+with identical FP32 and BF16 counts. Expanded recurrent product
+FLOPs below are twice the independent MAC formulas.
+
+| Kernel | Width | Recurrent layers | Prefill | Decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 64 | 2 | 115,200 | 114,688 |
+| 2 | 48 | 2 | 335,616 | 82,944 |
+| 4 | 64 | 3 | 709,632 | 172,032 |
+
+The conditional Softplus exponential and log1p counts each range
+from zero to W times the recurrent depth. Keep these bounds and
+the dense SDPA reference separate from the scalar subtotal.

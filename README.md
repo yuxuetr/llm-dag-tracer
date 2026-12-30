@@ -527,9 +527,9 @@ and [two-build replay](calibration/verification.md#elementwise-flops).
 Use `--with-operator-work` in the command above to write
 `operator_work.json`. This report checks explicit subtraction and true
 division, reductions, normalization, activations and special functions.
-For linear projections, Conv1d and default addmm with a verified matrix-only
-counter and a bias vector, it counts one additional scalar addition per
-output element. Complex rotary products use six real operations per
+For linear projections, Conv1d and default addmm with connected operands,
+a verified matrix-only counter and a bias vector, it counts one additional
+scalar addition per output element. Complex rotary products use six real operations per
 element and real scaling of a complex tensor uses two.
 Two-sided floating clamps with finite bounds contribute two comparisons
 per element in `expanded_other`. The arithmetic subtotal excludes them.
@@ -537,6 +537,10 @@ Softplus contributes one threshold comparison per element. The optional
 `softplus_bounds` gives inclusive scalar FLOP and special function ranges
 while the actual branch work remains unknown. Explicit squares and verified
 in-place residual additions contribute one scalar FLOP per element.
+The [RecurrentGemma replay](calibration/verification.md#t839-results)
+checks the padded Conv1d output before cropping. Decode checks the
+explicit multiply, sum and bias separately. A verified in-place
+RG-LRU update contributes one addition per accumulator element.
 DeepSeek-V3.2 key compaction and Qwen4 MoE grouped prefill can report
 conditional scatter additions under `if_binary_attention_mask`.
 These rows stay unknown and outside the subtotal without input values.

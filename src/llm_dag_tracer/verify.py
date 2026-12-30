@@ -8184,6 +8184,7 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
 
   operations = arithmetic.ELEMENTWISE
   require_inputs = arithmetic.BIASED | {
+    "aten.add_.Tensor",
     "aten.layer_norm.default",
     "aten.softmax.int",
     "aten.gelu.default",
@@ -8231,7 +8232,9 @@ def _operator_report(graph: GraphIR, *, elementwise_only: bool) -> dict:
       if isinstance(result, tuple) and node.op in require_inputs:
         if paths is None:
           paths = _Paths(graph)
-        if not _bound_operator_inputs(paths, node):
+        if not _bound_operator_inputs(paths, node) or (
+          destination is not None and not _bound_operator_inputs(paths, destination)
+        ):
           result = f"unverified_{node.op.split('.')[1]}_input"
     if isinstance(result, str):
       status = result if result in counts else "unknown"

@@ -938,6 +938,96 @@ def test_conditional_arithmetic_matches_full_calls(family, mode):
   assert matrix.expanded_products(model, graph) == clean
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "kernel,fold,history", [(1, False, 3), (2, True, 1), (4, False, 8), (4, True, 5)]
+)
+def test_gemma_compute_replay(mode, kernel, fold, history):
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+  from llm_dag_tracer.causal_inventory import full_model
+
+  cfg = tiny_config("recurrent_gemma")
+  cfg.conv1d_width, cfg.lru_width = kernel, 48
+  cfg.attention_window_size, cfg.num_key_value_heads = 6, 2
+  cfg.block_types = ["recurrent"] if history == 5 else ["recurrent", "attention"]
+  model = full_model(dict(cfg.to_dict(), architectures=["RecurrentGemmaForCausalLM"]))
+  graph = trace_model(
+    cfg,
+    mode=mode,
+    batch_size=2,
+    seq_len=4,
+    cache_len=history,
+    fold_layers=fold,
+    granularity="module" if fold else "aten",
+    enrich=False,
+  )
+  products = matrix.traced_products(graph)
+  assert sum(products.values()) == graph.summary.traced_flops
+  expanded = matrix.expanded_products(model, graph)
+  if mode == "decode":
+    from llm_dag_tracer import verify
+
+    update = next(n for n in graph.nodes if n.op == "aten.add_.Tensor")
+    carry = next(n for n in graph.nodes if n.id == update.inputs[0].source_node_id)
+
+    def charged():
+      return next(r for r in verify.operator_work(graph)["rows"] if r["node_id"] == update.id)[
+        "traced_flops"
+      ]
+
+    assert charged() == 2 * 48
+    for edge in graph.edges[:]:
+      if edge.dst_node in (update.id, carry.id):
+        graph.edges.remove(edge)
+        assert charged() is None
+        graph.edges.append(edge)
+    assert charged() == 2 * 48
+  counts = matrix.operator_audit([("graph", graph)])
+  work = matrix.scalar_work(graph, counts)["explicit_flops"]
+
+  recurrent = cfg.layer_types.count("linear_attention")
+  calls = 1 if fold else recurrent
+  length = 4 if mode == "prefill" else 1
+  channels = 2 * length * 48
+  # X, Y and output each have 64*48 weights. Two gates each use four 12x12 matrices.
+  projections = 3 * channels * 64
+  gates = 2 * channels * 12
+  # Prefill computes the whole padded output before cropping. Decode uses a sum of products.
+  conv = 2 * 48 * (length + kernel - 1) if mode == "prefill" else 0
+  assert expanded["recurrent"] == 2 * recurrent * (projections + gates + conv * kernel)
+  assert products["aten.baddbmm.default"] == 2 * calls * gates
+  assert work["aten.baddbmm.default"] == 2 * recurrent * channels
+  assert work.get("aten.add_.Tensor", 0) == (recurrent * channels if mode == "decode" else 0)
+  kind = "nn.Conv1d" if fold else "aten.conv1d.default"
+  assert products.get(kind, 0) == 2 * calls * conv * kernel
+  assert work.get(kind, 0) == recurrent * conv
+  assert work.get("aten.sum.dim_IntList", 0) == (0 if conv else recurrent * channels * (kernel - 1))
+  assert counts["conditional"]["softplus"]["exp"] == [0, recurrent * 48]
+  assert sum(expanded.values()) == graph.summary.full_flops
+
+  first, second = [n for n in graph.nodes if n.op == "aten.baddbmm.default"][:2]
+  first.flops += 2
+  second.flops -= 2
+  with pytest.raises(ValueError, match=first.id):
+    matrix.traced_products(graph)
+  with pytest.raises(ValueError, match=first.id):
+    matrix.expanded_products(model, graph)
+  first.flops -= 2
+  second.flops += 2
+  edge = next(e for e in graph.edges if e.dst_node == first.id)
+  graph.edges.remove(edge)
+  with pytest.raises(ValueError, match=first.id):
+    matrix.operator_audit([("graph", graph)])
+  with pytest.raises(ValueError):
+    matrix.traced_products(graph)
+  with pytest.raises(ValueError):
+    matrix.expanded_products(model, graph)
+  graph.edges.append(edge)
+  assert matrix.expanded_products(model, graph) == expanded
+
+
 def test_release_control_binding():
   from matrix_controls import bind_control
 

@@ -6570,7 +6570,49 @@ def test_gemma_sparse_uniform_rates(pair, block):
   assert row["status"] == "mismatch" and row["layer"] == 3
 
 
-def gemma_cache(pair, dtype="float32", size=4, heads=4):
+@pytest.mark.parametrize("drop", ["hidden_size", "num_hidden_layers", "num_attention_heads", None])
+@pytest.mark.parametrize("dtype,size", [("float32", 4), ("bfloat16", 2)])
+def test_gemma_sparse_independent_cache(pair, drop, dtype, size):
+  cfg, doc, trace = gemma_cache(pair, dtype, size, heads=10, lru=120, kernel=2)
+  if drop:
+    del cfg[drop]
+
+  def check():
+    return fields((cfg, doc))
+
+  clean = check()
+  cache = trace["cache"]
+  expected = clean["cache_storage"]["expected"]
+  # Three recurrent owners each retain one convolution projection and an FP32 state.
+  assert cache["fixed_state_bytes"] == 3 * 120 * (size + 4)
+  no_depth = drop == "num_hidden_layers"
+  assert expected["fixed_state_bytes"] == (None if no_depth else cache["fixed_state_bytes"])
+  unknown_dim = drop in ("hidden_size", "num_attention_heads")
+  assert expected["per_layer_elems_per_token"] == [0, 0, None if unknown_dim else 64, 0]
+  assert expected["total_bytes_per_token"] == (None if drop else 64 * size)
+  for name in ("cache_input", "cache_output", "cache_storage"):
+    assert clean[name]["status"] == ("unknown" if drop else "match")
+  cache["fixed_state_bytes"] += 1
+  assert check()["cache_storage"]["status"] == ("unknown" if no_depth else "mismatch")
+  cache["fixed_state_bytes"] -= 1
+  for side, index, axis in (
+    ("inputs", 0, 1),
+    ("outputs", 6, 2),
+    ("inputs", 4, 1),
+    ("outputs", 5, 3),
+  ):
+    port = trace[side][index]
+    port["shape"][axis] += 1
+    row = check()["cache_" + side[:-1]]
+    if axis == 3 and unknown_dim:
+      assert row["status"] == "unknown"
+    else:
+      assert row["status"] == "mismatch" and row["tensor"] == port["name"]
+    port["shape"][axis] -= 1
+  assert check() == clean
+
+
+def gemma_cache(pair, dtype="float32", size=4, heads=4, *, lru=None, kernel=4):
   _, doc = pair
   width = 16 * heads
   cfg = {
@@ -6582,6 +6624,11 @@ def gemma_cache(pair, dtype="float32", size=4, heads=4):
     "attention_window_size": 6,
     "block_types": ["recurrent", "recurrent", "attention"],
   }
+  if lru is not None:
+    cfg.update(lru_width=lru)
+    width = lru
+  if kernel != 4:
+    cfg.update(conv1d_width=kernel)
   item = doc["components"][0]
   item["layers"] = [
     {"index": i, "stack": "layers", "type": "sliding_attention" if i == 2 else "linear_attention"}
@@ -6598,7 +6645,7 @@ def gemma_cache(pair, dtype="float32", size=4, heads=4):
       "per_layer_elems_per_token": [0, 0, 64, 0],
       "total_elems_per_token": 64,
       "total_bytes_per_token": 64 * size,
-      "fixed_state_bytes": 3 * width * (3 * size + 4),
+      "fixed_state_bytes": 3 * width * ((kernel - 1) * size + 4),
     },
   )
   for side, prefix in (("inputs", "past_"), ("outputs", "present_")):
@@ -6610,7 +6657,7 @@ def gemma_cache(pair, dtype="float32", size=4, heads=4):
       else:
         trace[side].extend(
           [
-            {"name": prefix + f"conv_{i}", "shape": [2, width, 3], "dtype": dtype},
+            {"name": prefix + f"conv_{i}", "shape": [2, width, kernel - 1], "dtype": dtype},
             {"name": prefix + f"recurrent_{i}", "shape": [2, width], "dtype": "float32"},
           ]
         )

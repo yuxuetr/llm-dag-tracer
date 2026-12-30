@@ -27302,3 +27302,21 @@ the module keeps its previous convolution samples at unchanged
 batch size. Persistent KV lengths remained capped at five. The
 separate width-48, hidden-64, kernel-two cold-start control still
 raised GemmaColdStartError at one token and passed at two.
+
+### T858 results
+
+Run `python tests/check_warnings.py -q tests/test_verify.py tests/test_archive_graphs.py -k 'gemma or cache'`.
+Two new cases initially derived an aggregate from the observed
+layer table alone when the source omitted depth. Both builds then
+passed 89 checks each. Full-stack recurrent bytes now need a
+matching depth, independently of known individual port dimensions.
+
+The grouped control uses three recurrent owners and one attention
+owner. Hidden width is 160, with ten query and two KV heads. Each KV
+step adds 2 × 2 × 16 = 64 elements. Kernel two retains one convolution
+projection per LRU channel. For 120 channels the recurrent total is
+3 × 120 × (element bytes + 4) = 2,880 FP32 or 2,160 BF16 bytes per
+sequence. Missing hidden width or query count leaves fixed storage
+testable. A wrong declared KV axis or tail remains a mismatch even
+when the head width or depth is unknown. The locked full stack can
+independently test aggregate bytes when raw depth is absent.

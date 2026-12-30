@@ -2595,7 +2595,8 @@ def _cache_rows(
     "per_layer_elems_per_token": rates or None,
     "total_elems_per_token": total,
     "total_bytes_per_token": total * size if total is not None and size else None,
-    "fixed_state_bytes": fixed,
+    # Reported owners alone cannot establish a full-stack recurrent total.
+    "fixed_state_bytes": None if count and len(schedule) != depth else fixed,
   }
   origin = f"derived:{family} per-layer growth and fixed states,dtype_bytes"
   row = _row(doc, "cache_storage", path + "/cache", trace.get("cache"), expected, origin, "cache")

@@ -1014,6 +1014,12 @@ dimensions. These comparisons can expose a contradiction even
 without archived graphs. They leave the original trace checks in
 force, including strict failures for missing raw dimensions.
 
+For a recurrent stack, a missing raw depth leaves aggregate fixed
+bytes unresolved even when all reported layers have known widths.
+The reader can still check individual tails, KV heads and per-layer
+growth. With known depth and an explicit LRU width, missing hidden
+width can leave KV growth unknown while fixed bytes remain testable.
+
 For Qwen2-Audio text, request `--require-field effective.hidden_size`
 and `--require-field effective.num_hidden_layers` when the nested Qwen2
 declaration omits both. The locked verifier reads width from the input

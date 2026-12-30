@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P605–P609](#p605p609-design-and-acceptance) — **1/5 tasks complete** (T856–T860).
+[P605–P609](#p605p609-design-and-acceptance) — **2/5 tasks complete** (T856–T860).
 
 [P599–P603](#p599p603-design-and-acceptance) — **5/5 tasks complete** (T850–T854).
 
@@ -5645,9 +5645,9 @@ backend assumptions. Keep synthetic checks out of public coverage.
 
 ## P606 — Separate request reuse from window eviction
 
-**Progress** — **0/1 engine tasks complete** (T857). **P0**
+**Progress** — **1/1 engine tasks complete** (T857). **P0**
 
-- [ ] **T857** *(TODO)* T856. Compare fresh and reused calls on both schedules with a six-token window. Test short, boundary and longer prompts with and without explicit masks. Locate stale state separately from positions and tokens. Retain the cold-start limit.
+- [x] **T857** *(DONE)* T856. Compare fresh and reused calls on both schedules with a six-token window. Test short, boundary and longer prompts with and without explicit masks. Locate stale state separately from positions and tokens. Retain the cold-start limit. — Both builds reproduced 12 stale single-token steps and 84 clean steps. Selected tokens alone missed all 12 differences. [T857](calibration/verification.md#t857-results).
 
 ## P607 — Verify independent sparse cache dimensions
 

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P618–P622](#p618p622-design-and-acceptance) — **0/5 tasks complete** (T869–T873).
+
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
 [P617](#p617--check-attention-settings-in-sparse-references) — **1/1 tasks complete** (T868).
@@ -5769,3 +5771,54 @@ has a bias. Preserve the raw gap and the separate graph checks.
 **Progress** — **1/1 engine tasks complete** (T867). **P1**
 
 - [x] **T867** *(DONE)* T863–T866. Reproduce CPU reports and frozen public and compute matrices on locked and source builds. Check available pins and measured kernel evidence, Rust compatibility, regression membership and remaining unknowns. Do not credit synthetic controls as release evidence. — Both builds passed 4,226 unique Python and 93 Rust tests. Frozen public and compute reports matched T860. All 12 archived reports passed checksum verification. [T867](calibration/verification.md#t867-results).
+
+
+## P618–P622 design and acceptance
+
+On 9f741f4 both T867 builds still accept a zeroed FP32 frequency
+table or an attention output bias borrowed from another layer's
+normalization as a matching effective cache input. They also accept
+a floating-point window equal to the integer setting. Reuse the
+independent default RoPE formula and the full model's parameter
+ownership check. Meta buffers establish layout only. Keep the raw
+declaration, framework comparison and graph observations separate.
+
+Follow the [T867 priorities](calibration/verification.md#priorities-after-t867)
+on the same two offline builds. Head widths 10 and 14 need six and
+eight rotated channels respectively. Check the actual rounded buffers
+and untouched suffix before interpreting FP64 drift. For staggered
+stops keep the original seed, masks and prefix references. With the
+second prompt ending in 116 the attention-first schedule reaches EOS
+83 on call two. The recurrent-first suffix 113, 23, 68 reaches EOS 11
+on call two. Replay both row orders. No new protocols, downloads or
+release credit for synthetic inputs.
+
+## P618 — Verify original and active rotary tables
+
+**Progress** — **0/1 engine tasks complete** (T869). **P0**
+
+- [ ] **T869** *(TODO)* T867. Check both independent tables in sparse references and complete prefill and decode captures. Reject missing, aliased, corrupted and same-size wrong-denominator tables. Preserve clean and meta-only controls.
+
+## P619 — Verify attention parameter ownership and settings
+
+**Progress** — **0/1 engine tasks complete** (T870). **P0**
+
+- [ ] **T870** *(TODO)* T869. Reject same-shape attention aliases outside the projection set and non-integer window or head settings. Keep legitimate embedding ties. Verify raw gaps and restore the original effective result.
+
+## P620 — Replay odd grids in reduced precision
+
+**Progress** — **0/1 engine tasks complete** (T871). **P0**
+
+- [ ] **T871** *(TODO)* T869. Extend T838 to the T861 grid in FP16 and BF16. Check frequency rounding, rotated prefix, untouched suffix, SDPA and retained KV. Report local and full-prefix drift separately and reject single faults.
+
+## P621 — Check staggered EOS on successive calls
+
+**Progress** — **0/1 engine tasks complete** (T872). **P0**
+
+- [ ] **T872** *(TODO)* T863. Verify two-call completion in both layer schedules and row orders. Replay scores, tokens, positions, cache and live-row logits. Challenge a changed final decision, incomplete histories, truncation and extra calls.
+
+## P622 — Reconcile offline evidence and release coverage
+
+**Progress** — **0/1 engine tasks complete** (T873). **P1**
+
+- [ ] **T873** *(TODO)* T869–T872. Reproduce numerical and public matrices on locked and source builds. Check available pins, measured costs, prior report compatibility, CLI controls and complete regression membership. Retain unresolved cells without independent evidence.

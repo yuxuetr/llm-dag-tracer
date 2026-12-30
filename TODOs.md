@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P555](#p555--reject-inconsistent-in-place-clipping) — **0/1 tasks complete** (T806).
+
 [P551–P554](#p551p554-design-and-acceptance) — **4/4 tasks complete** (T802–T805).
 
 [T805 results](calibration/verification.md#t805-results) — Three inference links and nine
@@ -5016,6 +5018,21 @@ can independently distinguish the inputs.
 **Progress** — **1/1 engine tasks complete** (T805). **P1**
 
 - [x] **T805** *(DONE)* T803–T804. Replay both the original and regenerated matrices. Challenge null, types, identities, graph profiles and evidence. Compare every pointer and unaffected release, publish counts and prioritize remaining gaps. — 291 pointers agree, 5,268 edits rejected per build. 18 inputs remain across 14 releases. [T805](calibration/verification.md#t805-results).
+
+## P555 — Reject inconsistent in-place clipping
+
+**Progress** — **0/1 engine tasks complete** (T806). **P0**
+
+At T805 on both builds, replacing all three view inputs with the
+pre-clamp tensors while retaining the in-place writes let an
+unclipped model pass attention_geometry. Direct check_paths also
+accepted matching reversed limits with a negative caller argument.
+The pinned paths are unaffected. Move the existing clamp count into
+the shared path check and enforce the scalar domain there. Keep
+per-port validation for order and data flow. An in-place write can
+affect the input even when its return value has no consumers.
+
+- [ ] **T806** *(TODO)* T805. Reject bypassed in-place writes and invalid standalone bounds in both modes on both families. Preserve valid clipped and unclipped layouts and replay affected pinned observations on both builds.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

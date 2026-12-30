@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P612–P616](#p612p616-design-and-acceptance) — **4/5 tasks complete** (T863–T867).
 
+[P617](#p617--check-attention-settings-in-sparse-references) — **0/1 tasks complete** (T868).
+
 [P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
 [P610](#p610--check-odd-partial-rotary-dimensions) — **1/1 tasks complete** (T861).
@@ -5748,6 +5750,19 @@ independent and make no protocol or external model changes.
 **Progress** — **1/1 engine tasks complete** (T866). **P0**
 
 - [x] **T866** *(DONE)* T860. Verify full-depth input, gate and output projections, convolution bias and ownership for grouped sparse and complete captures. Challenge dimensions, missing parameters and shared modules or parameters. Retain raw gaps and restore clean results. — Both builds passed 87 focused checks. All 18 sparse edits and four new edits across four complete captures were detected and reversible. [T866](calibration/verification.md#t866-results).
+
+## P617 — Check attention settings in sparse references
+
+**Progress** — **0/1 engine tasks complete** (T868). **P0**
+
+Run before T867. At faa6b11 the T866 sparse reference still accepts
+an absent attention output bias, the wrong KV bias setting, a changed
+hidden size, disabled causality or a different window in layer 2.
+Check the original attention projections in the existing framework
+comparison. Q, K and V follow attention_bias while the output always
+has a bias. Preserve the raw gap and the separate graph checks.
+
+- [ ] **T868** *(TODO)* T866. Verify both bias modes, dimensions, ownership, window and causality with grouped KV. Reject one change at a time and replay the original evidence after restoration.
 
 ## P616 — Reconcile offline evidence and regression
 

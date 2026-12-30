@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P626–P629](#p626p629-design-and-acceptance) — **3/4 tasks complete** (T877–T880).
 
+[P630](#p630--reject-duplicate-expert-declarations) — **0/1 tasks complete** (T881).
+
 [P618–P622](#p618p622-design-and-acceptance) — **5/5 tasks complete** (T869–T873).
 
 [P623](#p623--recheck-compute-coverage-and-mac-evidence) — **1/1 tasks complete** (T874).
@@ -5912,6 +5914,17 @@ release, fixtures and synthetic controls outside its denominator.
 **Progress** — **1/1 engine tasks complete** (T879). **P0**
 
 - [x] **T879** *(DONE)* T873. Add unfiltered native replay to the matrix reader. Bind the pinned worklist, graph pair, versions, config bytes and independent archive inputs. Regenerate all native cells and compare by identity. Detect balanced parameter edits, coordinated trace and cache edits, missing rows, changed metadata and unknown promotions. — Both builds reproduced all 5,995 native cells in T873 and localized 832 changes. T773 retained the single T787 source difference. [T879](calibration/verification.md#t879-results).
+
+## P630 — Reject duplicate expert declarations
+
+**Progress** — **0/1 engine tasks complete** (T881). **P0**
+
+Run before T880. A second expert row marked inapplicable bypassed
+the filtered active count check on both builds. All 72 routed and
+204 dense queries accepted the duplicate. Check uniqueness before
+ignoring inapplicable rows. Keep unique parameter queries independent.
+
+- [ ] **T881** *(TODO)* T878. Reject duplicate expert counts and top-k rows in either order even when one row is inapplicable. Recheck clean and restored active counts.
 
 ## P629 — Reconcile replay and coverage
 

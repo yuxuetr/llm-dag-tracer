@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P556–P560](#p556p560-design-and-acceptance) — **2/5 tasks complete** (T807–T811).
+[P556–P560](#p556p560-design-and-acceptance) — **3/5 tasks complete** (T807–T811).
 
 [P555](#p555--reject-inconsistent-in-place-clipping) — **1/1 tasks complete** (T806).
 
@@ -5068,9 +5068,9 @@ Use existing offline audits and leave GraphIR and Model Evidence unchanged.
 
 ## P558 — Check the V3.2 scale converter
 
-**Progress** — **0/1 engine tasks complete** (T809). **P1**
+**Progress** — **1/1 engine tasks complete** (T809). **P1**
 
-- [ ] **T809** *(TODO)* T808. Check UE8M0 and float scales, E4M3 values and reconstruction against independent tile expectations. Include signs, zeros, a boundary and an incomplete tile. Report only synthetic conversion and retain the actual header dtype.
+- [x] **T809** *(DONE)* T808. Check UE8M0 and float scales, E4M3 values and reconstruction against independent tile expectations. Include signs, zeros, a boundary and an incomplete tile. Report only synthetic conversion and retain the actual header dtype. — Both builds matched six synthetic tile controls and retained the F32 header observation. [T809](calibration/verification.md#t809-results).
 
 ## P559 — Separate release declarations from sharding decisions
 

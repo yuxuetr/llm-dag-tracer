@@ -7,6 +7,8 @@ generative model verification, then completeness and breadth.
 
 [P623](#p623--recheck-compute-coverage-and-mac-evidence) — **1/1 tasks complete** (T874).
 
+[P624](#p624--verify-activation-byte-totals) — **0/1 tasks complete** (T875).
+
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
 [P617](#p617--check-attention-settings-in-sparse-references) — **1/1 tasks complete** (T868).
@@ -5834,6 +5836,20 @@ read. Preserve partial and unknown classifications, legacy reports
 and the distinction between a correct label and complete work.
 
 - [x] **T874** *(DONE)* T872. Challenge filtered coverage, MAC and product queries with matching but contradictory values, changed provenance and missing evidence. Check original and restored reports on both builds. — Each tested matrix retained 276 valid queries and rejected 1,380 edited conventions and 108 opaque-site promotions. [T874](calibration/verification.md#t874-results).
+
+## P624 — Verify activation byte totals
+
+**Progress** — **0/1 engine tasks complete** (T875). **P0**
+
+Run before T873. In the T874 experiment each build still accepted
+1,104 edits to 276 verified activation byte counts. GraphIR uses
+unsigned 64-bit integers and each original operator appears at
+least once. Reuse T874's summary evidence checks for both byte
+counters. Enforce the lower bound when both values are verified.
+Missing repeats can leave expansion unknown while traced bytes
+remain useful. Keep this separate from complete FLOPs coverage.
+
+- [ ] **T875** *(TODO)* T874. Check typed byte values and same-trace totals. Reject negative, boolean, overflowing, inverted or unbacked claims. Preserve independent measurements, historical queries and adjacent profiles.
 
 ## P622 — Reconcile offline evidence and release coverage
 

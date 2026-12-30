@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P618–P622](#p618p622-design-and-acceptance) — **3/5 tasks complete** (T869–T873).
+[P618–P622](#p618p622-design-and-acceptance) — **4/5 tasks complete** (T869–T873).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5813,9 +5813,9 @@ release credit for synthetic inputs.
 
 ## P621 — Check staggered EOS on successive calls
 
-**Progress** — **0/1 engine tasks complete** (T872). **P0**
+**Progress** — **1/1 engine tasks complete** (T872). **P0**
 
-- [ ] **T872** *(TODO)* T863. Verify two-call completion in both layer schedules and row orders. Replay scores, tokens, positions, cache and live-row logits. Challenge a changed final decision, incomplete histories, truncation and extra calls.
+- [x] **T872** *(DONE)* T863. Verify two-call completion in both layer schedules and row orders. Replay scores, tokens, positions, cache and live-row logits. Challenge a changed final decision, incomplete histories, truncation and extra calls. — Both builds passed 69 cases. All 64 histories, eight batched logits and four isolated replays met the FP32 threshold. [T872](calibration/verification.md#t872-results).
 
 ## P622 — Reconcile offline evidence and release coverage
 

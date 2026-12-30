@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P568–P572](#p568p572-design-and-acceptance) — **3/5 tasks complete** (T819–T823).
+[P568–P572](#p568p572-design-and-acceptance) — **4/5 tasks complete** (T819–T823).
 
 [P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **1/1 tasks complete** (T818).
 
@@ -5220,9 +5220,9 @@ until a changed implementation or independent observations are available.
 
 ## P571 — Separate padding and precision effects from export errors
 
-**Progress** — **0/1 engine tasks complete** (T822). **P1**
+**Progress** — **1/1 engine tasks complete** (T822). **P1**
 
-- [ ] **T822** *(TODO)* T821. Compare FP32, FP16 and BF16 CPU exports with same-path native outputs and all states. Audit each temporal block against the scan. Measure default versus explicit positions, fresh prefixes, unpadded rows and a masked token substitution independently.
+- [x] **T822** *(DONE)* T821. Compare FP32, FP16 and BF16 CPU exports with same-path native outputs and all states. Audit each temporal block against the scan. Measure default versus explicit positions, fresh prefixes, unpadded rows and a masked token substitution independently. — 114 same-path comparisons agreed per build. Reported 222 separate drift measurements. [T822](calibration/verification.md#t822-results).
 
 ## P572 — Reconcile both builds and publish the measurement limits
 

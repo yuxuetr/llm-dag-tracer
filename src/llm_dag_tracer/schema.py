@@ -235,6 +235,36 @@ def check_smollm3_schedule(data: dict, cls: type, prefix: str) -> None:
     raise ValueError(f"Sliding attention conflicts with {prefix}use_sliding_window")
 
 
+def check_recurrent_gemma_groups(data: dict, cls: type, prefix: str = "") -> None:
+  """Only executed blocks need divisible gate or attention groups."""
+  from huggingface_hub.errors import StrictDataclassError
+
+  depth = data.get("num_hidden_layers", cls.num_hidden_layers)
+  heads = data.get("num_attention_heads", cls.num_attention_heads)
+  if type(depth) is not int or not 0 < depth <= 100_000:
+    raise ValueError(f"Invalid {prefix}num_hidden_layers")
+  if type(heads) is not int or heads < 1:
+    raise ValueError(f"Invalid {prefix}num_attention_heads")
+  # The official schedule can truncate a long stack even with a valid pattern.
+  pattern = data.get("block_types", cls.block_types)
+  try:
+    active = cls(num_hidden_layers=depth, block_types=pattern).layer_types
+  except (StrictDataclassError, ValueError) as exc:
+    raise ValueError(f"Invalid {prefix}block_types for {depth} layers") from exc
+  if len(active) != depth:
+    raise ValueError(f"Incomplete {prefix}block_types for {depth} layers")
+  if "linear_attention" in active:
+    width = data.get("lru_width")
+    if width is None:
+      width = data.get("hidden_size", cls.hidden_size)
+    if type(width) is not int or width < 1 or width % heads:
+      raise ValueError(f"{prefix}lru_width={width!r} must be a multiple of num_attention_heads")
+  if "sliding_attention" in active:
+    kv = data.get("num_key_value_heads")
+    if kv is not None and (type(kv) is not int or kv < 1 or heads % kv):
+      raise ValueError(f"{prefix}num_key_value_heads={kv!r} must divide num_attention_heads")
+
+
 def check_falcon_layout(data: dict, prefix: str = "") -> None:
   for key in ("new_decoder_architecture", "parallel_attn", "alibi"):
     if data.get(key) is not None and type(data[key]) is not bool:

@@ -6502,3 +6502,64 @@ def test_recurrent_gemma_raw_cache_dimensions(pair, key, bad):
     fields((cfg, pair[1]))
   with pytest.raises(ValueError, match=key):
     load_config_json(json.dumps(cfg))
+
+
+@pytest.mark.parametrize(
+  "edit,key",
+  [
+    ({"lru_width": 63}, "lru_width"),
+    ({"hidden_size": 63, "lru_width": None}, "lru_width"),
+    ({"num_key_value_heads": 3}, "num_key_value_heads"),
+    ({"num_attention_heads": 0}, "num_attention_heads"),
+    ({"num_hidden_layers": 301}, "block_types"),
+  ],
+)
+def test_recurrent_gemma_invalid_groups(pair, edit, key):
+  import transformers as tf
+
+  from llm_dag_tracer.meta_loader import load_config, load_config_json, prepare_meta_model
+
+  raw = {"model_type": "recurrent_gemma", "hidden_size": 64, "num_attention_heads": 4, **edit}
+  with pytest.raises(ValueError, match=key):
+    fields((raw, pair[1]))
+  with pytest.raises(ValueError, match=key):
+    load_config_json(json.dumps(raw))
+  if key not in ("num_attention_heads", "block_types"):
+    cfg = tf.RecurrentGemmaConfig.from_dict(raw)
+    with pytest.raises(ValueError, match=key):
+      load_config(cfg)
+    with pytest.raises(ValueError, match=key):
+      prepare_meta_model(cfg)
+
+
+def test_recurrent_gemma_groups_only_for_active_blocks():
+  import torch
+  import transformers as tf
+
+  from llm_dag_tracer.meta_loader import load_config_json
+
+  raw = {
+    "model_type": "recurrent_gemma",
+    "hidden_size": 64,
+    "lru_width": 48,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "intermediate_size": 128,
+    "vocab_size": 128,
+    "num_hidden_layers": 3,
+  }
+  with torch.no_grad(), torch.random.fork_rng(devices=[]):
+    for changes in (
+      {},
+      {"num_hidden_layers": 2, "num_key_value_heads": 3},
+      {"num_hidden_layers": 1, "block_types": ["attention", "recurrent"], "lru_width": 63},
+    ):
+      data = {**raw, **changes}
+      cfg, _ = load_config_json(json.dumps(data))
+      fields((data, {"components": [{"id": "text"}], "evidence": {}}))
+      model = tf.AutoModelForCausalLM.from_config(cfg).eval()
+      assert model(torch.ones((2, 4), dtype=torch.long), use_cache=False).logits.shape == (
+        2,
+        4,
+        128,
+      )

@@ -25945,3 +25945,25 @@ selection. Ruff and Pyright passed for src and tests in both builds.
    backend version before replacing any unknown selection cost.
    Deployment topology and input-dependent FP8 execution still
    require the evidence described in [T811](#t811-results).
+
+### T819 results
+
+Python 3.12.9 and PyTorch 2.15.0 with Transformers 5.26.0 and
+5.28.0.dev0 (local source 810061e9e7a4f93ba6278e33b05e996a84d1a4e8)
+gave the same result offline. The T815 model with lru_width=63 passed
+loading and comparison. Native prefill on two rows of four tokens
+then tried to reshape 504 values to [8,4,15]. At width 48, prefill
+worked. Native one-token initialization with that width still tries
+to concatenate 64 and 48 channels. This last limitation belongs to
+the native empty cache path. It does not rule out a correctly sized
+supplied history.
+
+Use `python -m pytest -q tests/test_verify.py tests/test_config.py tests/test_meta_loader.py -k recurrent_gemma`.
+Four new cases first failed in the reader. All 22 selected tests then
+passed per build. Raw comparison, JSON ingestion and in-memory configs
+check the effective schedule, widths and group counts. The framework
+rejects a 301-layer default pattern at construction. The reader now
+rejects it too. Native CPU controls exercised a 48-channel mixed stack,
+two recurrent layers with inactive KV grouping, and a single attention
+layer with an unused 63-channel RG-LRU declaration. Ruff and Pyright
+passed on the changed files.

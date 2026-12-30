@@ -27,6 +27,7 @@ from llm_dag_tracer.schema import (
   TensorSpec,
   _mapping_token_prefix,
   check_config_scalars,
+  check_recurrent_gemma_groups,
   check_smollm3_schedule,
   check_zamba_schedule,
   declared_label_count,
@@ -387,6 +388,8 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   architecture = item.get("architecture", {})
   scope, prefix = _config_scope(config, component)
   check_config_scalars(scope, prefix + "/")
+  if scope.get("model_type") == "recurrent_gemma":
+    check_recurrent_gemma_groups(scope, CONFIG_MAPPING["recurrent_gemma"], prefix + "/")
   if scope.get("model_type") == "smollm3":
     check_smollm3_schedule(scope, CONFIG_MAPPING["smollm3"], prefix + "/")
   if scope.get("model_type") == "zamba":

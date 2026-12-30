@@ -77,6 +77,7 @@ from llm_dag_tracer.schema import (
   check_generation_count,
   check_granite_position,
   check_qkv_clip,
+  check_recurrent_gemma_groups,
   check_smollm3_schedule,
   check_zamba_schedule,
   declared_label_count,
@@ -476,6 +477,10 @@ def _routing_keys(cls: type | None, candidates: tuple[str, ...]) -> tuple[str, .
 
 
 def _check_effective_config(config: PretrainedConfig) -> None:
+  if config.model_type == "recurrent_gemma":
+    data = config.to_dict()
+    check_config_scalars(data)
+    check_recurrent_gemma_groups(data, type(config))
   if config.model_type == "falcon":
     check_falcon_layout(vars(config))
   if hasattr(config, "clip_qkv"):
@@ -624,6 +629,8 @@ _TEXT_CONFIG_KEYS = ("text_config", "language_config", "llm_config")
 def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
   _check_dimensions(data, cls, prefix)
   check_config_scalars(data, prefix)
+  if cls is not None and cls.model_type == "recurrent_gemma":
+    check_recurrent_gemma_groups(data, cls, prefix)
   names = _iter_mapping_class_names(data.get("architectures"))
   if any(name.endswith("ForSequenceClassification") for name in names):
     declared_label_count(data, prefix)

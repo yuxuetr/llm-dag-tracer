@@ -1987,6 +1987,12 @@ def _gemma_attention_fields(stack, cfg) -> dict:
     if (
       not 0 < kv <= heads
       or heads % kv
+      or attn.hidden_size != cfg.hidden_size
+      or attn.is_causal is not True
+      or type(cfg.sliding_window) is not int
+      or cfg.sliding_window <= 0
+      or attn.sliding_window != cfg.sliding_window
+      or type(cfg.attention_bias) is not bool
       or attn.scaling != dim**-0.5
       or attn.layer_idx != i
       or attn.num_attention_heads != heads
@@ -2012,14 +2018,18 @@ def _gemma_attention_fields(stack, cfg) -> dict:
       shape = (count * dim, cfg.hidden_size)
       if role == "o_proj":
         shape = shape[::-1]
-      if (
-        type(proj) is not torch.nn.Linear
-        or tuple(proj.weight.shape) != shape
-        or (proj.out_features, proj.in_features) != shape
-        or proj.weight in owners
-      ):
+      if type(proj) is not torch.nn.Linear or (proj.out_features, proj.in_features) != shape:
         raise ValueError(f"layer {i}: wrong RecurrentGemma {role}")
-      owners.add(proj.weight)
+      expected: dict[str, tuple[int, ...]] = {"weight": shape}
+      if role == "o_proj" or cfg.attention_bias:
+        expected["bias"] = shape[:1]
+      tensors = dict(proj.named_parameters(remove_duplicate=False))
+      if tensors.keys() != expected.keys():
+        raise ValueError(f"layer {i}: wrong RecurrentGemma {role} parameters")
+      for name, param in tensors.items():
+        if param.shape != expected[name] or param in owners:
+          raise ValueError(f"layer {i}: wrong RecurrentGemma {role}.{name}")
+        owners.add(param)
   if not owners:
     return {}
   return {

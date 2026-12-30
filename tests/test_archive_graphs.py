@@ -756,3 +756,51 @@ def test_gemma_grouped_projection_owners():
     setattr(owner, key, saved)
     assert verify._effective_causal_rows(model, doc, declarations) == clean
     assert verify.recurrent_geometry(model, graph) == "recurrent_gemma_state"
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_gemma_sparse_attention_settings(biased):
+  import torch
+
+  from llm_dag_tracer.causal_inventory import full_model
+
+  raw, doc, _, _ = gemma_capture(
+    drop="num_attention_heads",
+    lru_width=120,
+    conv1d_width=2,
+    num_key_value_heads=2,
+    head_dim=12,
+    attention_bias=biased,
+    attention_window_size=6,
+  )
+  cfg = json.loads(raw)
+  model = full_model(cfg)
+  declarations = verify.compare_config(cfg, doc, "text")
+  attn = model.model.layers[2].temporal_block
+  clean = verify._effective_causal_rows(model, doc, declarations)
+  assert next(r for r in clean if r["field"] == "effective.cache_input")["status"] == "match"
+  assert (
+    sum(p.numel() for p in attn.parameters()) == 160 * (120 + 24 + 24 + 120) + 160 + biased * 168
+  )
+  extra = torch.nn.Parameter(torch.empty(24, device="meta"))
+  for owner, key, bad in (
+    (attn, "hidden_size", 120),
+    (attn, "sliding_window", 7),
+    (attn, "is_causal", False),
+    (attn.o_proj, "bias", None),
+    (attn.o_proj, "bias", extra),
+    (attn.q_proj, "bias", None if biased else torch.nn.Parameter(torch.empty(120, device="meta"))),
+    (attn.k_proj, "bias", None if biased else extra),
+    (attn.v_proj, "bias", attn.k_proj.bias if biased else extra),
+    (attn.k_proj, "weight", None),
+  ):
+    saved = getattr(owner, key)
+    setattr(owner, key, bad)
+    with pytest.raises(ValueError, match="layer 2"):
+      verify.compare_framework_fields(model, doc, "text")
+    rows = {r["field"]: r for r in verify._effective_causal_rows(model, doc, declarations)}
+    assert rows["effective.num_attention_heads"]["status"] == "unsupported"
+    assert "effective.cache_input" not in rows
+    setattr(owner, key, saved)
+    assert verify._effective_causal_rows(model, doc, declarations) == clean
+  assert verify.compare_config(cfg, doc, "text") == declarations

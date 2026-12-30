@@ -27586,3 +27586,22 @@ The missing raw query count stayed unknown. The complete captures
 also detected four additional edits in both modes with and without
 folding. Both builds passed 87 focused checks across the archive,
 recurrent, verifier, matrix and cache profile tests.
+
+### T868 results
+
+At faa6b11, changing layer 2 in a sparse grouped reference could
+leave `effective.cache_input` matching. The original module now
+has to preserve causality, hidden size and the configured window.
+The Q, K and V biases follow `attention_bias`. The output always
+uses a bias. Require distinct weights and biases across the
+attention projections, including all original layers.
+
+Run `test_gemma_sparse_attention_settings` in
+`tests/test_archive_graphs.py`. With ten default query heads,
+two KV heads, head width 12 and hidden size 160, the four matrices
+contain `160 * (120 + 24 + 24 + 120)` weights. The output adds 160
+elements and enabled QKV biases add 168, giving 46,240 or 46,408
+parameters. All nine edits in each mode blocked the effective
+cache comparison. Restoring each module restored the comparison.
+Raw declarations stayed unchanged. Both T863 builds passed all
+89 focused Gemma checks across the five [T866](#t866-results) files.

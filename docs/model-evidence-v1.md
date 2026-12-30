@@ -1034,6 +1034,12 @@ framework comparison, including cache dimensions that depend on
 framework defaults. The raw declaration remains independently
 testable. See the [projection controls](../calibration/verification.md#t866-results).
 
+For sliding attention the original module must be causal and agree
+with the configured window and hidden size. Query, key and value
+projections follow `attention_bias`. The output projection always
+has a hidden-size bias. The [sparse attention checks](../calibration/verification.md#t868-results)
+verify these parameters even without archived graphs.
+
 For RecurrentGemma's default partial rotary embedding, let
 `d = int(head_dim * partial_rotary_factor)`. Frequencies use the
 even indices below `d` divided by `d`. The physical prefix spans

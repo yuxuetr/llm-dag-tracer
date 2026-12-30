@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P573–P577](#p573p577-design-and-acceptance) — **1/5 tasks complete** (T824–T828).
+[P573–P577](#p573p577-design-and-acceptance) — **2/5 tasks complete** (T824–T828).
 
 [P568–P572](#p568p572-design-and-acceptance) — **5/5 tasks complete** (T819–T823).
 
@@ -5258,9 +5258,9 @@ per comparison. Leave the T818 external evidence requirements intact.
 
 ## P574 — Verify each original temporal owner
 
-**Progress** — **0/1 engine tasks complete** (T825). **P0**
+**Progress** — **1/1 engine tasks complete** (T825). **P0**
 
-- [ ] **T825** *(TODO)* T824. Bind the observed path to the full model schedule, recurrent widths, head groups and kernel. Reject missing representatives, wrong original modules and malformed mappings. Keep attention-only and prefill cases separate.
+- [x] **T825** *(DONE)* T824. Bind the observed path to the full model schedule, recurrent widths, head groups and kernel. Reject missing representatives, wrong original modules and malformed mappings. Keep attention-only and prefill cases separate. — Seven tests and six full-model comparisons passed per build. [T825](calibration/verification.md#t825-results).
 
 ## P575 — Locate lower precision drift in the recurrent scan
 

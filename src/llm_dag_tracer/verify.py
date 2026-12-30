@@ -3604,6 +3604,48 @@ def _mamba_states(model, graph: GraphIR) -> None:
       raise ValueError(f"unexpected or duplicate Mamba {side} state")
 
 
+def _recurrent_gemma_owners(model, graph: GraphIR) -> bool:
+  cfg = model.config
+  layers = model.model.layers
+  schedule = cfg.layer_types
+  if (
+    graph.model.layer_types != schedule
+    or len(layers) != len(schedule)
+    or graph.model.num_attention_heads != cfg.num_attention_heads
+    or graph.model.hidden_size != cfg.hidden_size
+    or graph.model.activation != cfg.hidden_activation
+  ):
+    raise ValueError("wrong RecurrentGemma schedule or dimensions")
+  width, heads, kernel = cfg.lru_width, cfg.num_attention_heads, cfg.conv1d_width
+  owners = set()
+  for i, (layer, kind) in enumerate(zip(layers, schedule, strict=True)):
+    block = getattr(layer, "temporal_block", None)
+    lru = getattr(block, "rg_lru", None)
+    if kind == "sliding_attention":
+      if lru is not None or getattr(block, "layer_idx", None) != i:
+        raise ValueError(f"layer {i}: wrong RecurrentGemma attention owner")
+      continue
+    conv = getattr(block, "conv_1d", None)
+    if (
+      lru is None
+      or conv is None
+      or lru in owners
+      or conv in owners
+      or getattr(block, "lru_width", None) != width
+      or getattr(block, "conv1d_width", None) != kernel
+      or conv.groups != width
+      or list(conv.weight.shape) != [width, 1, kernel]
+      or lru.num_attention_heads != heads
+      or lru.block_width * heads != width
+      or list(lru.recurrent_param.shape) != [width]
+    ):
+      raise ValueError(f"layer {i}: wrong RecurrentGemma convolution or RG-LRU owner")
+    owners.update((lru, conv))
+  # Compare each original parameter layout with the actual representative.
+  layer_structure(model, graph)
+  return bool(owners)
+
+
 def recurrent_geometry(model, graph: GraphIR) -> str | None:
   """Check effective state widths and each full-depth owner before scoring recurrent paths."""
   cfg = model.config
@@ -3643,8 +3685,12 @@ def recurrent_geometry(model, graph: GraphIR) -> str | None:
       raise ValueError(f"{graph.trace.mode} hybrid handoff: {exc}") from exc
   if not selective and family != "rwkv" and graph.trace.mode != "decode":
     return None
-  if selective or family in ("zamba", "rwkv"):
-    if selective:
+  if selective or family in ("zamba", "rwkv", "recurrent_gemma"):
+    if family == "recurrent_gemma":
+      if not _recurrent_gemma_owners(model, graph):
+        return None
+      path = "recurrent_gemma_state"
+    elif selective:
       _mamba_states(model, graph)
       try:
         _Paths(graph).selective_residuals(cfg)

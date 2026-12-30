@@ -26156,3 +26156,22 @@ accepted 20 structural substitutions of equivalent position views
 or complement masks. Tests now require the observed per-owner view
 and the two separate complements. A different compiler lowering may
 need a new check. A graph mismatch alone cannot prove numeric drift.
+
+### T825 results
+
+Run `python tests/check_warnings.py -q tests/test_recurrent_fields.py tests/test_verification_matrix.py tests/test_semantics.py -k 'gemma or required_profiles'`.
+Three failures preceded the change. All seven selected tests and
+Pyright passed per build. Ruff passed. On each of the six T824 graphs
+instantiate the same full config with `AutoModelForCausalLM.from_config`
+under `torch.device("meta")`. All six returned `recurrent_gemma_state`
+from `verify.recurrent_geometry(model, graph)` in each environment.
+
+The graph check requires all original indices exactly once and the
+configured order of representatives. The framework check also uses
+`layer_structure` for the complete parameter layout. It checks live
+temporal ownership and groups even on folded-away layers. Tests edit
+the fourth layer's convolution, gate geometry and ownership, alter
+the config and graph separately, remove mappings and remove a tail
+edge. No recurrent path is awarded to attention-only stacks or
+logits-only prefill. The matrix reader requires only decode profiles
+for this path. Existing evidence documents have no new required fields.

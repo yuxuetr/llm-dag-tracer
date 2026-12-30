@@ -1272,6 +1272,11 @@ def test_required_profiles_follow_the_public_requests():
   check = matrix._row(doc, "cache_kind", "/trace", "kv", "kv", "graph", "layout")
   rows.append(matrix.cell(doc, "text", "cache", [check], profile=decode["profile"]))
   assert not view(data, model="org/a", require_field=["cache.cache_kind"])["failures"]
+  from matrix_report import required_profiles
+
+  key = "paths.recurrent_gemma_state"
+  assert required_profiles(case, key, {}) == [decode["profile"]]
+  assert required_profiles(case, key, {"mode": "prefill"}) == []
 
 
 def rwkv_shape_matrix():

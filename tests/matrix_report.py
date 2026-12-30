@@ -272,7 +272,15 @@ def required_profiles(case: dict, key: str, profile: dict) -> list[dict] | None:
   if group in ("trace", "compute", "paths", "cache"):
     decode_only = group == "cache" or (
       group == "paths"
-      and field in ("short_conv", "grouped_state", "delta_state", "rwkv_state", "zamba_state")
+      and field
+      in (
+        "short_conv",
+        "grouped_state",
+        "delta_state",
+        "rwkv_state",
+        "zamba_state",
+        "recurrent_gemma_state",
+      )
     )
     # Dtype filters must not hide a deleted request or its missing dtype evidence.
     filters = {k: v for k, v in profile.items() if k != "dtype"}

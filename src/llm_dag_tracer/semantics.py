@@ -3620,6 +3620,38 @@ class _Paths:
     ):
       raise ValueError("rwkv.blocks.0.pre_ln")
 
+  def recurrent_gemma(self) -> str:
+    """Account for every layer before scoring the traced recurrent subset."""
+    folding, kinds = self.graph.layer_folding, self.model.layer_types
+    if self.trace.mode != "decode" or not kinds or not folding.mappings:
+      return "unsupported"
+    groups: dict[int, list[int]] = {}
+    ranks = {}
+    for i, kind in enumerate(kinds):
+      owner = ranks.setdefault(kind, len(ranks)) if folding.folded else i
+      groups.setdefault(owner, []).append(i)
+    if (
+      folding.original_num_layers != len(kinds)
+      or self.model.num_hidden_layers != len(kinds)
+      or self.depth != len(groups)
+      or sorted(m.traced_layer_idx for m in folding.mappings) != list(groups)
+    ):
+      return "mismatch"
+    active = []
+    for m in folding.mappings:
+      indices = groups[m.traced_layer_idx]
+      kind = kinds[indices[0]]
+      if (
+        kind not in ("linear_attention", "sliding_attention")
+        or m.archetype != kind + "|dense"
+        or m.original_layer_indices != indices
+        or m.repeat_count != len(indices)
+      ):
+        return "mismatch"
+      if kind == "linear_attention":
+        active.append(m.traced_layer_idx)
+    return _status(self.recurrent_gemma_state(i) for i in active)
+
   def recurrent_gemma_state(self, i: int) -> bool | None:
     """Follow one decode from both histories to the saved states and the temporal read."""
     src, one, pair = self.source, self.unary, self.binary
@@ -6675,9 +6707,5 @@ def check_paths(
     "qkv_rope": qkv_status,
   }
   if family == "recurrent_gemma":
-    results["recurrent_gemma_state"] = _status(
-      paths.recurrent_gemma_state(m.traced_layer_idx)
-      for m in graph.layer_folding.mappings
-      if graph.trace.mode == "decode" and m.archetype.startswith("linear_attention|")
-    )
+    results["recurrent_gemma_state"] = paths.recurrent_gemma()
   return results

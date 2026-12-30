@@ -9,7 +9,7 @@ generative model verification, then completeness and breadth.
 
 [P624](#p624--verify-activation-byte-totals) — **1/1 tasks complete** (T875).
 
-[P625](#p625--bind-public-compute-to-the-captured-trace) — **0/1 tasks complete** (T876).
+[P625](#p625--bind-public-compute-to-the-captured-trace) — **1/1 tasks complete** (T876).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5855,7 +5855,7 @@ remain useful. Keep this separate from complete FLOPs coverage.
 
 ## P625 — Bind public compute to the captured trace
 
-**Progress** — **0/1 engine tasks complete** (T876). **P0**
+**Progress** — **1/1 engine tasks complete** (T876). **P0**
 
 Run before T873. At 3e7e12e swapping the prefill and decode pointers
 on coverage or FLOPs per MAC passes all 276 public queries per build.
@@ -5865,7 +5865,7 @@ trace.folded observation to anchor the pointer and repeat policy.
 The 138 public requests have this observation. The separate reference
 cohorts do not. Preserve their existing within-compute checks.
 
-- [ ] **T876** *(TODO)* T875. Require a unique verified folding observation for the public component and typed request. Reject substituted, missing and malformed evidence. Require equal paired totals without folding. Recheck all three matrix generations.
+- [x] **T876** *(DONE)* T875. Require a unique verified folding observation for the public component and typed request. Reject substituted, missing and malformed evidence. Require equal paired totals without folding. Recheck all three matrix generations. — Each build passed 105 matrix tests. All 276 trace substitutions and four inflated unrolled totals failed on each matrix. [T876](calibration/verification.md#t876-results).
 
 ## P622 — Reconcile offline evidence and release coverage
 

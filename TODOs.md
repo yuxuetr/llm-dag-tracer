@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P647–P651](#p647p651-design-and-acceptance) — **0/5 tasks complete** (T898–T902).
+[P647–P651](#p647p651-design-and-acceptance) — **1/5 tasks complete** (T898–T902).
 
 [P646](#p646--bind-bias-operands-to-registered-parameters) — **1/1 tasks complete** (T897).
 
@@ -6169,9 +6169,9 @@ the unresolved fields against the pinned offline inputs only.
 
 ## P647 — Bind direct projection weights
 
-**Progress** — **0/1 engine tasks complete** (T898). **P0**
+**Progress** — **1/1 engine tasks complete** (T898). **P0**
 
-- [ ] **T898** *(TODO)* T897. Require the original Linear parameter in biased and bias-free calls, including the tied head and cold RWKV rescaling. Reject same-size substitutions in prefill and decode.
+- [x] **T898** *(DONE)* T897. Require the original Linear parameter in biased and bias-free calls, including the tied head and cold RWKV rescaling. Reject same-size substitutions in prefill and decode. — Both builds rejected all ten substitutions and passed 17 targeted tests. [T898](calibration/verification.md#t898-results).
 
 ## P648 — Verify functional router weights
 

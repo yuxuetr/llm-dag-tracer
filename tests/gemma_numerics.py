@@ -191,9 +191,7 @@ def check_stages(key, block, captured, positions, state, dtype, record):
   return errors
 
 
-@torch.no_grad()
-def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
-  """Separate graph fidelity, operator precision and padding effects on the same tokens."""
+def padded_inputs(dtype: torch.dtype, masked_id: int):
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(813)
     model = tiny_model("recurrent_gemma").to(dtype)
@@ -202,6 +200,57 @@ def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
   mask = torch.ones_like(ids)
   mask[1, :3] = 0
   positions = (mask.cumsum(-1) - 1).clamp_min(0)
+  return model, ids, mask, positions
+
+
+@torch.no_grad()
+def check_padding_bias() -> dict:
+  """Isolate the contribution of three masked projections to the first convolution."""
+  model, ids, mask, positions = padded_inputs(torch.float32, 0)
+  biased = deepcopy(model)
+  first = biased.model.layers[0].temporal_block
+  first.linear_x.bias.fill_(0.05)
+  weights = first.conv_1d.weight[:, 0].double()
+  errors = {}
+  for end in (6, 7, 8):
+    tokens = ids[:, :end]
+    args = {"attention_mask": mask[:, :end], "position_ids": positions[:, :end], "use_cache": False}
+    clean = model(tokens[1:, 3:], use_cache=False).logits[0]
+    baseline = model(tokens, **args).logits[1, 3:]
+    target = biased(tokens[1:, 3:], use_cache=False).logits[0]
+    other = biased(tokens[:1], use_cache=False).logits[0]
+    observed = []
+
+    def clear_pads(module, inputs, projected, pads=mask[:, :end, None] == 0):
+      return projected.masked_fill(pads, 0)
+
+    with first.rg_lru.register_forward_pre_hook(
+      lambda m, xs, rows=observed: rows.append(xs[0][1, 3:].clone())
+    ):
+      actual = biased(tokens, **args).logits
+      with first.linear_x.register_forward_hook(clear_pads):
+        isolated = biased(tokens, **args).logits
+
+    # At real token j, the first K-1-j taps still multiply the pad bias.
+    before, after = observed
+    expected = torch.stack(
+      [weights[:, : max(0, weights.size(1) - 1 - j)].sum(-1) * 0.05 for j in range(end - 3)]
+    )
+    delta, _ = measure("biased", actual[1, 3:], target, torch.float32)
+    errors[str(end)] = {
+      "unbiased": compare("unbiased", baseline, clean),
+      "biased": delta.max().item(),
+      "window": compare("window", before - after, expected),
+      "isolated": compare("isolated", isolated[1, 3:], target),
+      "unmasked_row": max(compare("unmasked_row", value[0], other) for value in (actual, isolated)),
+    }
+  return errors
+
+
+@torch.no_grad()
+def check_padded(dtype: torch.dtype, masked_id: int) -> dict:
+  """Separate graph fidelity, operator precision and padding effects on the same tokens."""
+  model, ids, mask, positions = padded_inputs(dtype, masked_id)
   cfg = model.config
   native, wrapped = deepcopy(model), deepcopy(model)
   cache = DynamicCache(config=cfg)
@@ -321,6 +370,11 @@ if __name__ == "__main__":
     "seed": 813,
     "prefix_lengths": [6, 3],
     "decode_steps": 2,
+    "padding_bias": {
+      "dtype": "torch.float32",
+      "linear_x_bias": 0.05,
+      "errors": check_padding_bias(),
+    },
     "profiles": [
       check_padded(dtype, pad)
       for dtype in (torch.float32, torch.float16, torch.bfloat16)

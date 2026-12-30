@@ -579,3 +579,95 @@ def test_gemma_scan_boundary_faults(monkeypatch, fault):
   monkeypatch.setattr(n, "check_stages", corrupt)
   with pytest.raises(ValueError, match=r"decode\.2\.local\.3\."):
     n.check_padded(torch.bfloat16, 77)
+
+
+def test_gemma_zero_pad_projection_bias():
+  from gemma_numerics import check_padding_bias
+
+  before = torch.get_rng_state()
+  result = check_padding_bias()
+  assert torch.equal(before, torch.get_rng_state())
+  assert set(result) == {"6", "7", "8"}
+  for errors in result.values():
+    assert set(errors) == {"unbiased", "biased", "isolated", "unmasked_row", "window"}
+    assert errors["biased"] > 1e-3
+    assert max(v for k, v in errors.items() if k != "biased") < 1e-5
+
+
+@pytest.mark.parametrize("fault", ["window", "row"])
+def test_gemma_padding_controls_reject_incomplete_isolation(monkeypatch, fault):
+  import gemma_numerics as n
+
+  build = n.tiny_model
+
+  def damage(family):
+    model = build(family)
+    block = model.model.layers[0].temporal_block
+
+    def edit(module, args, out):
+      if out.size(0) == 2 and module.bias[0] != 0:
+        out[int(fault == "window"), :3] += 0.2
+      return out
+
+    block.linear_x.register_forward_hook(edit)
+    return model
+
+  monkeypatch.setattr(n, "tiny_model", damage)
+  with pytest.raises(n.NumericalConflict, match="window" if fault == "window" else "unmasked_row"):
+    n.check_padding_bias()
+
+
+@torch.no_grad()
+def test_gemma_interleaved_decode_requests():
+  from copy import deepcopy
+
+  from gemma_numerics import padded_inputs
+  from recurrent_numerics import compare, gemma_states
+  from transformers import DynamicCache
+
+  from llm_dag_tracer.meta_loader import prepare_meta_model
+
+  model, ids, mask, positions = padded_inputs(torch.float32, 0)
+  model.model.layers[0].temporal_block.linear_x.bias.fill_(0.05)
+  prep = prepare_meta_model(
+    model.config,
+    mode="decode",
+    batch_size=2,
+    cache_len=6,
+    fold_layers=False,
+    dtype_override="float32",
+  )
+  requests = {}
+  for pad in (0, 77):
+    fresh = deepcopy(model)
+    ids[1, :3] = pad
+    cache = DynamicCache(config=fresh.config)
+    fresh(
+      ids[:, :6],
+      attention_mask=mask[:, :6],
+      position_ids=positions[:, :6],
+      use_cache=True,
+      cache=cache,
+    )
+    prior = tuple(t.clone() for t in gemma_states(fresh, cache).values())
+    token, timing, padding = ids[:, 6:7], positions[:, 6:7], mask[:, :7]
+    expected = fresh(
+      token, attention_mask=padding, position_ids=timing, use_cache=True, cache=cache
+    )
+    targets = (expected.logits, *gemma_states(fresh, cache).values())
+    requests[pad] = (prior, tuple(t.clone() for t in targets))
+  assert not torch.equal(requests[0][1][0][1], requests[77][1][0][1])
+  assert torch.equal(requests[0][1][0][0], requests[77][1][0][0])
+  # Deliberately start the wrapper with unrelated nonempty module state.
+  prep.wrapper.m = fresh
+  originals = tuple(gemma_states(fresh, cache).values())
+  for pad in (0, 77, 0):
+    past, expected = requests[pad]
+    before = [t.clone() for t in past]
+    observed = prep.wrapper(token, padding, timing, *past)
+    for name, value, target in zip(prep.output_names, observed, expected, strict=True):
+      compare(name, value, target)
+    assert all(torch.equal(a, b) for a, b in zip(past, before, strict=True))
+    restored = tuple(gemma_states(fresh, cache).values())
+    for value, original, target in zip(restored, originals, requests[77][1][1:], strict=True):
+      assert value is original and torch.equal(value, target)

@@ -26212,3 +26212,35 @@ precision local comparisons exceeded it. These effects already appear
 in the projection, before recurrence. They cannot be added to predict
 the final logits. This local comparison groups multiple operations
 within the gate and does not identify each kernel's rounding policy.
+
+### T827 results
+
+Repeat the T826 command and inspect `padding_bias.errors` in the
+CLI report. Both builds passed all 37 selected tests, including
+four new tests that first failed. The two negative controls inject
+extra X projections in the masked positions or in the unaffected
+row. The final four tests passed again with cloned request targets
+and checks on both the identities and contents of restored tensors.
+Ruff and Pyright passed.
+
+Use the T822 FP32 zero-ID batch and explicit positions at lengths
+six, seven and eight. Compare each call to unpadded rows using the
+same weights. With zero bias the largest real-token error was
+4.18e−7 or less. Setting only layer zero's X projection bias to
+0.05 raised the peak to 0.003987. For a controlled intervention
+clear only that layer's masked X projections while leaving every
+real token's bias in place. The peak fell to 6.56e−7. The other
+row agreed within 4.77e−7. For zero-based real token j the predicted
+difference before RG-LRU is 0.05 times the sum of the first
+max(0, 3−j) depthwise taps in each channel. Measured differences
+agreed within 1.21e−8, including the zero contribution from token
+three on. This establishes a cause in these fixtures. It does not
+establish a general padding correction or modify native inference.
+
+Initialize two fresh native histories using masked IDs zero and 77
+with the same biased model. Feed one eager decode wrapper in order
+zero, 77, zero with the second request's stale module state present.
+The two native targets differ on row two only. All 27 logits and
+history tensors matched their own targets. No input or saved history
+changed. This checks sequential reuse with explicit state. Concurrent
+calls sharing mutable modules were not tested.

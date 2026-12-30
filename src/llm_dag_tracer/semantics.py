@@ -151,8 +151,9 @@ _MASK_MIN = {
 
 
 class _Paths:
-  def __init__(self, graph: GraphIR):
+  def __init__(self, graph: GraphIR, *, clip_qkv: float | None = None):
     self.graph = graph
+    self.clip_qkv = clip_qkv
     self.model = graph.model
     self.trace = graph.trace
     self.family = graph.model.model_type
@@ -675,6 +676,11 @@ class _Paths:
         self.unary(self.source(source), "view.default", [batch, length, -1, 2 * width])
         is projection
       )
+    if self.family in ("olmo", "olmoe") and self.clip_qkv is not None:
+      # OLMoE clips the flat normalized Q/K and the unnormalized V.
+      if not matches(source, tokens + [heads * width]) or source.namespace != head.namespace:
+        return False
+      source = self.unary(source, "clamp_.default", -self.clip_qkv, self.clip_qkv)
     if port != 2 and self.family in ("olmo2", "olmo3", "olmoe"):
       source = before_norm(source, "_norm")
     return source is projection and matches(projection, tokens + [heads * width])
@@ -6343,9 +6349,10 @@ def check_paths(
   router_config=None,
   t5_config=None,
   rotary_by_layer: dict[int, bool] | None = None,
+  clip_qkv: float | None = None,
 ) -> dict[str, str]:
   """Require all observed blocks to agree. Missing and opaque paths cannot pass."""
-  paths = _Paths(graph)
+  paths = _Paths(graph, clip_qkv=clip_qkv)
   family = graph.model.model_type
   dense = family in DENSE_ROTARY_FAMILIES
   t5 = family in ("t5", "mt5", "umt5", "longt5")

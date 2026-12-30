@@ -25258,3 +25258,23 @@ The [T800 review](#t800-results) against each regenerated matrix
 was byte-identical after this change. Both clip_qkv declarations stay
 unresolved pending a check of the actual Q/K/V edges with clipping
 enabled. Counting clamp nodes alone does not establish their placement.
+
+### T802 results
+
+Use the [T797 environments](#t797-results) with Transformers 5.26.0
+and 5.28.0.dev0 at 810061e9e7a4f93ba6278e33b05e996a84d1a4e8.
+Run `python -m pytest -q tests/test_semantics.py tests/test_config.py tests/test_verify.py -k 'olmo or clip_qkv or split_half or routed_normalization or attention_geometry'`.
+Both builds initially rejected all eight valid GQA controls. Each
+passed 60 tests with 1,359 deselected after the change. Ruff and
+Pyright passed on the changed files.
+
+Each Q/K/V head view now requires the exact signed clamp limits
+when configured, after OLMoE Q/K normalization. The full stack must
+agree on the bound. Controls bypassed each clamp and Q/K norm, edited
+each endpoint and substituted a stale final-layer config. A standalone
+graph without a bound still cannot establish a clipped path.
+
+Repeat the [T801 paired check](#t801-results), requiring
+`attention_geometry` to return MHA on all 12 exports per build,
+including limits 0.0 and 1.0. Both builds passed. These checks use
+meta tensors and do not measure trained activation values.

@@ -4815,3 +4815,62 @@ def test_wan_odd_time_features():
   assert pad.op == "aten.pad.default"
   pad.attrs["arg_1"] = "[1, 0, 0, 0]"
   assert check_paths(graph)["diffusion_conditioning"] == "mismatch"
+
+
+@pytest.mark.parametrize("family", ["olmo", "olmoe"])
+@pytest.mark.parametrize("limit", [0.0, 1.25])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_clip_qkv_follows_each_projection(family, limit, mode, monkeypatch):
+  from llm_dag_tracer import trace_model, verify
+  from llm_dag_tracer.causal_inventory import full_model
+
+  raw = dict(
+    model_type=family,
+    architectures=["OlmoForCausalLM" if family == "olmo" else "OlmoeForCausalLM"],
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=64,
+    clip_qkv=limit,
+    **({"num_experts": 4, "num_experts_per_tok": 2} if family == "olmoe" else {}),
+  )
+  model = full_model(raw).eval()
+  graph = trace_model(raw, mode=mode, seq_len=3, cache_len=5, enrich=False)
+  clamps = [node for node in graph.nodes if node.op == "aten.clamp_.default"]
+  assert len(clamps) == 3
+  assert verify.attention_geometry(model, graph) == "gqa"
+  assert check_paths(graph)["qkv_rope"] != "match"
+  for stale in (None, limit + 1.0, False, -1.0):
+    with monkeypatch.context() as patch:
+      patch.setitem(vars(model.config), "clip_qkv", stale)
+      with pytest.raises(ValueError, match="qkv_rope|clip_qkv"):
+        verify.attention_geometry(model, graph)
+  with monkeypatch.context() as patch:
+    cfg = model.config.__class__.from_dict(dict(raw, clip_qkv=None))
+    patch.setattr(model.model.layers[-1].self_attn, "config", cfg)
+    with pytest.raises(ValueError, match="clip_qkv"):
+      verify.attention_geometry(model, graph)
+  for node in clamps:
+    view = next(n for n in graph.nodes if any(t.source_node_id == node.id for t in n.inputs))
+    for key in ("arg_1", "arg_2"):
+      with monkeypatch.context() as patch:
+        patch.setitem(node.attrs, key, "9.0")
+        with pytest.raises(ValueError, match="qkv_rope"):
+          verify.attention_geometry(model, graph)
+    rewire(graph, view, 0, parent(graph, node))
+    with pytest.raises(ValueError, match="qkv_rope"):
+      verify.attention_geometry(model, graph)
+    rewire(graph, view, 0, node)
+    if family == "olmoe" and parent(graph, node).namespace.endswith("_norm"):
+      norm = parent(graph, node)
+      projection = find(graph, norm.namespace.split("/")[-1].replace("_norm", "_proj.weight"))
+      rewire(graph, node, 0, projection)
+      with pytest.raises(ValueError, match="qkv_rope|sources"):
+        verify.attention_geometry(model, graph)
+      rewire(graph, node, 0, norm)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  plain = trace_model(dict(raw, clip_qkv=None), mode=mode, seq_len=3, cache_len=5, enrich=False)
+  with pytest.raises(ValueError, match="qkv_rope"):
+    verify.attention_geometry(model, plain)

@@ -27,6 +27,7 @@ from llm_dag_tracer.schema import (
   TensorSpec,
   _mapping_token_prefix,
   check_config_scalars,
+  check_qkv_clip,
   check_smollm3_schedule,
   check_zamba_schedule,
   declared_label_count,
@@ -4373,6 +4374,9 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   family = cfg.model_type
   indexed = family == "deepseek_v32"
   mla = indexed or family in ("deepseek_v2", "deepseek_v3")
+  clips = family in ("olmo", "olmoe")
+  limit = cfg.clip_qkv if clips else None
+  check_qkv_clip(family, limit)
   falcon = family == "falcon"
   if falcon and (not cfg.new_decoder_architecture or cfg.alibi or cfg.bias):
     return None
@@ -4494,6 +4498,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     if active and cfg.layer_types[i] != active:
       continue
     attn = layer.get_submodule(attention_module(family))
+    if clips and not _same_value(getattr(attn.config, "clip_qkv", ...), limit, ""):
+      raise ValueError(f"layer {i}: wrong clip_qkv")
     if falcon and (
       not attn.new_decoder_architecture
       or attn.num_heads != n
@@ -4556,7 +4562,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     _check_olmo3_rotary(model, graph)
   _check_sdpa_sources(graph, cfg, shapes, slots, output, rotary.keys() if active else None, layers)
   branch = "mla_latent_rope" if mla else "qkv_rope"
-  if check_paths(graph, rotary_by_layer=rotary)[branch] != "match":
+  if check_paths(graph, rotary_by_layer=rotary, clip_qkv=limit)[branch] != "match":
     raise ValueError(f"unverified rotary or split path in {branch}")
   if family == "olmo3":
     for layer_type in sorted(set(cfg.layer_types)):

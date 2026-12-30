@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P618–P622](#p618p622-design-and-acceptance) — **1/5 tasks complete** (T869–T873).
+[P618–P622](#p618p622-design-and-acceptance) — **2/5 tasks complete** (T869–T873).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5801,9 +5801,9 @@ release credit for synthetic inputs.
 
 ## P619 — Verify attention parameter ownership and settings
 
-**Progress** — **0/1 engine tasks complete** (T870). **P0**
+**Progress** — **1/1 engine tasks complete** (T870). **P0**
 
-- [ ] **T870** *(TODO)* T869. Reject same-shape attention aliases outside the projection set and non-integer window or head settings. Keep legitimate embedding ties. Verify raw gaps and restore the original effective result.
+- [x] **T870** *(DONE)* T869. Reject same-shape attention aliases outside the projection set and non-integer window or head settings. Keep legitimate embedding ties. Verify raw gaps and restore the original effective result. — Both builds passed 97 checks and rejected ten edits with each embedding policy. Legal embedding ties remained valid. [T870](calibration/verification.md#t870-results).
 
 ## P620 — Replay odd grids in reduced precision
 

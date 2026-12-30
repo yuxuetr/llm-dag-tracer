@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P642–P645](#p642p645-design-and-acceptance) — **3/4 tasks complete** (T893–T896).
+[P642–P645](#p642p645-design-and-acceptance) — **4/4 tasks complete** (T893–T896).
 
 [P641](#p641--verify-explicit-binary-calls) — **1/1 tasks complete** (T892).
 
@@ -6124,6 +6124,6 @@ Use only the existing offline public pairs and synthetic controls.
 
 ## P645 — Reconcile explicit work with the public matrix
 
-**Progress** — **0/1 engine tasks complete** (T896). **P1**
+**Progress** — **1/1 engine tasks complete** (T896). **P1**
 
-- [ ] **T896** *(TODO)* T893–T895. Recalculate each public path from observed calls in both builds. Compare per-operator, function and comparison counts, mutation controls and restored reports. Replay the historical matrix, check regression suites and record remaining evidence gaps.
+- [x] **T896** *(DONE)* T893–T895. Recalculate each public path from observed calls in both builds. Compare per-operator, function and comparison counts, mutation controls and restored reports. Replay the historical matrix, check regression suites and record remaining evidence gaps. — Each build matched all explicit subtotals, rejected 8,892 edits and passed 4,335 Python and 93 Rust tests. [T896](calibration/verification.md#t896-results).

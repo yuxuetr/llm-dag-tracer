@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P612–P616](#p612p616-design-and-acceptance) — **0/5 tasks complete** (T863–T867).
+[P612–P616](#p612p616-design-and-acceptance) — **1/5 tasks complete** (T863–T867).
 
 [P605–P609](#p605p609-design-and-acceptance) — **5/5 tasks complete** (T856–T860).
 
@@ -5727,9 +5727,9 @@ independent and make no protocol or external model changes.
 
 ## P612 — Verify per-row greedy stopping
 
-**Progress** — **0/1 engine tasks complete** (T863). **P0**
+**Progress** — **1/1 engine tasks complete** (T863). **P0**
 
-- [ ] **T863** *(TODO)* T860. Exercise either row finishing, joint termination and shorter minima on both schedules. Check full scores, forced padding, live row logits, positions, state and step count. Reject truncated or extra evidence.
+- [x] **T863** *(DONE)* T860. Exercise either row finishing, joint termination and shorter minima on both schedules. Check full scores, forced padding, live row logits, positions, state and step count. Reject truncated or extra evidence. — Both builds passed 59 greedy checks. The ten new profiles matched 208 histories and eight isolated live-row replays. [T863](calibration/verification.md#t863-results).
 
 ## P613 — Isolate prior convolution history
 

@@ -7,7 +7,7 @@ generative model verification, then completeness and breadth.
 
 [P623](#p623--recheck-compute-coverage-and-mac-evidence) — **1/1 tasks complete** (T874).
 
-[P624](#p624--verify-activation-byte-totals) — **0/1 tasks complete** (T875).
+[P624](#p624--verify-activation-byte-totals) — **1/1 tasks complete** (T875).
 
 [P612–P616](#p612p616-design-and-acceptance) — **5/5 tasks complete** (T863–T867).
 
@@ -5839,7 +5839,7 @@ and the distinction between a correct label and complete work.
 
 ## P624 — Verify activation byte totals
 
-**Progress** — **0/1 engine tasks complete** (T875). **P0**
+**Progress** — **1/1 engine tasks complete** (T875). **P0**
 
 Run before T873. In the T874 experiment each build still accepted
 1,104 edits to 276 verified activation byte counts. GraphIR uses
@@ -5849,7 +5849,7 @@ counters. Enforce the lower bound when both values are verified.
 Missing repeats can leave expansion unknown while traced bytes
 remain useful. Keep this separate from complete FLOPs coverage.
 
-- [ ] **T875** *(TODO)* T874. Check typed byte values and same-trace totals. Reject negative, boolean, overflowing, inverted or unbacked claims. Preserve independent measurements, historical queries and adjacent profiles.
+- [x] **T875** *(DONE)* T874. Check typed byte values and same-trace totals. Reject negative, boolean, overflowing, inverted or unbacked claims. Preserve independent measurements, historical queries and adjacent profiles. — All 101 matrix tests passed per build. Each matrix preserved 276 clean queries and rejected 1,104 byte edits. [T875](calibration/verification.md#t875-results).
 
 ## P622 — Reconcile offline evidence and release coverage
 

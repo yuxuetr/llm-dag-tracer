@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P567](#p567--bind-rwkv-output-measurements-to-the-decode-request) — **0/1 tasks complete** (T818).
+
 [P562–P566](#p562p566-design-and-acceptance) — **5/5 tasks complete** (T813–T817).
 
 [P561](#p561--bind-checkpoint-matches-to-the-archived-inventory) — **1/1 tasks complete** (T812).
@@ -5160,6 +5162,21 @@ deployment evidence or an actual kernel is available.
 **Progress** — **1/1 engine tasks complete** (T817). **P1**
 
 - [x] **T817** *(DONE)* T813–T816. Compare both builds to T811 and the original public summaries, replay scoped work and run Python and Rust regressions. Document measured limits, denominators and reproducible next steps. — Both matrices matched T811 exactly and all 1,002 compute cells replayed per build. [T817](calibration/verification.md#t817-results).
+
+## P567 — Bind RWKV output measurements to the decode request
+
+**Progress** — **0/1 engine tasks complete** (T818). **P0**
+
+On both T811 builds, copying each observed RWKV shape over its
+expectation and relabeling the two mismatches made the strict query
+pass. The observed time axes of two and three still contradicted
+the one-token requests. Validate each verified shape against the typed
+profile and the same release's independently checked text vocabulary.
+Fail closed when that evidence is missing, ambiguous or contradicted.
+A trusted baseline is still needed to detect replacement of the actual
+observation by a plausible value.
+
+- [ ] **T818** *(TODO)* T817. Preserve the batch-one match, expose both batch conflicts and reject false promotions in filtered queries. Exercise dtype, missing vocabulary, source, axis and request edits in both environments.
 
 ## Downstream Consumer Notes (`rustineverything.app/models/*`, Tracked Externally)
 

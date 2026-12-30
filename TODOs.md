@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P556–P560](#p556p560-design-and-acceptance) — **0/5 tasks complete** (T807–T811).
+[P556–P560](#p556p560-design-and-acceptance) — **1/5 tasks complete** (T807–T811).
 
 [P555](#p555--reject-inconsistent-in-place-clipping) — **1/1 tasks complete** (T806).
 
@@ -5056,9 +5056,9 @@ Use existing offline audits and leave GraphIR and Model Evidence unchanged.
 
 ## P556 — Preserve quantization field types
 
-**Progress** — **0/1 engine tasks complete** (T807). **P0**
+**Progress** — **1/1 engine tasks complete** (T807). **P0**
 
-- [ ] **T807** *(TODO)* T806. Reject type drift in raw DeepSeek graph metadata. Stop deriving methods, formats, activation strings, block geometry or bit estimates from malformed inputs. Exercise valid FP8 and adjacent quantizers.
+- [x] **T807** *(DONE)* T806. Reject type drift in raw DeepSeek graph metadata. Stop deriving methods, formats, activation strings, block geometry or bit estimates from malformed inputs. Exercise valid FP8 and adjacent quantizers. — 23 Python tests and one Rust integration passed per build. Typed changes rejected. [T807](calibration/verification.md#t807-results).
 
 ## P557 — Match quantized decoder parameters to archived owners
 

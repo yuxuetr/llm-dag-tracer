@@ -3066,7 +3066,7 @@ def test_full_conv_bias(fold):
   )
   clean = matrix.expanded_products(model, graph)
   conv = model.model.layers[-1].temporal_block.conv_1d
-  conv.forward = lambda x: torch.conv1d(x, conv.weight, padding=2, groups=conv.groups)
+  conv.forward = partial(torch.conv1d, weight=conv.weight, padding=2, groups=conv.groups)
   with pytest.raises(ValueError, match=r"layers\.3.*conv_1d.*conv1d"):
     matrix.expanded_products(model, graph)
   # Preserve the padded width of six, hence all products and bias additions.
@@ -3074,6 +3074,15 @@ def test_full_conv_bias(fold):
     torch.conv1d, weight=conv.weight, bias=conv.bias, padding=3, dilation=2, groups=conv.groups
   )
   with pytest.raises(ValueError, match=r"full-depth.*layers\.3.*conv_1d.*conv1d"):
+    matrix.expanded_products(model, graph)
+  conv.forward = partial(
+    torch.conv1d,
+    weight=model.model.layers[0].temporal_block.conv_1d.weight,
+    bias=conv.bias,
+    padding=2,
+    groups=conv.groups,
+  )
+  with pytest.raises(ValueError, match=r"weight.*layers\.3.*conv_1d"):
     matrix.expanded_products(model, graph)
   del conv.forward
   assert matrix.expanded_products(model, graph) == clean
@@ -3237,4 +3246,55 @@ def test_full_router_weight(family, mode):
   with pytest.raises(ValueError, match="gate.*linear"):
     matrix.expanded_products(model, graph)
   site.outputs[0].dtype = original
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("family", ["bamba", "lfm2_moe"])
+def test_full_conv_weight(family, mode, monkeypatch):
+  from copy import copy
+  from importlib import import_module
+  from pathlib import Path
+
+  from recurrent_numerics import tiny_config
+
+  from llm_dag_tracer import trace_model
+
+  if family == "bamba":
+    cfg = dict(tiny_config(family).to_dict(), architectures=["BambaForCausalLM"])
+  else:
+    cfg = json.loads((Path(__file__).parent / "fixtures/configs/lfm2_moe.json").read_bytes())
+  model = matrix.full_model(cfg)
+  graph = trace_model(
+    model.config, mode=mode, seq_len=4, cache_len=5, fold_layers=False, enrich=False
+  )
+  clean = matrix.expanded_products(model, graph)
+  backend = import_module(type(model).__module__)
+  forward = backend.causal_conv1d_forward
+
+  def overlap(conv, *args, **kwargs):
+    # The same parameter, shape and offset, but every channel reads the first kernel.
+    view = copy(conv)
+    w = conv.weight
+    view._parameters = dict(conv._parameters, weight=w.as_strided(w.shape, (0, *w.stride()[1:])))
+    return forward(view, *args, **kwargs)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(backend, "causal_conv1d_forward", overlap)
+    with pytest.raises(ValueError, match="weight.*layers.0"):
+      matrix.expanded_products(model, graph)
+  first, second, *_ = [
+    n for n in graph.nodes if n.op == "aten.squeeze.dim" and n.inputs[0].role == "weight"
+  ]
+  left, right = first.inputs[0], second.inputs[0]
+  assert left.shape == right.shape and left.weight_id != right.weight_id
+  saved = left.weight_id
+  for left.weight_id in (right.weight_id, None):
+    with pytest.raises(ValueError, match="weight.*layers.0"):
+      matrix.expanded_products(model, graph)
+  left.weight_id = saved
+  first.attrs["arg_1"] = "0"
+  with pytest.raises(ValueError, match="weight.*layers.0"):
+    matrix.expanded_products(model, graph)
+  first.attrs["arg_1"] = "1"
   assert matrix.expanded_products(model, graph) == clean

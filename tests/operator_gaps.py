@@ -393,8 +393,50 @@ _FULL_CALLS = (
 )
 
 
-def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
+def _conv_weight(paths: _Paths, node: OpNode, scope: str) -> str:
+  """Resolve direct kernels or the depthwise squeeze/unsqueeze in the pinned graphs."""
+  error = f"wrong convolution weight at {scope} for {node.id}"
+  kernel = node.inputs[1]
+  source, port = node, 1
+  if kernel.role == "activation":
+    try:
+      expand = paths.source(node, 1)
+      source = paths.unary(expand, "unsqueeze.default", 1)
+    except (KeyError, ValueError) as exc:
+      raise ValueError(error) from exc
+    port = 0
+    if (
+      source.op != "aten.squeeze.dim"
+      or source.attrs != {"arg_1": "1"}
+      or len(source.inputs) != 1
+      or kernel.shape[1:2] != [1]
+      or expand.inputs[0].shape != kernel.shape[:1] + kernel.shape[2:]
+      or expand.inputs[0].dtype != kernel.dtype
+      or any(
+        v.namespace != node.namespace or v.repeat_count != node.repeat_count or len(v.outputs) != 1
+        for v in (source, expand)
+      )
+    ):
+      raise ValueError(error)
+  tensor = source.inputs[port]
+  if (
+    tensor.role != "weight"
+    or tensor.shape != kernel.shape
+    or tensor.dtype != kernel.dtype
+    or not verify._bound_operator_input(paths, source, port)
+  ):
+    raise ValueError(error)
+  param = paths.weights[tensor.weight_id or ""]
+  prefix = scope + "." if scope else ""
+  for name in (param.fqn, *param.tied_aliases):
+    if name.startswith(prefix):
+      return name.removeprefix(prefix)
+  raise ValueError(error)
+
+
+def _check_full_calls(paths: _Paths, root: str, observed: Counter) -> None:
   """Compare original calls, including multiple selections by the same router."""
+  graph = paths.graph
   origins = {g.traced_layer_idx: g.original_layer_indices for g in graph.layer_folding.mappings}
   parameters = {w.id: w for w in graph.weights if w.kind == "param"}
   expected = Counter()
@@ -434,13 +476,14 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
         prefix = scope + "." if scope else ""
         if param is None or node.inputs[2].role != "weight":
           raise ValueError(f"missing bias at {scope} for {node.id}")
-        paths = [p for p in (param.fqn, *param.tied_aliases) if p.startswith(prefix)]
-        if not paths:
+        names = [p for p in (param.fqn, *param.tied_aliases) if p.startswith(prefix)]
+        if not names:
           raise ValueError(f"wrong bias at {scope} for {node.id}")
-        attrs["bias_parameter"] = paths[0].removeprefix(prefix)
+        attrs["bias_parameter"] = names[0].removeprefix(prefix)
       # The entire convolution result receives bias, even if the caller crops it.
       inputs.extend((tuple(t.shape), t.dtype) for t in node.outputs)
       if op == "aten.conv1d.default":
+        attrs["weight_parameter"] = _conv_weight(paths, node, scope)
         for i, default in enumerate(("[1]", "[0]", "[1]", "1"), 3):
           attrs.setdefault(f"arg_{i}", default)
     elif node.op == "aten.layer_norm.default":
@@ -464,7 +507,7 @@ def _check_full_calls(graph: GraphIR, root: str, observed: Counter) -> None:
     raise ValueError(f"wrong {kind} call at {bad}")
 
 
-def _full_products(model, graph: GraphIR) -> dict[str, int]:
+def _full_products(model, paths: _Paths) -> dict[str, int]:
   """Execute the full official stack. Do not charge history generation to decode."""
   from copy import deepcopy
 
@@ -476,6 +519,7 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
 
   from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
 
+  graph = paths.graph
   observed = Counter()
   casts = {}
 
@@ -502,6 +546,17 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
       if t is not None
     )
     if op == "aten.conv1d.default":
+      # All meta tensors can share a null data pointer. Check the object and its layout.
+      base = weight if weight._base is None else weight._base
+      name = next((n for n, p in module.named_parameters() if p is base), None)
+      if (
+        name is None
+        or weight.shape != base.shape
+        or weight.stride() != base.stride()
+        or weight.storage_offset() != base.storage_offset()
+      ):
+        raise ValueError(f"wrong convolution weight at {owner}")
+      attrs["weight_parameter"] = name
       for i, value in enumerate((stride, padding, dilation), 3):
         attrs[f"arg_{i}"] = str([value] if isinstance(value, int) else list(value))
       attrs["arg_6"] = str(groups)
@@ -618,7 +673,7 @@ def _full_products(model, graph: GraphIR) -> dict[str, int]:
       output = model(input_ids=ids, use_cache=decode, **kwargs)
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")
-  _check_full_calls(graph, type(model).__name__, observed)
+  _check_full_calls(paths, type(model).__name__, observed)
   return {
     name.removeprefix(type(model).__name__ + "."): sum(counts.values())
     for name, counts in counter.get_flop_counts().items()
@@ -745,7 +800,7 @@ def expanded_products(model, graph: GraphIR) -> dict[str, int]:
   if lookups != 1 or heads != 1:
     raise ValueError("expected token lookup and output head exactly once")
   verify.output_projection(model, graph)
-  actual = _full_products(model, graph)
+  actual = _full_products(model, paths)
   for name, amount in expected.items():
     if actual.get(name) != amount:
       raise ValueError(f"wrong full-depth FLOPs at {name}: {amount} vs {actual.get(name)}")

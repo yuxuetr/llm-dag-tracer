@@ -28752,3 +28752,24 @@ projections. The absence of a bias does not exempt the output
 shape or dtype. Both builds passed 27 focused cases, including
 altered conversion attributes, changed output dtype, prior bias
 controls and restored originals. Full-pair totals follow in T902.
+
+### T900 results
+
+A RecurrentGemma block passed another block's kernel to Conv1d.
+Bamba and LFM2 MoE kept their registered kernels but used a
+zero channel stride, so every channel read the first kernel. All
+six examples initially passed on both builds. The unchanged
+bias controls continued to reject their original mutations.
+
+For a direct graph kernel, bind input 1 to a parameter. For the
+observed depthwise view, require the two edges through squeeze
+and unsqueeze on dimension 1, the intermediate width, dtype,
+owner and repeats. Compare the resulting relative parameter name
+to the original call. On meta, identify the base parameter by
+object identity and require its shape, strides and storage offset.
+A null data pointer alone carries no identity information.
+
+All 1,144 original convolution calls per build had this layout,
+including 192 without bias. Both builds passed 19 focused cases,
+including cross-layer graph weights, missing IDs, a changed view
+axis, and both original request modes after restoration.

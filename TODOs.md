@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P673–P677](#p673p677-design-and-acceptance) — **3/5 tasks complete** (T924–T928).
+[P673–P677](#p673p677-design-and-acceptance) — **4/5 tasks complete** (T924–T928).
 
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
@@ -6522,9 +6522,9 @@ only. Keep public evidence, protocols and downstream cards separate.
 
 ## P676 — Separate MLA query channels
 
-**Progress** — **0/1 engine tasks complete** (T927). **P1**
+**Progress** — **1/1 engine tasks complete** (T927). **P1**
 
-- [ ] **T927** *(TODO)* T926. Identify the real score product in each eager MLA layer. Measure unrotated and rotated query errors separately in FP32, BF16 and FP16. Test layout and missing evidence and freeze limits.
+- [x] **T927** *(DONE)* T926. Identify the real score product in each eager MLA layer. Measure unrotated and rotated query errors separately in FP32, BF16 and FP16. Test layout and missing evidence and freeze limits. — Both builds passed 98 tests and agreed on 1,701 calibration measurements across seven fixtures. [T927](calibration/verification.md#t927-results).
 
 ## P677 — Challenge MLA channel checks
 

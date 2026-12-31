@@ -811,6 +811,21 @@ class ExportAttention(TorchFunctionMode):
   def check_cache(self, stage, history, results):
     """A single-token decode consumes the whole past before sliding eviction."""
     for i, (args, _, _) in enumerate(self.calls):
+      if f"k_rope_{i}" in history:
+        # MLA broadcasts the same rotary channels to every head without projection.
+        past = history[f"k_rope_{i}"]
+        keys = args[1][..., -past.size(-1) :]
+        if not torch.equal(keys[:, :, :-1], past.expand(-1, keys.size(1), -1, -1)):
+          raise NumericalConflict(f"{stage}.sdpa_{i}.key_rope: changed history")
+        for role in ("kv_latent", "k_rope"):
+          name = f"{role}_{i}"
+          present = results[f"present_{name}"]
+          if not torch.equal(present[:, :, :-1], history[name]):
+            raise NumericalConflict(f"{stage}.present_{name}: changed history")
+        shared = results[f"present_k_rope_{i}"]
+        if not torch.equal(keys, shared.expand(-1, keys.size(1), -1, -1)):
+          raise NumericalConflict(f"{stage}.present_k_rope_{i}: wrong cache suffix")
+        continue
       for role, expanded in zip(("key", "value"), args[1:3], strict=True):
         name = f"{role}_{i}"
         past = history[name]
@@ -1003,7 +1018,7 @@ def check_export(
       raise NumericalConflict(f"{stage}.outputs: unexpected names or count")
     results = dict(zip(prepared.output_names, values, strict=True))
     # Expanded K/V expose a bad read before the same error reaches the returned cache.
-    cache_observer = attention if "key_0" in history else None
+    cache_observer = attention if history else None
     for name, target in targets.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, results[name], target, mask[:, :end], dtype)

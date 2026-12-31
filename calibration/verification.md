@@ -32038,3 +32038,32 @@ Derive the FP64 reference scores from four expanded key
 heads. Both builds rejected a change to the rotary gain,
 second-layer scale or either of the two second-layer cache
 histories on the final step. Restoring the inputs passed.
+
+### T993 results
+
+Run the [T991](#t991-results) command with
+`-k 'mixed_scaled or mla_sdpa_precision_retention or mla_yarn_scaled_fault or mla_sdpa_precision_edit or mla_sdpa_precision_operands'`.
+Both builds passed the 68 tests.
+
+For seed 751 take a single batch row of keys after eight
+native tokens from the other constructor. Keep the tokens,
+positions, weights, layer, dtype and shape fixed. Feed it
+to the first single-token export. Restore that row in the
+returned cache to isolate the read. The eight Llama 3 cases
+already rejected this change. All 16 DeepSeek swaps escaped
+the exact checks before this change. Both directions now
+fail at the affected layer of `decode.3` for both dtypes.
+
+For MLA, compare the final eight coordinates of each SDPA
+key head exactly with the shared rotary history. Verify the
+compressed prefix and the new shared key against the return
+value. Six one-step edits to one observed head in dense V2,
+dense V3 and routed V3 now fail, including edits to the new
+token. The five controls that negate Q and K together still
+preserve the scores. They now fail on the exact key read
+before the numerical query check. Clean repetitions passed.
+
+This compares the exact retained tensors within one request.
+It cannot identify an external cache's origin from its shape
+or prove that different constructors always produce distinct
+keys. Projected latent channels still use numerical checks.

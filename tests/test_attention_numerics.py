@@ -2213,10 +2213,12 @@ def test_mla_sdpa_precision_edit(case, role, monkeypatch):
     return check_export(case, 3, (2, 3, 1, 1), seed=720, dtype=torch.bfloat16)
 
   clean = run()
-  first = "query_nope" if role == "negate_qk" else role
+  # Negating Q and K preserves the scores but breaks the exact key read
+  # before the aggregate error limits on Q are evaluated.
+  first = "key_rope: changed history" if role == "negate_qk" else f"{role}:"
   with monkeypatch.context() as patch:
     patch.setattr(shared, "_export_program", edit)
-    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_1.{first}:"):
+    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_1.{first}"):
       run()
   assert run() == clean
 
@@ -3634,12 +3636,7 @@ def scaled_export_measurements(case, seed, positions, dtype, native, monkeypatch
         target = expected[name.removeprefix("present_")]
         field = f"{stage}.{name}"
         measurements[field] = a.compare_tokens(field, tensor, target, visible, dtype)
-    if mla:
-      for name, past in history.items():
-        if not torch.equal(results[f"present_{name}"][:, :, :-1], past):
-          raise NumericalConflict(f"{stage}.present_{name}: changed history")
-    else:
-      attention.check_cache(stage, history, results)
+    attention.check_cache(stage, history, results)
     history = {k: results[f"present_{k}"] for k in history}
   return ideal, rounded
 
@@ -3933,6 +3930,74 @@ def test_mla_yarn_scaled_fault(case, fault, monkeypatch):
     with pytest.raises(NumericalConflict, match=f"decode.4.{field}"):
       scaled_export_measurements(case, 751, positions, torch.float16, True, patch)
   scaled_export_measurements(case, 751, positions, torch.float16, True, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["llama3_scaled", "mla_complex_yarn", "mla_rank_pairs_yarn"])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("layer", [0, 1])
+@torch.no_grad()
+def test_mixed_scaled_history(case, native, dtype, layer, monkeypatch):
+  import attention_numerics as a
+
+  llama = case == "llama3_scaled"
+  positions = torch.tensor(LLAMA3_SPARSE if llama else YARN_SPARSE).repeat(2, 1)
+  donor, weights, ids, _ = scaled_precision_fixture(case, 751, dtype, not native)
+  _, other = a.eager_prefix(
+    donor, weights, ids, torch.ones_like(ids), positions, (3, 2, 3), dtype=dtype
+  )
+  name = f"key_{layer}" if llama else f"k_rope_{layer}"
+  replay = a.replay_program
+
+  def exchange(prepared, inputs, stage, vocab):
+    if stage != "decode.3":
+      return replay(prepared, inputs, stage, vocab)
+    original = inputs[f"past_{name}"]
+    assert torch.equal(inputs["input_ids"], ids[:, 8:9])
+    assert original.shape == other[name].shape and original.dtype == other[name].dtype
+    changed = original.clone()
+    changed[1] = other[name][1]
+    assert not torch.equal(original, changed)
+    outputs = replay(prepared, {**inputs, f"past_{name}": changed}, stage, vocab)
+    # Hide the swap in the returned history. Only the SDPA read exposes it exactly.
+    restored = list(outputs)
+    index = prepared.output_names.index(f"present_{name}")
+    restored[index] = restored[index].clone()
+    restored[index][:, :, :-1] = original
+    return tuple(restored)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "replay_program", exchange)
+    role = "key" if llama else "key_rope"
+    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_{layer}.{role}: changed history"):
+      scaled_export_measurements(case, 751, positions, dtype, native, patch)
+  scaled_export_measurements(case, 751, positions, dtype, native, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["mla_complex", "mla_rank_pairs", "moe"])
+@pytest.mark.parametrize("slot", [0, -1], ids=["past", "new"])
+def test_mixed_scaled_shared_key(case, slot, monkeypatch):
+  import attention_numerics as a
+
+  original = a.ExportAttention.errors
+
+  def change_head(self, stage, *args, **kwargs):
+    if stage == "decode.3":
+      key = self.calls[1][0][1]
+      # Only one expanded head changes. Leave the compressed cache untouched.
+      value = key[1, 3, slot, -1]
+      value.copy_(torch.nextafter(value, torch.full_like(value, torch.inf)))
+    return original(self, stage, *args, **kwargs)
+
+  def run():
+    return a.check_export(case, 3, (2, 3, 1, 1), seed=717, dtype=torch.bfloat16)
+
+  field = "sdpa_1.key_rope: changed history" if slot == 0 else "present_k_rope_1: wrong cache"
+  with monkeypatch.context() as patch:
+    patch.setattr(a.ExportAttention, "errors", change_head)
+    with pytest.raises(NumericalConflict, match=f"decode.3.{field}"):
+      run()
+  run()
 
 
 @pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)

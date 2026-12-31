@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P695–P699](#p695p699-design-and-acceptance) — **0/5 tasks complete** (T946–T950).
+
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
 [P689–P693](#p689p693-design-and-acceptance) — **5/5 tasks complete** (T940–T944).
@@ -6746,3 +6748,60 @@ Preserve missing evidence errors, numerical bounds and handoff identity.
 **Progress** — **1/1 engine tasks complete** (T945). **P0**
 
 - [x] **T945** *(DONE)* T944. Reproduce native retention errors before export, check the surviving suffix and repeat the 24 changes and all supported low precision handoffs on both builds. — Both builds caught 14 in-place and 24 output edits, reproduced 120 handoff reports and passed 5,613 distinct tests. [T945](calibration/verification.md#t945-results).
+
+
+## P695–P699 design and acceptance
+
+At 93f6182 the [T944 probes](calibration/verification.md#t944-results)
+show four unpadded fixtures outside the low precision export checks.
+Use the existing two-layer synthetic CPU models, batch two, BF16 and
+FP16. Compare the seven-token direct prefill and the three, two,
+three native chunks followed by two single-token exports against
+the independent full-prefix FP64 reference. Only the direct path
+initializes the first decode from reference history.
+
+For each fixture and dtype take the maximum absolute and relative
+L2 errors separately across both builds, requests and seeds 717–719
+in input epsilon units. Round twice each maximum up to a power of two.
+Separate normalized Q/K and cached keys for Qwen3. Freeze all four
+sets before opening seeds 720–722. Record any misses without tuning.
+Check native handoff identity and physical shapes. In particular,
+Mistral retains the last two slots, so both native continuation
+chunks replace all prior slots.
+
+All unpadded masks match the all-ones export example. Try replacing
+the mask input with a constant. If the numerical checks miss this,
+challenge the same graph with a single hidden key and verify exact
+visibility at both live SDPA calls. Keep this structural control
+separate from calibrated requests. Preserve existing bounds, FP32
+reports, public protocols and evidence decisions.
+
+## P695 — Calibrate unpadded grouped attention
+
+**Progress** — **0/1 engine tasks complete** (T946). **P0**
+
+- [ ] **T946** *(TODO)* T945. Freeze Llama, Qwen2 and Mistral limits for both requests. Check head widths, positions, full and sliding histories and handoff identity.
+
+## P696 — Calibrate full attention Qwen3
+
+**Progress** — **0/1 engine tasks complete** (T947). **P0**
+
+- [ ] **T947** *(TODO)* T946. Verify both full layers and freeze separate normalized Q/K bounds, retaining mixed-window coverage and request guards.
+
+## P697 — Verify untouched seeds and model-specific faults
+
+**Progress** — **0/1 engine tasks complete** (T948). **P0**
+
+- [ ] **T948** *(TODO)* T947. Check 720–722 against the committed limits. Challenge rotary positions, projection biases, window replacement, normalization and missing evidence. Confirm recovery.
+
+## P698 — Verify mask dependence on the live graph
+
+**Progress** — **0/1 engine tasks complete** (T949). **P0**
+
+- [ ] **T949** *(TODO)* T948. Test a constant mask on direct and handed-off graphs. If missed, verify that hiding a visible key changes the expected rows and leaves adjacent keys and the other batch row unchanged.
+
+## P699 — Reconcile results and review evidence
+
+**Progress** — **0/1 engine tasks complete** (T950). **P1**
+
+- [ ] **T950** *(TODO)* T949. Reconcile test IDs, prior measurements, FP32 output and saved report digests across both builds. Check local evidence for open public fields and rank the next reproducible gaps.

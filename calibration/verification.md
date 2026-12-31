@@ -32502,3 +32502,26 @@ The 28 adjacent reruns count once. Pyright and Ruff passed.
    with actual cache handoff. Calibrate it separately from the
    four-pair T994 suite. Keep the 476 public gaps open until
    new evidence changes their individual verdicts.
+
+### T1003 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py
+-k yarn_index`. Both Transformers 5.26.0 and 5.28.0.dev0
+(`810061e9`) passed all eight cases and all 164 tests in the file
+on CPU with PyTorch 2.15.0. Use the T1002 pinned indexer and insert
+two nonzero padded inputs between the candidates. The cumulative
+prefix is 0, 1, 1, 1, 2, 3. Compare native prefix writes of 5
+or 3+2 tokens. Rebuild one history in a single compressed update
+and append the 2045 synthetic filler keys to the other. Both
+histories and the final appended key match the analytic tensor
+exactly, including two unused slots. All final scores match
+between histories, with negative infinity in the unused slots.
+
+Capture compact ranks at top-k. Both dtypes select rank 0
+(physical 0) on the FP32 grid and rank 1 (physical 3) on the
+cast grid. The 2047 leaders occupy columns 4 through 2050.
+Check unavailable prefix entries as -1, and compare Boolean
+SDPA and additive eager masks to enumerated physical columns.
+Dropped observations, exchanged ranks and physical IDs, a
+finite unused score and a visible pad all fail. This measures
+mask construction only. No SDPA or sparse kernel ran here.

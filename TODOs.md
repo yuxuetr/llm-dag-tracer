@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P764–P768](#p764p768-design-and-acceptance) — **3/5 tasks complete** (T1015–T1019).
+[P764–P768](#p764p768-design-and-acceptance) — **4/5 tasks complete** (T1015–T1019).
 
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
@@ -7716,9 +7716,9 @@ keep synthetic results separate from public coverage.
 
 ## P767 — Exercise the released selection budget
 
-**Progress** — **0/1 engine tasks complete** (T1018). **P1**
+**Progress** — **1/1 engine tasks complete** (T1018). **P1**
 
-- [ ] **T1018** *(TODO)* T1017. Compare a two-layer synthetic decoder at 2048 and 2049 valid tokens with the independent prefix. Require a separated cutoff and one physical exclusion in each layer at 2049.
+- [x] **T1018** *(DONE)* T1017. Compare a two-layer synthetic decoder at 2048 and 2049 valid tokens with the independent prefix. Require a separated cutoff and one physical exclusion in each layer at 2049. — Both builds matched the two exact 2049-token exclusions and rejected a layer swap. [T1018](calibration/verification.md#t1018-results).
 
 ## P768 — Reconcile sparse verification
 

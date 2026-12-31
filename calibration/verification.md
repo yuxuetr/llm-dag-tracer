@@ -30886,3 +30886,34 @@ edit in place. Swap the batch rows of column -3 before the mask
 reaches its consumers. All 110 unpadded graphs still passed on
 both builds. Editing only column -2 in the test leaves both
 values at -3 identical, even within Mistral's three-slot window.
+
+### T964 results
+
+Run the [T960 command](#t960-results) with `-k sdpa_precision_mask`.
+All 12 initial Llama, Mistral and routed MLA controls missed the
+[T963 swap](#t963-results). Both builds now detect both rows in
+all 110 unpadded programs and retain the 110 constant-mask checks.
+
+For each unpadded fixture and dtype, two rows times 6 + 7 + 8 + 8 + 9
+earlier keys give 76 toggles. Recount as in [T961](#t961-results).
+Check that each clean and restored request changed exactly one bit
+and preserved every other input. Compare the observed masks on
+queries valid before and after the change.
+
+| Graphs | Toggles | Both layers changed | Only full layer changed | Neither changed |
+| --- | ---: | ---: | ---: | ---: |
+| 110 unpadded | 1,672 | 1,576 | 0 | 96 |
+| 30 padded | 452 | 276 | 80 | 96 |
+| All 140 | 2,124 | 1,852 | 80 | 192 |
+
+All 56 mask tests passed. Replacing their earlier results in
+[T963](#t963-results) reproduced all 5,908 IDs in each fresh
+collection. Ruff and both full Pyright runs passed.
+
+**Position sensitivity.** For the 44 unpadded native handoffs
+at seed 721, let p be the common position at each step. Insert
+`2 * position_ids - p` before all position consumers in each
+program. The original input stays unchanged. Advancing one row
+now advances the effective position by two. All 44 programs on
+both builds passed T962, which checks whether Q and K respond
+but does not establish the exact displacement.

@@ -2918,44 +2918,74 @@ def edited_input(ep, slot, op, *args, column=None):
     ep.graph_module.recompile()
 
 
+def check_mask_key(module, request, windows, row, key):
+  from attention_numerics import ExportAttention
+
+  stage, names, inputs = request
+  mask = inputs["attention_mask"]
+  changed = mask.clone()
+  changed[row, key] = 1 - mask[row, key]
+  current = [changed.clone() if name == "attention_mask" else inputs[name] for name in names]
+  with ExportAttention() as attention:
+    module(*current)
+  assert len(attention.calls) == 2
+  queries = inputs["input_ids"].size(1)
+  # Preserve the full mask comparison on the originally unpadded fixtures.
+  valid = (mask if mask.all() else changed)[:, -queries:].bool()
+  for i, (operands, _, _) in enumerate(attention.calls):
+    window = windows[i] or mask.size(1)
+    width = window if queries == 1 else mask.size(1)
+    age = torch.arange(-queries, 0)[:, None] - torch.arange(-width, 0)
+    visible = (age >= 0) & (age < window) & changed[:, None, None, -width:].bool()
+    if len(operands) != 4 or not isinstance(operands[3], torch.Tensor):
+      raise ValueError(f"{stage}.sdpa_{i}.mask: missing mask")
+    actual = operands[3]
+    if (
+      actual.dtype != torch.bool
+      or actual.shape != visible.shape
+      or not torch.equal(actual[:, 0][valid], visible[:, 0][valid])
+    ):
+      raise NumericalConflict(f"{stage}.sdpa_{i}.mask: wrong visible keys for row {row} key {key}")
+
+
+def check_mask_history(module, request, windows, row):
+  _, _, inputs = request
+  mask = inputs["attention_mask"][row]
+  # A hidden key needs a later valid query to make its effect observable.
+  for key in range(mask.size(0) - 1):
+    if mask[key + 1 :].any():
+      check_mask_key(module, request, windows, row, key)
+
+
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
 def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
-  import attention_numerics as a
-
-  def check_mask(ep, stage, args, visible):
-    with a.ExportAttention() as attention:
-      ep.module()(*args)
-    assert len(attention.calls) == 2
-    for i, (operands, _, _) in enumerate(attention.calls):
-      actual = operands[3]
-      if actual.dtype != torch.bool or not torch.equal(actual, visible):
-        raise NumericalConflict(f"{stage}.sdpa_{i}.mask: wrong visible keys")
-
-  for ep, (stage, names, inputs) in precision_exports(case, dtype, native, monkeypatch):
-    args = [inputs[name] for name in names]
+  windows = (3, 3) if case == "mistral" else (None, None)
+  for ep, request in precision_exports(case, dtype, native, monkeypatch):
+    stage, names, inputs = request
     slot = names.index("attention_mask")
-    mask = args[slot].clone()
+    mask = inputs["attention_mask"]
     assert mask.eq(1).all()
-    # Change only row two's previous key, still inside even the shortest window.
-    mask[1, -2] = 0
-    args[slot] = mask
-    queries = inputs["input_ids"].size(1)
-    length = mask.size(1)
-    width = 3 if case == "mistral" and queries == 1 else length
-    age = torch.arange(-queries, 0)[:, None] - torch.arange(-width, 0)
-    allowed = (age >= 0) & (age < (3 if case == "mistral" else length))
-    visible = allowed & mask[:, None, None, -width:].bool()
-
-    check_mask(ep, stage, args, visible)
+    module = ep.module()
+    for row in (0, 1):
+      check_mask_history(module, request, windows, row)
     with (
       edited_input(ep, slot, torch.ops.aten.ones_like.default),
       pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"),
     ):
-      check_mask(ep, stage, args, visible)
-    check_mask(ep, stage, args, visible)
+      check_mask_key(ep.module(), request, windows, 1, -2)
+    # The oldest visible decode key in the three-slot Mistral window.
+    with edited_input(ep, slot, torch.ops.aten.flip.default, [0], column=-3):
+      edited = ep.module()
+      key = mask.size(1) - 3
+      for row in (0, 1):
+        with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask: .*row {row} key {key}$"):
+          check_mask_history(edited, request, windows, row)
+    restored = ep.module()
+    for row in (0, 1):
+      check_mask_history(restored, request, windows, row)
 
 
 @pytest.mark.parametrize(
@@ -2966,44 +2996,6 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
 def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
-  from attention_numerics import ExportAttention
-
-  def check_key(module, request, row, key):
-    stage, names, inputs = request
-    mask = inputs["attention_mask"]
-    changed = mask.clone()
-    changed[row, key] = 1 - mask[row, key]
-    current = [changed.clone() if name == "attention_mask" else inputs[name] for name in names]
-    with ExportAttention() as attention:
-      module(*current)
-    assert len(attention.calls) == 2
-    queries = inputs["input_ids"].size(1)
-    valid = changed[:, -queries:].bool()
-    for i, (operands, _, _) in enumerate(attention.calls):
-      window = windows[i] or mask.size(1)
-      width = window if queries == 1 else mask.size(1)
-      age = torch.arange(-queries, 0)[:, None] - torch.arange(-width, 0)
-      visible = (age >= 0) & (age < window) & changed[:, None, None, -width:].bool()
-      if len(operands) != 4 or not isinstance(operands[3], torch.Tensor):
-        raise ValueError(f"{stage}.sdpa_{i}.mask: missing mask")
-      actual = operands[3]
-      if (
-        actual.dtype != torch.bool
-        or actual.shape != visible.shape
-        or not torch.equal(actual[:, 0][valid], visible[:, 0][valid])
-      ):
-        raise NumericalConflict(
-          f"{stage}.sdpa_{i}.mask: wrong visible keys for row {row} key {key}"
-        )
-
-  def check_history(module, request, row):
-    _, _, inputs = request
-    mask = inputs["attention_mask"][row]
-    # A hidden key needs a later valid query to make its effect observable.
-    for key in range(mask.size(0) - 1):
-      if mask[key + 1 :].any():
-        check_key(module, request, row, key)
-
   for ep, request in precision_exports(case, dtype, native, monkeypatch):
     stage, names, inputs = request
     slot = names.index("attention_mask")
@@ -3013,25 +3005,25 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
     assert mask[:, column].all() and mask[:, column + 1 :].any(-1).all()
 
     for row in (0, 1):
-      check_history(ep.module(), request, row)
+      check_mask_history(ep.module(), request, windows, row)
     with edited_input(ep, slot, torch.ops.aten.flip.default, [0], column=column):
       for row in (0, 1):
         with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"):
-          check_key(ep.module(), request, row, column)
+          check_mask_key(ep.module(), request, windows, row, column)
     if stage != "prefill":
       # Age four has expired in every sliding layer, but survives in full attention.
       assert mask[:, -5].all()
       with edited_input(ep, slot, torch.ops.aten.flip.default, [0], column=-5):
         for row in (0, 1):
           if case == "mistral_padded":
-            check_history(ep.module(), request, row)
+            check_mask_history(ep.module(), request, windows, row)
           else:
             layer = 1 if case == "qwen3_window" else 0
             key = mask.size(1) - 5
             with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_{layer}.mask: .*key {key}$"):
-              check_history(ep.module(), request, row)
+              check_mask_history(ep.module(), request, windows, row)
     for row in (0, 1):
-      check_history(ep.module(), request, row)
+      check_mask_history(ep.module(), request, windows, row)
 
 
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))

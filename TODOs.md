@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **0/1 tasks complete** (T978).
+[P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
 [P726](#p726--verify-the-remaining-causal-score-scales) — **1/1 tasks complete** (T977).
 
@@ -7175,6 +7175,6 @@ Keep the ideal reference, pass thresholds and frozen reports
 unchanged. Test short rows only, without allocating a long
 context or claiming checkpoint accuracy.
 
-**Progress** — **0/1 engine tasks complete** (T978). **P1**
+**Progress** — **1/1 engine tasks complete** (T978). **P1**
 
-- [ ] **T978** *(TODO)* T977. Exercise 7 + 1 + 1 tokens at offsets 0, 8188 and 131063 on both builds. Detect an altered interpolation without reading the model buffer as the answer. Record the two reference scopes separately.
+- [x] **T978** *(DONE)* T977. Exercise 7 + 1 + 1 tokens at offsets 0, 8188 and 131063 on both builds. Detect an altered interpolation without reading the model buffer as the answer. Record the two reference scopes separately. — Both builds passed 63 comparisons, rejected three altered grids and reconciled 5,992 Python test IDs. [T978](calibration/verification.md#t978-results).

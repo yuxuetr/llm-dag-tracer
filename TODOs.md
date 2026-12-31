@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P653–P657](#p653p657-design-and-acceptance) — **2/5 tasks complete** (T904–T908).
+[P653–P657](#p653p657-design-and-acceptance) — **3/5 tasks complete** (T904–T908).
 
 [P652](#p652--check-live-qwen2-rotary-views) — **1/1 tasks complete** (T903).
 
@@ -6248,9 +6248,9 @@ the live contract. Preserve public protocols, counts and partial coverage.
 
 ## P655 — Check the normalized projection inputs
 
-**Progress** — **0/1 engine tasks complete** (T906). **P0**
+**Progress** — **1/1 engine tasks complete** (T906). **P0**
 
-- [ ] **T906** *(TODO)* T905. Verify the link from each residual through its RMSNorm to Q/K/V and gate/up in Qwen2. Check the registered scale and the observed precision conversions. Reject bypasses without changing scalar work.
+- [x] **T906** *(DONE)* T905. Verify the link from each residual through its RMSNorm to Q/K/V and gate/up in Qwen2. Check the registered scale and the observed precision conversions. Reject bypasses without changing scalar work. — Both builds rejected all 18 substitutions and passed the 65 Qwen2 cases. [T906](calibration/verification.md#t906-results).
 
 ## P656 — Verify the shared decoder path
 

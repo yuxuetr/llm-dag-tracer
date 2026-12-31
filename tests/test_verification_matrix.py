@@ -3399,6 +3399,59 @@ def test_full_decoder_rotary_layout(decoder_pair, mode, site):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["gate_proj", "act_fn", "up_proj"])
+def test_full_decoder_mlp_product(decoder_pair, mode, site):
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = matrix.GraphIR.model_validate_json(decoder_pair[3][mode])
+  clean = matrix.expanded_products(model, graph)
+  mlp = model.model.layers[-1].mlp
+  gate = []
+
+  def replace(_, args, out):
+    if out.shape[1] == graph.trace.seq_len:
+      return out.detach() if site == "gate_proj" else gate[-1]
+
+  with (
+    mlp.gate_proj.register_forward_hook(lambda _, args, out: gate.append(out)),
+    getattr(mlp, site).register_forward_hook(replace),
+    pytest.raises(ValueError, match=r"MLP.*layers\.1"),
+  ):
+    matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["o_proj", "down_proj", "lm_head"])
+@pytest.mark.parametrize("edit", ["overlap", "detach"])
+def test_full_decoder_outputs(decoder_pair, mode, site, edit):
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = matrix.GraphIR.model_validate_json(decoder_pair[3][mode])
+  clean = matrix.expanded_products(model, graph)
+  last = model.model.layers[-1]
+  proj = {
+    "o_proj": last.self_attn.o_proj,
+    "down_proj": last.mlp.down_proj,
+    "lm_head": model.lm_head,
+  }
+
+  def replace(_, args):
+    x = args[0]
+    if x.shape[1] != graph.trace.seq_len:
+      return
+    if edit == "detach":
+      return (x.detach(),)
+    return (x.as_strided(x.shape, (*x.stride()[:-1], 0)),)
+
+  location = "lm_head" if site == "lm_head" else rf"layers\.1.*{site}"
+  with (
+    proj[site].register_forward_pre_hook(replace),
+    pytest.raises(ValueError, match="input.*" + location),
+  ):
+    matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize(
   "site", ["q", "k", "v", "gate", "up", "residual", "weight", "variance", "cast"]
 )

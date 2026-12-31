@@ -29048,3 +29048,49 @@ All 18 changes across three families and two modes escaped detection
 in each build. For attention, prefill materializes the transposed
 heads while single-token decode can keep the original storage.
 Both cases require checking the subsequent flattening.
+
+### T909 results
+
+Both T904 builds accepted all 18 overlaps described in T908 and
+18 more detached inputs with unchanged layouts. For the three
+supported families, require the actual transposed SDPA result or
+its observed contiguous copy, reshaped to merge the heads. Match
+the down projection to the MLP product and the full-sequence logits
+head to the last RMSNorm, including a full-range view.
+
+The product alone did not prove its inputs. Returning the raw gate
+instead of the activated gate or up projection, or detaching the
+gate before SiLU, also preserved all counts. The 17 public pairs
+use SiLU. Check the gate, SiLU result and up projection at their
+consumers. For other activations only the up operand and final
+product are checked here. The existing GELU operator check still
+applies. Run the [T907 tests](#t907-results) with
+`-k 'full_decoder_outputs or full_decoder_mlp_product'` to repeat
+these 54 substitutions and restoration controls.
+
+Both builds rejected all 54 synthetic changes. Cycle the three
+zero-stride edits over the [T908 pairs](#t908-results) in the same
+order within each family. Each build rejected 34 edits and recovered
+all 34 subtotals. The two 69-pair compute exports matched T908 byte
+for byte. The four existing activation and binary controls initially
+lost the operator name when the earlier check fired. The errors now
+identify the missing SiLU or incorrect multiply as well as the layer.
+The original assertions passed without changes.
+
+The 450 matrix and request-profile tests replaced the corresponding
+396 T908 results. The combined passing IDs matched all 4,604 collected
+Python tests per environment. Ruff and both full Pyright checks
+passed. The T908 matrix, Rust suite and standalone numerical controls
+were not rerun after this final projection change.
+
+#### Priorities after T909
+
+1. Check the live scale and causal mask at SDPA, including a shifted
+   decode position with the same cache length. Compare to independent
+   request geometry before drawing any numerical conclusions.
+2. Probe the five pinned dense Qwen3 pairs separately. Each graph
+   has Q and K norms. The official implementation normalizes the
+   split heads before transposing, so the current direct projection
+   view check cannot be applied unchanged.
+3. Keep the [open fields](#t908-results) separate. Reassess opaque
+   costs, headers and position limits when independent evidence changes.

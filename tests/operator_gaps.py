@@ -529,6 +529,7 @@ class _DecoderOperands:
 
   def __init__(self, model):
     self.model = model
+    self.silu = model.config.hidden_act == "silu"
     self.skip = None
     self.projections = {}
     self.angles = {}
@@ -538,11 +539,30 @@ class _DecoderOperands:
     self.repeats = {}
 
   def projection(self, owner, input, output):
+    if owner.endswith(".o_proj"):
+      # With one token the transposed SDPA result may already be contiguous.
+      heads = self.projections.pop(owner, None)
+      if (
+        heads is None
+        or not heads.is_contiguous()
+        or not _same_operand(input, heads.reshape(*heads.shape[:2], -1))
+      ):
+        raise ValueError(f"wrong attention input at {owner}")
+    elif owner.endswith(".down_proj"):
+      if input is not self.projections.pop(owner, None):
+        raise ValueError(f"wrong MLP product input at {owner}")
+    elif owner.endswith(".lm_head"):
+      # The full-logits request selects every token with a full-range slice.
+      final = self.normalized.pop(owner, None)
+      if final is None or (input is not final and not _same_operand(input, final.view_as(final))):
+        raise ValueError(f"wrong final norm input at {owner}")
     if owner.endswith(
       (".q_proj", ".k_proj", ".v_proj", ".gate_proj", ".up_proj")
     ) and input is not self.normalized.pop(owner, None):
       raise ValueError(f"wrong normalized input at {owner}")
-    if owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj")):
+    if owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj", ".up_proj")) or (
+      self.silu and owner.endswith(".gate_proj")
+    ):
       self.projections[owner] = output
     elif owner.endswith(".v_proj"):
       self.projections[owner.removesuffix("_proj")] = self.heads_of(
@@ -589,7 +609,9 @@ class _DecoderOperands:
     if source is not self.skip:
       raise ValueError(error)
     layer, _, name = owner.rpartition(".")
-    if name == "input_layernorm":
+    if name == "norm":
+      self.normalized[owner.partition(".")[0] + ".lm_head"] = result
+    elif name == "input_layernorm":
       for role in ("q", "k", "v"):
         self.normalized[f"{layer}.self_attn.{role}_proj"] = result
     else:
@@ -651,7 +673,7 @@ class _DecoderOperands:
   def observe(self, owner, op, args, result):
     if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
       self.skip = result
-    elif owner.endswith((".input_layernorm", ".post_attention_layernorm")):
+    elif owner.endswith((".input_layernorm", ".post_attention_layernorm", ".model.norm")):
       if op == "aten.mul.Tensor" and args[0].ndim == 1:
         self.norm_output(owner, args, result)
       elif op in _FULL_CALLS or op in ("aten._to_copy.default", "aten.pow.Tensor_Scalar"):
@@ -662,9 +684,27 @@ class _DecoderOperands:
       elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in self.angles:
         # Scaling and the optional cast to the request dtype preserve the table's role.
         self.angles[result] = self.angles.pop(args[0])
+    elif self.silu and owner.endswith(".mlp.act_fn") and op == "aten.silu.default":
+      gate = owner.rpartition(".")[0] + ".gate_proj"
+      if args[0] is not self.projections.pop(gate, None):
+        raise ValueError(f"wrong MLP gate input at {owner}")
+      self.projections[owner] = result
+    elif owner.endswith(".mlp") and op == "aten.mul.Tensor":
+      if self.silu and owner + ".act_fn" not in self.projections:
+        raise ValueError(f"missing MLP activation at {owner}.act_fn for aten.silu.default")
+      if args[1] is not self.projections.pop(owner + ".up_proj", None) or (
+        self.silu and args[0] is not self.projections.pop(owner + ".act_fn", None)
+      ):
+        raise ValueError(f"wrong MLP product at {owner} for {op}")
+      self.projections[owner + ".down_proj"] = result
     elif owner.endswith(".self_attn"):
       if op == "aten.add.Tensor":
         self.rotary_sum(owner, args, result)
+      elif op == "aten.clone.default" and owner + ".o_proj" in self.projections:
+        # Prefill materializes the transposed heads before merging the last two axes.
+        if not _same_operand(args[0], self.projections[owner + ".o_proj"]):
+          raise ValueError(f"wrong attention copy input at {owner}.o_proj")
+        self.projections[owner + ".o_proj"] = result
       elif op == "aten.cat.default" and args[1:] == (-2,):
         for key in (owner + ".k", owner + ".v"):
           if len(args[0]) == 2 and args[0][0] is self.history_by_role.get(key):
@@ -761,6 +801,9 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         if decoder is not None and func is torch.nn.functional.scaled_dot_product_attention:
           owner = max(counter.mod_tracker.parents, key=len)
           decoder.check_sdpa(owner, args, (kwargs or {}).get("enable_gqa", False))
+          result = func(*args, **(kwargs or {}))
+          decoder.projections[owner + ".o_proj"] = result.transpose(1, 2)
+          return result
         result = func(*args, **(kwargs or {}))
         if func is torch.nn.functional.linear:
           record_projection("aten.linear.default", result, *args, **(kwargs or {}))

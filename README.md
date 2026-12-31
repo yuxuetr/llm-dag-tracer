@@ -1643,6 +1643,9 @@ and MLP projections. It checks the rotary [views](calibration/verification.md#t9
 [signed halves and sums](calibration/verification.md#t904-results)
 and the actual [Q, K and V inputs to SDPA](calibration/verification.md#t905-results),
 including cache concatenation and grouped head order.
+It also checks [the inputs to the output projections](calibration/verification.md#t909-results)
+against the merged attention heads, MLP product and final normalized
+states for full-sequence logits.
 These checks establish selected tensor origins on meta. They do
 not verify checkpoint values or every intermediate activation.
 Scalar-base powers, floating clamps and elementwise maxima have

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P714](#p714--verify-live-rotary-angles) — **0/1 tasks complete** (T965).
+
 [P713](#p713--extend-per-row-mask-checks-to-unpadded-exports) — **1/1 tasks complete** (T964).
 
 [P708–P712](#p708p712-design-and-acceptance) — **5/5 tasks complete** (T959–T963).
@@ -6992,3 +6994,19 @@ and reconcile both builds. Keep structural inputs out of calibration.
 **Progress** — **1/1 engine tasks complete** (T964). **P0**
 
 - [x] **T964** *(DONE)* T963. Detect the missed column in all 110 unpadded programs and verify historical mask dependence across both rows of all 140 exports. — Both builds caught 220 unpadded row swaps and matched all 2,124 toggles across 140 graphs. [T964](calibration/verification.md#t964-results).
+
+
+## P714 — Verify live rotary angles
+
+The [T964 control](calibration/verification.md#t964-results)
+doubled the effective position step on 44 decode graphs without
+breaking per-row Q/K sensitivity. On both builds the fixtures use
+FP32 phase inputs to cos and sin or to polar for DeepSeek V2.
+Check these live inputs against the requested positions multiplied
+by the default inverse frequencies rounded to the fixture dtype.
+Use the fixed fixture widths and base independently of the graph.
+Retain Q/K checks and the existing numerical limits.
+
+**Progress** — **0/1 engine tasks complete** (T965). **P0**
+
+- [ ] **T965** *(TODO)* T964. Verify the angles for both rows at every decode step, detect double steps and missing or wrong phase evidence, then reconcile the two builds.

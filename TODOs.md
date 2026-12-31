@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P664](#p664--extend-the-fp64-attention-reference) — **0/1 tasks complete** (T915).
+
 [P659–P663](#p659p663-design-and-acceptance) — **5/5 tasks complete** (T910–T914).
 
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
@@ -6328,3 +6330,18 @@ protocols and never promote fields from unchanged counters alone.
 **Progress** — **1/1 engine tasks complete** (T914). **P1**
 
 - [x] **T914** *(DONE)* T910–T913. Mutate and restore all 22 affected pairs. Compare the 69 paired requests, public matrix and compute exports to T908 in both environments, run regression gates and review unresolved fields against available evidence. — Both builds rejected all 132 live changes and 12,332 graph or counter edits. The twelve files reproduced T908. [T914](calibration/verification.md#t914-results).
+
+
+## P664 — Extend the FP64 attention reference
+
+**Progress** — **0/1 engine tasks complete** (T915). **P0**
+
+[T914](calibration/verification.md#t914-results) reproduced two gaps
+in the synthetic reference. Derive Qwen2 head width from hidden size
+and head count when omitted. Use nonzero Q/K/V biases. Apply Mistral's
+uniform three-token window to both attention probabilities and the
+retained cache. Use the existing independent full-prefix computation.
+Test below, at and above the eviction boundary, multi-token chunks,
+exported steps and actual eager history handed to consecutive exports.
+
+- [ ] **T915** *(TODO)* T914. Add Qwen2 and Mistral to the offline numerical audit. Detect dropped biases, illegal key visibility, shifted decode positions and missing cache evidence. Reproduce the previous 50 profiles in both builds and keep synthetic results separate from public fields.

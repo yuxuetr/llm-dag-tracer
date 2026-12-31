@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P758–P762](#p758p762-design-and-acceptance) — **3/5 tasks complete** (T1009–T1013).
+[P758–P762](#p758p762-design-and-acceptance) — **4/5 tasks complete** (T1009–T1013).
 
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
@@ -7629,9 +7629,9 @@ No public coverage increase follows from synthetic tests alone.
 
 ## P761 — Verify batched V3.2 index selection
 
-**Progress** — **0/1 engine tasks complete** (T1012). **P1**
+**Progress** — **1/1 engine tasks complete** (T1012). **P1**
 
-- [ ] **T1012** *(TODO)* T1011. Compare compact cache contents, scores, ranks, physical columns and masks to independent per-row expectations across chunk boundaries. Reject cross-row leakage and padding errors.
+- [x] **T1012** *(DONE)* T1011. Compare compact cache contents, scores, ranks, physical columns and masks to independent per-row expectations across chunk boundaries. Reject cross-row leakage and padding errors. — Both builds passed all 24 index cases, including four unequal-count batches. [T1012](calibration/verification.md#t1012-results).
 
 ## P762 — Reconcile verification results
 

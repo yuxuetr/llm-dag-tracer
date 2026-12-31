@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P658](#p658--check-decoder-output-projections) — **0/1 tasks complete** (T909).
+[P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
 [P653–P657](#p653p657-design-and-acceptance) — **5/5 tasks complete** (T904–T908).
 
@@ -6269,7 +6269,7 @@ the live contract. Preserve public protocols, counts and partial coverage.
 
 ## P658 — Check decoder output projections
 
-**Progress** — **0/1 engine tasks complete** (T909). **P0**
+**Progress** — **1/1 engine tasks complete** (T909). **P0**
 
 [T908](calibration/verification.md#t908-results) exposed 18 undetected
 overlapping inputs. Follow the SDPA result through its transpose,
@@ -6277,4 +6277,4 @@ optional copy and head merge. Require the MLP product and final norm
 at their respective consumers. Check origin even when a replacement
 has the correct layout. Keep these checks on the three proven families.
 
-- [ ] **T909** *(TODO)* T908. Reject overlap and lost provenance at the attention output, MLP down projection and logits head. Restore clean inputs, repeat the 17 pinned pairs and compare the 69-pair compute reports on both builds.
+- [x] **T909** *(DONE)* T908. Reject overlap and lost provenance at the attention output, MLP down projection and logits head. Restore clean inputs, repeat the 17 pinned pairs and compare the 69-pair compute reports on both builds. — Both builds rejected 54 synthetic and 34 public edits. All 4,604 Python test IDs passed per build. [T909](calibration/verification.md#t909-results).

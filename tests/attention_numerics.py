@@ -15,8 +15,12 @@ from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
 
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
+PADDED = ("qwen2_padded", "mistral_padded")
+
 
 def config(case: str):
+  if case in PADDED:
+    case = case.removesuffix("_padded")
   options: dict = {"num_key_value_heads": 2, "head_dim": 16}
   if case == "qwen2":
     del options["head_dim"]
@@ -106,10 +110,13 @@ def fixture(case: str, prefix: int, continuation: int = 2):
 def layout(case: str, ids: Tensor):
   mask = torch.ones_like(ids)
   positions = torch.arange(ids.size(1)).expand_as(ids)
-  if case == "qwen3_window":
+  if case == "qwen3_window" or case in PADDED:
     # Nonzero IDs behind the mask expose accidental reads of padded keys.
+    # Keep the gap in Mistral's history at the first of the two final steps.
+    if ids.size(1) < 4:
+      raise ValueError("mixed padding needs at least four tokens")
     mask[0, 0] = 0
-    mask[1, -4] = 0
+    mask[1, -4 if case == "qwen3_window" else -3] = 0
     positions = mask.cumsum(1) + torch.tensor([[2], [9]])
   return mask, positions
 

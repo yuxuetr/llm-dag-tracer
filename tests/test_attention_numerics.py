@@ -116,6 +116,78 @@ def test_missing_probabilities_are_unavailable(monkeypatch):
   assert not isinstance(info.value, NumericalConflict)
 
 
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize("prefix", [2, 3, 5])
+def test_padded_decoder(case, prefix, monkeypatch):
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, prefix)
+  mask, positions = a.layout(case, ids)
+  assert mask.nonzero().size(0) == ids.numel() - 2
+  assert (mask == 0).nonzero().tolist() == [[0, 0], [1, prefix - 1]]
+  assert ids[mask == 0].all()
+  assert positions[:, prefix].tolist() == [prefix + 2, prefix + 9]
+  if case == "qwen2_padded":
+    assert model.model.layers[0].self_attn.q_proj.bias.count_nonzero()
+  lengths = []
+
+  def inspect(module, args, out):
+    if len(lengths) == 1:
+      for probabilities in out.attentions:
+        assert not probabilities[1, :, 0, -2].count_nonzero()
+        assert (probabilities[1, :, 0, -3] > 0).all()
+    lengths.append([layer.keys.size(-2) for layer in out.cache.layers])
+
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  with model.register_forward_hook(inspect):
+    errors = a.check_decoder(case, prefix)
+  assert len(errors) == 21
+  retained = [2] * 3 if case == "mistral_padded" else range(prefix, prefix + 3)
+  assert lengths == [[n, n] for n in retained]
+
+
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("mask", "probabilities_0"),
+    ("positions", "key_0"),
+    ("eviction", "value_1"),
+    ("missing", "value_1"),
+  ],
+)
+def test_padded_decoder_fault(case, fault, field, monkeypatch):
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 5)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  clean = a.check_decoder(case, 5)
+
+  def change(module, args, kwargs):
+    if kwargs["cache"] is not None:
+      if fault == "mask":
+        mask = kwargs["attention_mask"].clone()
+        mask[1, 4] = 1
+        kwargs["attention_mask"] = mask
+      if fault == "positions":
+        kwargs["position_ids"] = kwargs["position_ids"].flip(0)
+
+  def change_cache(module, args, output):
+    if output.logits.size(1) == 1:
+      layer = output.cache.layers[1]
+      layer.values = None if fault == "missing" else layer.values.roll(1, 2)
+
+  hook = (
+    model.register_forward_pre_hook(change, with_kwargs=True)
+    if fault in ("mask", "positions")
+    else model.register_forward_hook(change_cache)
+  )
+  with hook, pytest.raises(ValueError, match=f"decode.1.{field}") as error:
+    a.check_decoder(case, 5)
+  assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  assert a.check_decoder(case, 5) == clean
+
+
 @pytest.mark.parametrize("prefix", [3, 4, 5, 9, 17])
 def test_mixed_window(prefix):
   from attention_numerics import check_decoder
@@ -416,7 +488,17 @@ def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatc
 
 
 @pytest.mark.parametrize(
-  "case", ["llama", "qwen2", "mistral", "qwen3_window", "mla_rank_pairs", "moe"]
+  "case",
+  [
+    "llama",
+    "qwen2",
+    "qwen2_padded",
+    "mistral",
+    "mistral_padded",
+    "qwen3_window",
+    "mla_rank_pairs",
+    "moe",
+  ],
 )
 def test_chunked_decoder(case):
   import attention_numerics as a

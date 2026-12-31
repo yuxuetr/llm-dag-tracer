@@ -29366,3 +29366,26 @@ these six complete chains would pass, including all twelve cached
 steps across the six chains. The same combined check missed no V
 erasures. This comparison uses fixed bounds from the calibration
 seeds and does not alter public coverage.
+
+### T918 results
+
+In both [T916 builds](#t916-results) run the same test file with
+`-k 'padded or mixed_window or dense_decoder or chunked_decoder'`.
+All 16 padded checks initially failed at fixture selection. Reuse the
+T915 model configurations and change only the live mask and positions.
+The first row masks token zero. The second masks the third token from
+the end. IDs behind both masks are nonzero. Positions advance on real
+tokens only, with offsets two and nine. Compare valid queries and cache
+slots against the independent full-prefix calculation.
+
+For prefixes of two, three and five with two decode steps, the first
+decode must give zero probability to the second row's most recent
+cached key and positive probability to its predecessor in both layers.
+Mistral retains two physical entries, Qwen2 retains the entire history.
+Also exercise chunks of two, three and one after five prompt tokens.
+The eight clean runs included 182 tensor comparisons per build.
+
+Both environments passed all 49 selected cases. Each detected exposing
+the masked key, exchanging row positions, rolling the last layer's
+values and dropping them. Missing values remained unavailable and the
+other changes were conflicts. All eight restorations matched exactly.

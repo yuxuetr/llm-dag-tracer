@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P721–P725](#p721p725-design-and-acceptance) — **3/5 tasks complete** (T972–T976).
+[P721–P725](#p721p725-design-and-acceptance) — **4/5 tasks complete** (T972–T976).
 
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
@@ -7128,9 +7128,9 @@ new evidence directly supports changing them.
 
 ## P724 — Observe Llama 3 phase inputs
 
-**Progress** — **0/1 engine tasks complete** (T975). **P1**
+**Progress** — **1/1 engine tasks complete** (T975). **P1**
 
-- [ ] **T975** *(TODO)* T974. Check the 29 unchanged, six interpolated and 29 stretched bands at live exported phase inputs. Probe offsets 8191 through 8193 on the rotary module in FP32, BF16 and FP16. Reject missing and edited evidence and confirm the pinned table.
+- [x] **T975** *(DONE)* T974. Check the 29 unchanged, six interpolated and 29 stretched bands at live exported phase inputs. Probe offsets 8191 through 8193 on the rotary module in FP32, BF16 and FP16. Reject missing and edited evidence and confirm the pinned table. — Both builds rejected 30 live edits and matched all three sparse position probes per dtype. [T975](calibration/verification.md#t975-results).
 
 ## P725 — Reconcile scaled rotary evidence
 

@@ -32742,3 +32742,33 @@ seed 770 in FP32 and both low-precision construction paths.
 Remove the query rank, change each other dimension individually,
 alter the meta rank, remove or truncate the table and restore.
 These ranks and the two-layer depth are specific to the fixture.
+
+### T1010 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py -k wide`
+in the [T946 environments](#t946-results). The two new FP32
+tests failed before the export path was available. Run
+`wide_measurements(*wide_decoder(pinned_yarn, 770), export=True)`
+to inspect the 42 errors for each fixture. Both builds agree.
+
+| Family | QK vs FP64 prefix | QK vs eager | Logits vs FP64 prefix |
+| --- | ---: | ---: | ---: |
+| V2 | 1.402e-8 | 8.017e-9 | 1.498e-7 |
+| V3 | 2.081e-8 | 1.262e-8 | 1.302e-7 |
+
+These are maximum absolute errors for the two final tokens.
+After the 3+2+3 eager prefix, fork the cache. Continue the
+native path while running two actual exported programs on
+the same inputs. Pass all four returned tensors by identity
+to the second program. Check phase inputs, both SDPA calls,
+scale, mask, split Q/K, values, context, latent and rotary
+reads, returned states and logits. Multiply the captured
+Q/K in FP64 and apply the observed scale. Compare with the
+independent T1005 two-block prefix product and with the
+observed eager score before masking. This reconstruction
+cannot measure scores inside a fused kernel.
+
+Drop a phase or SDPA call, remove the scale gain, corrupt a
+single latent read and swap eager score rows after the prefix
+comparison. Each fails at the intended stage. Restore and
+repeat the same request exactly.

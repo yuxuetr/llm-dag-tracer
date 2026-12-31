@@ -665,8 +665,56 @@ class WideScores(TorchFunctionMode):
     return out
 
 
+def wide_export_step(stage, model, grid, gain, inputs, history, expected, scores):
+  import attention_numerics as a
+
+  dtype = model.dtype
+  mask, pos = inputs["attention_mask"], inputs["position_ids"]
+  polar = model.config.model_type == "deepseek_v2"
+  case = "mla_complex_yarn_wide" if polar else "mla_rank_pairs_yarn_wide"
+  prepared = a.prepare_export(case, model, stage, 2, 3, mask.size(1) - 1)
+  table = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
+  torch.testing.assert_close(table, grid, rtol=0, atol=0, msg=f"{stage}.rope.grid")
+  inputs.update({f"past_{k}": v for k, v in history.items()})
+  with RotaryAttention() as attention:
+    outputs = a.replay_program(prepared, inputs, stage, model.config.vocab_size)
+
+  phases = [(name, x) for name, x in attention.phases if not a.is_fake(x)]
+  names = ["polar"] if polar else ["cos", "sin"]
+  assert sorted(name for name, _ in phases) == names, f"{stage}.rope: phase calls"
+  angles = pos[..., None].float() * grid.float()
+  for name, value in phases:
+    target = angles if polar else angles.repeat(1, 1, 2)
+    torch.testing.assert_close(value, target, rtol=0, atol=0, msg=f"{stage}.rope.{name}")
+
+  results = dict(zip(prepared.output_names, outputs, strict=True))
+  assert len(results) == len(outputs) and results.keys() == {
+    "logits",
+    *(f"present_{k}" for k in history),
+  }
+  errors = attention.errors(stage, expected, mask, dtype, 2, gain=gain)
+  attention.check_cache(stage, history, results)
+  for name, value in results.items():
+    field = f"{stage}.{name}"
+    target = expected[name.removeprefix("present_")]
+    errors[field] = a.compare_tokens(field, value, target, mask, dtype)
+  for i, ((args, options, _), (target, observed)) in enumerate(
+    zip(attention.calls, scores, strict=True)
+  ):
+    # SDPA exposes its inputs. Only the eager score is directly observable.
+    q, k = args[:2]
+    product = (q.double() @ k.double().transpose(-1, -2)) * options["scale"]
+    for role, reference in (("scores", target), ("scores_vs_eager", observed.double())):
+      field = f"{stage}.sdpa_{i}.{role}"
+      if dtype == torch.float32:
+        errors[field] = a.compare(field, product, reference, torch.float64)
+      else:
+        errors[field] = a.precision_error(product, reference, field)
+  return errors, {k: results[f"present_{k}"] for k in history}
+
+
 @torch.no_grad()
-def wide_measurements(model, weights, ids, grid):
+def wide_measurements(model, weights, ids, grid, *, export=False):
   import attention_numerics as a
   from transformers.cache_utils import DynamicLayer
 
@@ -675,24 +723,31 @@ def wide_measurements(model, weights, ids, grid):
   cache = a.ObservedCache(model.config)
   history = {}
   errors = {}
+  exported = {}
+  past = {}
   start = 0
   for step, end in enumerate((3, 5, 8, 9, 10)):
     stage = f"decode.{step}" if step else "prefill"
     mask = torch.ones_like(ids[:, :end])
+    decode = export and start >= 8
     with pytest.MonkeyPatch.context() as patch:
       use_rounded_phases(patch, grid)
       expected = a.reference(
-        weights, ids[:, :end], mask, positions[:, :end], start, include_queries=True
+        weights,
+        ids[:, :end],
+        mask,
+        positions[:, :end],
+        start,
+        include_queries=True,
+        include_sdpa=decode,
       )
+    inputs = {
+      "input_ids": ids[:, start:end],
+      "position_ids": positions[:, start:end],
+      "attention_mask": mask,
+    }
     with WideScores() as trace:
-      output = model(
-        input_ids=ids[:, start:end],
-        position_ids=positions[:, start:end],
-        attention_mask=mask,
-        cache=cache,
-        use_cache=True,
-        output_attentions=True,
-      )
+      output = model(**inputs, cache=cache, use_cache=True, output_attentions=True)
     assert output.cache is cache and len(cache.layers) == len(output.attentions) == 2
     assert len(trace.products) == len(trace.scores) == len(trace.values) == 2, f"{stage}.scores"
     observed = {"logits": output.logits}
@@ -703,6 +758,7 @@ def wide_measurements(model, weights, ids, grid):
       observed[f"probabilities_{i}"] = output.attentions[i]
     cache.check_chunk(stage, history, observed, end - start, 2)
     history = {name: t.clone() for name, t in a.cache_states(observed).items()}
+    comparisons = []
     for i, (query, transposed_key, _) in enumerate(trace.products):
       scale, scores = trace.scores[i]
       field = f"{stage}.score_{i}"
@@ -719,12 +775,18 @@ def wide_measurements(model, weights, ids, grid):
       rotary = q[..., 128:] @ k[..., 128:].transpose(-1, -2)
       target = (static + rotary) * (gain**2 / math.sqrt(192))
       errors[field] = a.compare_tokens(field, scores, target, mask, model.dtype)
-    assert observed.keys() == expected.keys()
+      comparisons.append((target, scores))
+    assert observed.keys() == {name for name in expected if not name.startswith("sdpa_")}
     for name, value in observed.items():
       field = f"{stage}.{name}"
       errors[field] = a.compare_tokens(field, value, expected[name], mask, model.dtype)
+    if end == 8:
+      past = history
+    if decode:
+      row, past = wide_export_step(stage, model, grid, gain, inputs, past, expected, comparisons)
+      exported.update(row)
     start = end
-  return errors
+  return exported if export else errors
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V2", "V3"], indirect=True)
@@ -948,3 +1010,77 @@ def test_yarn_wide_preparation(pinned_yarn, dtype, cast, monkeypatch):
         prepare()
       assert isinstance(error.value, NumericalConflict) == (fault != "missing")
   prepare()
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V2", "V3"], indirect=True)
+def test_yarn_wide_export(pinned_yarn, monkeypatch):
+  import attention_numerics as a
+  from recurrent_numerics import NumericalConflict
+
+  args = wide_decoder(pinned_yarn, 770)
+
+  def replay():
+    return wide_measurements(*args, export=True)
+
+  original = a.replay_program
+  handoff = {}
+
+  def observe(prepared, inputs, stage, vocab):
+    if stage == "decode.4":
+      assert len(handoff) == 4
+      assert all(inputs[name] is value for name, value in handoff.items())
+    outputs = original(prepared, inputs, stage, vocab)
+    if stage == "decode.3":
+      for name, value in zip(prepared.output_names, outputs, strict=True):
+        if name.startswith("present_"):
+          handoff[name.replace("present_", "past_")] = value
+    return outputs
+
+  monkeypatch.setattr(a, "replay_program", observe)
+  clean = replay()
+  assert len(clean) == 42 and max(clean.values()) < 1e-5
+  for step in (3, 4):
+    for i in range(2):
+      for role in ("scores", "scores_vs_eager"):
+        assert clean[f"decode.{step}.sdpa_{i}.{role}"] < 1e-7
+
+  record = RotaryAttention.__torch_function__
+
+  def edit(self, func, types, args=(), kwargs=None):
+    out = record(self, func, types, args, kwargs)
+    if len(self.calls) == 2 and self.calls[1][0][1].size(-2) == 9:
+      if fault == "missing":
+        self.calls.pop()
+      elif fault == "phase":
+        self.phases.clear()
+      elif fault == "scale":
+        self.calls[1][1]["scale"] = 192**-0.5
+      elif fault == "latent":
+        self.latent_reads[1][1][1, 0, 0, 0] = 99
+    return out
+
+  for fault, error, pattern in (
+    ("missing", ValueError, "decode.3: missing SDPA"),
+    ("phase", AssertionError, "decode.3.rope"),
+    ("scale", NumericalConflict, "decode.3.sdpa_1.scale"),
+    ("latent", NumericalConflict, "decode.3.sdpa_1.kv_latent: changed history"),
+  ):
+    with monkeypatch.context() as patch:
+      patch.setattr(RotaryAttention, "__torch_function__", edit)
+      with pytest.raises(error, match=pattern):
+        replay()
+
+  compare = a.compare_tokens
+
+  def swap_rows(field, actual, *rest):
+    result = compare(field, actual, *rest)
+    if field == "decode.4.score_1":
+      # Change only the eager observation after its independent prefix comparison.
+      actual.copy_(actual.flip(0))
+    return result
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "compare_tokens", swap_rows)
+    with pytest.raises(NumericalConflict, match="decode.4.sdpa_1.scores_vs_eager"):
+      replay()
+  assert replay() == clean

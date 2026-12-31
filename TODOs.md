@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P695–P699](#p695p699-design-and-acceptance) — **3/5 tasks complete** (T946–T950).
+[P695–P699](#p695p699-design-and-acceptance) — **4/5 tasks complete** (T946–T950).
 
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
@@ -6805,9 +6805,9 @@ independent FP64 comparison.
 
 ## P698 — Verify mask dependence on the live graph
 
-**Progress** — **0/1 engine tasks complete** (T949). **P0**
+**Progress** — **1/1 engine tasks complete** (T949). **P0**
 
-- [ ] **T949** *(TODO)* T948. Test a constant mask on direct and handed-off graphs. If missed, verify that hiding a visible key changes the expected rows and leaves adjacent keys and the other batch row unchanged.
+- [x] **T949** *(DONE)* T948. Test a constant mask on direct and handed-off graphs. If missed, verify that hiding a visible key changes the expected rows and leaves adjacent keys and the other batch row unchanged. — Both builds caught all 40 constant masks and passed 20 tests. Restored graphs passed without changing numeric scope. [T949](calibration/verification.md#t949-results).
 
 ## P699 — Reconcile results and review evidence
 

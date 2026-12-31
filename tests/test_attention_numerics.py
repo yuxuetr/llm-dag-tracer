@@ -1911,7 +1911,8 @@ def test_missing_rotary_boundary(monkeypatch):
 @pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
-def test_sdpa_precision_handoff(case, dtype, native, monkeypatch):
+@pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
+def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
   import attention_numerics as a
 
   fixture, replay = a.fixture, a.replay_program
@@ -1949,7 +1950,7 @@ def test_sdpa_precision_handoff(case, dtype, native, monkeypatch):
   monkeypatch.setattr(a, "fixture", sample)
   monkeypatch.setattr(a, "replay_program", inspect)
   prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
-  rows = a.check_export(case, prefix, chunks, seed=717, dtype=dtype)
+  rows = a.check_export(case, prefix, chunks, seed=seed, dtype=dtype)
   assert stages == (["decode.3", "decode.4"] if native else ["prefill", "decode.1", "decode.2"])
   calls = {
     f"{stage}.sdpa_{layer}.{role}"
@@ -2024,3 +2025,51 @@ def test_sdpa_precision_calls(fault, monkeypatch):
   with pytest.raises(ValueError, match=f"prefill.*{field}") as error:
     check_export("qwen2_padded", 7, seed=717, dtype=torch.bfloat16)
   assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+
+
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize(
+  "fault,port",
+  [
+    ("q_proj", "sdpa_0.query"),
+    ("k_proj", "sdpa_0.key"),
+    ("v_proj", "sdpa_0.value"),
+    ("swap", "sdpa_1.value"),
+    ("expose", "sdpa_0.mask"),
+  ],
+)
+def test_sdpa_precision_corruption(case, fault, port, monkeypatch):
+  import attention_numerics as a
+
+  replay = a.replay_program
+
+  def change(prepared, inputs, stage, vocab):
+    if stage == "decode.3":
+      if fault == "swap":
+        inputs["past_value_1"] = inputs["past_value_1"].flip(0)
+      elif fault == "expose":
+        inputs["attention_mask"] = torch.ones_like(inputs["attention_mask"])
+      else:
+        projection = prepared.wrapper.get_submodule(f"m.model.layers.0.self_attn.{fault}")
+        for param in projection.parameters():
+          param.zero_()
+    return replay(prepared, inputs, stage, vocab)
+
+  def run():
+    return a.check_export(case, 3, (2, 3, 1, 1), seed=720, dtype=torch.bfloat16)
+
+  clean = run()
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "replay_program", change)
+    with pytest.raises(NumericalConflict, match=f"decode.3.{port}"):
+      run()
+  assert run() == clean
+
+
+def test_sdpa_precision_scope():
+  from attention_numerics import check_export
+
+  with pytest.raises(ValueError, match="uncalibrated"):
+    check_export("mistral_padded", 6, dtype=torch.bfloat16)
+  with pytest.raises(ValueError, match="unsupported"):
+    check_export("qwen3_window", 7, dtype=torch.float16)

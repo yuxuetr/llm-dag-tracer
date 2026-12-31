@@ -29629,3 +29629,37 @@ of the requested dtype epsilon.
 | Padded Qwen2 | FP16 | 0.6005, 0.8874 | 2, 2 |
 | Padded Mistral | BF16 | 0.4475, 0.8235 | 1, 2 |
 | Padded Mistral | FP16 | 0.4715, 0.9046 | 1, 2 |
+
+### T926 results
+
+Use the [T924 script](#t924-results) with 720–722 in place of
+717–719, after freezing the [T925 limits](#t925-results) at 906cd43.
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`.
+The original measurement code accepted three projection erasures
+and a swapped cache on both models. A different request length
+also passed. The current check reports out-of-bounds fields and
+rejects uncalibrated request layouts.
+
+Both builds passed all 67 selected tests. All 984 held-out measurements
+per build passed without adjusting the bounds. The table gives maxima
+in epsilon units over 246 measurements per cell.
+
+| Padded fixture | BF16 | FP16 |
+| --- | --- | --- |
+| Qwen2 | 0.4474, 0.8626 | 0.5053, 0.8133 |
+| Mistral | 0.5072, 0.8420 | 0.5088, 0.8820 |
+
+For each of the 24 holdout chains, change only the first exported
+decode (step one or three). Separately zero layer zero's Q, K or V
+projection including bias, reverse the batch in the second layer's
+past value, or replace the attention mask with ones. Both builds
+detected all 120 edits at the intended step, layer and role. Each
+of the 24 restored chains matched the clean measurements exactly.
+The 74-profile FP32 CLI reproduced T919 byte for byte on each build.
+
+**MLA probe for T927.** With seed 717 in BF16, the five non-routed
+MLA fixtures in `causal_precision` flagged the native cache keys as
+unexpected during prefill. Only the MoE case mapped the compressed
+states, and it measured no query. Both builds showed a score product
+with shapes (8, 4, 14) and (8, 14, 4) in each layer. Its 14 features
+distinguish this contraction from the four-token probability product.

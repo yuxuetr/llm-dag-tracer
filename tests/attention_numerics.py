@@ -519,12 +519,14 @@ def check_export(
   seed: int = 609,
   dtype: torch.dtype = torch.float32,
 ) -> dict:
-  """Check FP32 exports or return per-tensor low precision errors for calibration."""
+  """Check FP32 exports or the two calibrated low precision requests."""
   if chunks[-2:] != (1, 1) or min(prefix, *chunks) <= 0:
     raise ValueError("expected positive lengths ending in two single-token exports")
   low = dtype != torch.float32
   if low and (case not in PADDED or dtype not in (torch.bfloat16, torch.float16)):
     raise ValueError(f"unsupported SDPA precision fixture {case} {dtype}")
+  if low and (prefix, chunks) not in ((7, (1, 1)), (3, (2, 3, 1, 1))):
+    raise ValueError(f"uncalibrated SDPA request {prefix} {chunks}")
   model, ids = fixture(case, prefix, sum(chunks), seed)
   weights = deepcopy(model).double()
   model.to(dtype)
@@ -599,6 +601,15 @@ def check_export(
       errors[field] = compare_tokens(field, results[name], target, mask[:, :end], dtype)
     # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
+  if low:
+    # T925 bounds in requested dtype epsilon units, frozen before seeds 720–722.
+    eps = torch.finfo(dtype).eps
+    absolute = 2 if case == "qwen2_padded" and dtype == torch.float16 else 1
+    for field, row in errors.items():
+      if row["absolute"] > absolute * eps or row["relative"] > 2 * eps:
+        raise NumericalConflict(
+          f"{field}: absolute error {row['absolute']:.6g}, relative L2 {row['relative']:.6g}"
+        )
   return errors
 
 

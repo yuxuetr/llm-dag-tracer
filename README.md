@@ -1776,6 +1776,16 @@ The [eager score check](calibration/verification.md#t923-results)
 also compares visible softmax inputs to the scaled matrix products
 and checks that forbidden keys receive zero probability.
 
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`
+for [BF16 and FP16 export checks](calibration/verification.md#t926-results).
+Padded Qwen2 and Mistral use a seven-token direct prefill or an
+eight-token native history built in chunks of three, two and three.
+Both paths run two single-token exports. The tests compare the
+live SDPA inputs and context to FP64, check scale and visible keys,
+and validate the named cache outputs and logits. The limits apply
+only to these synthetic CPU requests. Internal accumulation precision
+remains unknown. The 74-profile JSON above still covers FP32 only.
+
 ### Choosing a sequence mode
 
 Use `mode="prefill"` for encoder passes, full decoder prompts and audio

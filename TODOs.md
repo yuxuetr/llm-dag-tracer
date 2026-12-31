@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P672](#p672--verify-the-softmax-input) — **0/1 tasks complete** (T923).
+
 [P670–P671](#p670p671-design-and-acceptance) — **2/2 tasks complete** (T921–T922).
 
 [P665–P669](#p665p669-design-and-acceptance) — **5/5 tasks complete** (T916–T920).
@@ -6449,3 +6451,19 @@ T916 rule. Freeze before evaluating the additional observations on
 **Progress** — **1/1 engine tasks complete** (T922). **P0**
 
 - [x] **T922** *(DONE)* T921. Verify the actual mask and shifted positions for padded Qwen2, Mistral and mixed-window Qwen3. Check valid query, cache and logit values against FP64. Exercise a hidden key becoming visible, lost slots and Q/K/V erasures. Recheck both builds and the offline reports. — Both builds passed 436 attention tests with 567 clean padded holdout comparisons and 243 detected projection errors. [T922](calibration/verification.md#t922-results).
+
+
+## P672 — Verify the softmax input
+
+**Progress** — **0/1 engine tasks complete** (T923). **P0**
+
+The [T922 probe](calibration/verification.md#t922-results) missed a
+doubled attention scale at every BF16 stage in three families.
+For the seven dense CPU eager fixtures, match the actual score product
+to the input of FP32 softmax after multiplying by the inverse square
+root of the head width in the observed precision. Use the independent
+full-prefix visibility pattern. Ignore padded queries and require
+zero probability for forbidden keys on valid rows. Keep the original
+FP64 limits and restrict this exact operation check to the measured path.
+
+- [ ] **T923** *(TODO)* T922. Detect changed scaling and leaked padding, distinguish missing and duplicate softmax calls, then repeat clean cases on both builds. Preserve the T919 reports and prior regression controls.

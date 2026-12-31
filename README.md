@@ -1738,13 +1738,16 @@ from the repository root with the development dependencies installed.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py > attention.json
 ```
 
-The JSON reports 50 profiles for tiny Llama, Qwen3, DeepSeek-V2 and
-DeepSeek-V3 decoders. Of these, 42 check prefill and two single-token
-steps in eager execution (32) or exported SDPA (10).
+The JSON reports 62 profiles for tiny Llama, Qwen2, Mistral, Qwen3,
+DeepSeek-V2 and DeepSeek-V3 decoders. Of these, 50 check prefill and
+two single-token steps in eager execution (38) or exported SDPA (12).
+The [Qwen2 and Mistral checks](calibration/verification.md#t915-results)
+exercise nonzero Q/K/V biases and a uniform three-token window,
+respectively.
 The [V2 checks](calibration/verification.md#t661-results) use real
 FP64 arithmetic to verify the complex rotation and cached coordinates.
-Four [chunked eager runs](calibration/verification.md#t635-results) continue
-a five-token prefix with two, three and one token. Four more
+Six [chunked eager runs](calibration/verification.md#t635-results) continue
+a five-token prefix with two, three and one token. Six more
 [cache handoff runs](calibration/verification.md#t645-results) start
 with three tokens, process chunks of two and three in eager mode
 and pass the resulting cache to two consecutive single-token exports.

@@ -29248,3 +29248,57 @@ The FP64 helper reads a missing attribute. With a Mistral window of
 three, the helper expected five cached tokens after prefill while
 the official cache retained two. The Mistral config uses a single
 window for all layers and omits the per-layer list.
+
+### T915 results
+
+Run the [offline numerical audit](../README.md#offline-attention-and-routing-checks)
+and `python tests/check_warnings.py -q tests/test_attention_numerics.py`
+in the two [T902 environments](#t902-results). At T914 all 18 new
+cases failed at fixture selection. The denominator test also failed.
+Use the effective head width or derive it from the hidden size for
+Qwen2. Give all Q, K and V projections independent nonzero biases
+under seed 609. For Mistral apply a three-token window at every
+layer, keeping at most two history entries. Check prefix lengths two,
+three and five on either side of the first eviction.
+
+Each family adds three eager runs, a direct SDPA export, a chunked
+eager run and a handoff to two consecutive exported steps. The direct
+export starts with reference-derived cache after logits-only prefill.
+The handoff uses the actual eager cache. The full-prefix FP64 formula
+does not reuse the measured attention or cache. Compare FP32 results
+using the existing per-element bound `2e-6 + 2e-5 * abs(reference)`.
+
+| Synthetic family | Profiles | Compared tensors | Maximum absolute error |
+| --- | ---: | ---: | ---: |
+| Qwen2 | 6 | 133 | 1.78925e-7 |
+| Mistral | 6 | 133 | 1.77310e-7 |
+
+Both builds detected each removed bias, the illegal out-of-window key
+and a shifted decode position. A missing value cache was unavailable.
+Removing each edit restored the original measurements. All 62 profiles
+passed twice in each environment. Both repeats were byte-identical
+within their build, and all original 50 rows and configuration digests
+matched T914. Check the two ignored reports with
+`shasum -a 256 --check SHA256SUMS` in `out/verification-matrix/t915`.
+
+Ruff and both full Pyright checks passed. Replacing the 257 T914
+attention tests with all 275 passing cases gave exactly the 4,861
+collected IDs in each environment. The public matrix, Rust suite
+and Gemma checks were last run at T914. Synthetic CPU evidence does
+not change public field status or establish trained checkpoint accuracy.
+
+#### Priorities after T915
+
+1. Calibrate lower precision for Qwen2, Mistral and dense Qwen3
+   independently. With `causal_precision` on seeds 717–719 the largest
+   clean BF16 absolute errors in units of dtype epsilon were 0.411,
+   0.388 and 3.487, respectively. With `erase=True`, Mistral's first
+   decode logits reached a minimum error of 0.388 in the same units,
+   while the first-layer key error was at least 42.58. Keep separate
+   key checks. Freeze bounds before trying held-out seeds 720–722.
+   This probe used the precision helper's default initialization,
+   separate from the nonzero bias fixture above.
+2. Check mixed padded rows and absolute positions across window eviction
+   on the new numerical paths. Keep real and synthetic evidence separate.
+3. Revisit the [476 open native checks](#t914-results) when independent
+   header, position or kernel evidence changes.

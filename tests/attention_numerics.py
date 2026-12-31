@@ -18,7 +18,11 @@ from llm_dag_tracer.meta_loader import prepare_meta_model
 
 def config(case: str):
   options: dict = {"num_key_value_heads": 2, "head_dim": 16}
-  if case == "qwen3_window":
+  if case == "qwen2":
+    del options["head_dim"]
+  elif case == "mistral":
+    options["sliding_window"] = 3
+  elif case == "qwen3_window":
     case = "qwen3"
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
@@ -81,6 +85,13 @@ def fixture(case: str, prefix: int, continuation: int = 2):
     model = (
       AutoModelForCausalLM.from_config(config(case), attn_implementation="eager").eval().float()
     )
+    if case == "qwen2":
+      # Zero initialization would hide an omitted projection bias.
+      with torch.no_grad():
+        for layer in model.model.layers:
+          attn = layer.self_attn
+          for proj in (attn.q_proj, attn.k_proj, attn.v_proj):
+            proj.bias.uniform_(-0.04, 0.04)
     if case in ("moe", "moe_raw"):
       gate = model.model.layers[1].mlp.gate
       gate.e_score_correction_bias.uniform_(-0.04, 0.04)
@@ -108,8 +119,9 @@ def rotate(x: Tensor, positions: Tensor, theta: float, pairs: bool = False) -> T
 
 
 def grouped_qkv(attn, cfg, x: Tensor, positions: Tensor):
-  q = project(attn.q_proj, x).unflatten(-1, (cfg.num_attention_heads, cfg.head_dim))
-  k = project(attn.k_proj, x).unflatten(-1, (cfg.num_key_value_heads, cfg.head_dim))
+  width = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
+  q = project(attn.q_proj, x).unflatten(-1, (cfg.num_attention_heads, width))
+  k = project(attn.k_proj, x).unflatten(-1, (cfg.num_key_value_heads, width))
   v = project(attn.v_proj, x).reshape_as(k)
   if cfg.model_type == "qwen3":
     q = rms(q, cfg.rms_norm_eps) * attn.q_norm.weight
@@ -221,7 +233,10 @@ def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -
   for i, layer in enumerate(model.model.layers):
     attn = layer.self_attn
     x = rms(hidden, cfg.rms_norm_eps) * layer.input_layernorm.weight
-    sliding = getattr(cfg, "layer_types", None) and cfg.layer_types[i] == "sliding_attention"
+    if cfg.model_type == "mistral":
+      sliding = cfg.sliding_window is not None
+    else:
+      sliding = getattr(cfg, "layer_types", None) and cfg.layer_types[i] == "sliding_attention"
     allowed = causal & (age < cfg.sliding_window) if sliding else causal
     # During decode the current token joins the retained window before eviction.
     keep = 1 - cfg.sliding_window if sliding else 0
@@ -970,6 +985,8 @@ def seq2seq_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[
 def profiles():
   for case in (
     "llama",
+    "qwen2",
+    "mistral",
     "qwen3",
     "qwen3_window",
     "mla_complex",
@@ -982,14 +999,16 @@ def profiles():
   ):
     if case == "qwen3_window":
       lengths = (3, 4, 5, 9, 17)
-    elif case in ("llama", "qwen3"):
+    elif case == "mistral":
+      lengths = (2, 3, 5)
+    elif case in ("llama", "qwen2", "qwen3"):
       lengths = (1, 6, 17)
     else:
       lengths = (1, 7, 17)
     for prefix in lengths:
       yield case, prefix, False, (1, 1)
     yield case, 7, True, (1, 1)
-  chunked = ("llama", "qwen3_window", "mla_rank_pairs", "moe")
+  chunked = ("llama", "qwen2", "mistral", "qwen3_window", "mla_rank_pairs", "moe")
   for case in chunked:
     yield case, 5, False, (2, 3, 1)
   for case in chunked:

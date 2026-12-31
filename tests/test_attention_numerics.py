@@ -5,8 +5,11 @@ import torch
 from recurrent_numerics import NumericalConflict
 
 
-@pytest.mark.parametrize("family", ["llama", "qwen3"])
-@pytest.mark.parametrize("prefix", [1, 6, 17])
+@pytest.mark.parametrize(
+  "family,prefix",
+  [(f, n) for f in ("llama", "qwen2", "qwen3") for n in (1, 6, 17)]
+  + [("mistral", n) for n in (2, 3, 5)],
+)
 def test_dense_decoder(family, prefix):
   from attention_numerics import check_decoder
 
@@ -25,6 +28,53 @@ def test_dense_decoder(family, prefix):
     )
   }
   assert max(errors.values()) < 1e-5
+
+
+@pytest.mark.parametrize(
+  "case, fault, field",
+  [
+    ("qwen2", "q_proj", "prefill.probabilities_0"),
+    ("qwen2", "k_proj", "prefill.key_0"),
+    ("qwen2", "v_proj", "prefill.value_0"),
+    ("mistral", "window", "prefill.probabilities_0"),
+    ("mistral", "position", "decode.1.key_0"),
+    ("mistral", "missing", "decode.1.value_0"),
+  ],
+)
+def test_dense_decoder_faults(case, fault, field, monkeypatch):
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 5)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  clean = a.check_decoder(case, 5)
+  attn = model.model.layers[0].self_attn
+
+  def change(_, args, kwargs):
+    if fault == "window" and kwargs["attention_mask"].shape[-2] == 5:
+      # Make the first evicted key visible to the final prefill query.
+      mask = kwargs["attention_mask"].clone()
+      mask[..., -1, -4] = 0
+      kwargs["attention_mask"] = mask
+    if fault == "position" and kwargs["cache"] is not None:
+      kwargs["position_ids"] = kwargs["position_ids"] + 1
+
+  def omit(_, args, result):
+    if result.logits.size(1) == 1:
+      result.cache.layers[0].values = None
+
+  if case == "qwen2":
+    projection = getattr(attn, fault)
+    assert torch.count_nonzero(projection.bias)
+    hook = projection.register_forward_hook(lambda m, args, out: out - m.bias)
+  elif fault == "missing":
+    hook = model.register_forward_hook(omit)
+  else:
+    target = attn if fault == "window" else model
+    hook = target.register_forward_pre_hook(change, with_kwargs=True)
+  with hook, pytest.raises(ValueError, match=field) as error:
+    a.check_decoder(case, 5)
+  assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  assert a.check_decoder(case, 5) == clean
 
 
 def test_shared_attention_scale_evades_prefix_check(monkeypatch):
@@ -249,13 +299,27 @@ def test_ambiguous_cutoff_is_unavailable(monkeypatch, cutoff):
 
 
 @pytest.mark.parametrize(
-  "case", ["llama", "qwen3_window", "mla_complex", "mla_direct", "mla_rank_pairs", "moe"]
+  "case",
+  [
+    "llama",
+    "qwen2",
+    "mistral",
+    "qwen3_window",
+    "mla_complex",
+    "mla_direct",
+    "mla_rank_pairs",
+    "moe",
+  ],
 )
 def test_export_vs_reference(case):
   from attention_numerics import check_export
 
   errors = check_export(case, 7)
-  key, value = ("key", "value") if case in ("llama", "qwen3_window") else ("kv_latent", "k_rope")
+  key, value = (
+    ("key", "value")
+    if case in ("llama", "qwen2", "mistral", "qwen3_window")
+    else ("kv_latent", "k_rope")
+  )
   assert set(errors) == {"prefill.logits", "decode.1.logits", "decode.2.logits"} | {
     f"decode.{i}.present_{name}_{layer}"
     for i in (1, 2)
@@ -318,10 +382,14 @@ def test_attention_profile_denominators():
   from attention_numerics import profiles
 
   cases = list(profiles())
-  assert len(cases) == len(set(cases)) == 50
-  assert sum(1 for _, _, export, _ in cases if export) == 14
-  assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 4
-  assert sum(1 for _, _, export, chunks in cases if export and chunks == (2, 3, 1, 1)) == 4
+  assert len(cases) == len(set(cases)) == 62
+  assert sum(1 for _, _, export, _ in cases if export) == 18
+  assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 6
+  assert sum(1 for _, _, export, chunks in cases if export and chunks == (2, 3, 1, 1)) == 6
+  for family, lengths in (("qwen2", {1, 6, 17}), ("mistral", {2, 3, 5})):
+    assert {
+      n for f, n, export, steps in cases if f == family and not export and steps == (1, 1)
+    } == lengths
 
 
 def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatch):
@@ -347,7 +415,9 @@ def test_attention_report_preserves_unavailable_and_conflicting_cases(monkeypatc
   assert "operator unavailable" in report["profiles"][2]["reason"]
 
 
-@pytest.mark.parametrize("case", ["llama", "qwen3_window", "mla_rank_pairs", "moe"])
+@pytest.mark.parametrize(
+  "case", ["llama", "qwen2", "mistral", "qwen3_window", "mla_rank_pairs", "moe"]
+)
 def test_chunked_decoder(case):
   import attention_numerics as a
 
@@ -390,7 +460,15 @@ def test_chunked_history(monkeypatch, fault):
 
 
 @pytest.mark.parametrize(
-  "case,per_step", [("llama", 7), ("qwen3_window", 7), ("mla_rank_pairs", 11), ("moe", 17)]
+  "case,per_step",
+  [
+    ("llama", 7),
+    ("qwen2", 7),
+    ("mistral", 7),
+    ("qwen3_window", 7),
+    ("mla_rank_pairs", 11),
+    ("moe", 17),
+  ],
 )
 def test_chunked_export_handoff(case, per_step, monkeypatch):
   import attention_numerics as a

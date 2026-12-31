@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **0/1 tasks complete** (T978).
+
 [P726](#p726--verify-the-remaining-causal-score-scales) — **1/1 tasks complete** (T977).
 
 [P721–P725](#p721p725-design-and-acceptance) — **5/5 tasks complete** (T972–T976).
@@ -7159,3 +7161,20 @@ schema and field totals.
 **Progress** — **1/1 engine tasks complete** (T977). **P0**
 
 - [x] **T977** *(DONE)* T976. Reject common score changes for the remaining supported SDPA owners, including folded, packed and hybrid cases. Recheck all 63 pinned pairs and the native matrix. — Both builds rejected all 126 edited graphs across 2,174 attention layers and passed all restorations. [T977](calibration/verification.md#t977-results).
+
+
+## P727 — Isolate Llama 3 phase rounding at high positions
+
+The [T977 experiment](calibration/verification.md#t977-results)
+found that a high absolute offset amplifies FP32 frequency
+rounding. Add a separate numerical control for the observed
+FP32 operation order. Derive its grid from constants, check
+against the analytic bands and compare eager keys, values,
+probabilities and logits to the otherwise FP64 computation.
+Keep the ideal reference, pass thresholds and frozen reports
+unchanged. Test short rows only, without allocating a long
+context or claiming checkpoint accuracy.
+
+**Progress** — **0/1 engine tasks complete** (T978). **P1**
+
+- [ ] **T978** *(TODO)* T977. Exercise 7 + 1 + 1 tokens at offsets 0, 8188 and 131063 on both builds. Detect an altered interpolation without reading the model buffer as the answer. Record the two reference scopes separately.

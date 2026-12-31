@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P673–P677](#p673p677-design-and-acceptance) — **0/5 tasks complete** (T924–T928).
+
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
 [P670–P671](#p670p671-design-and-acceptance) — **2/2 tasks complete** (T921–T922).
@@ -6467,3 +6469,65 @@ zero probability for forbidden keys on valid rows. Keep the original
 FP64 limits and restrict this exact operation check to the measured path.
 
 - [x] **T923** *(DONE)* T922. Detect changed scaling and leaked padding, distinguish missing and duplicate softmax calls, then repeat clean cases on both builds. Preserve the T919 reports and prior regression controls. — Both builds detected all 252 scale edits, restored 42 clean chains and passed all 453 attention tests. [T923](calibration/verification.md#t923-results).
+
+
+## P673–P677 design and acceptance
+
+Follow the [T923 review](calibration/verification.md#priorities-after-t923).
+At ee9c654 both export setup and initial reference history force FP32.
+On both builds, a seed 717 CPU probe with low precision instead reached
+two live ATen SDPA calls per export. Qwen2 used head width 12 and
+Mistral 16. Both returned the requested dtype. The boolean mask,
+scale, Q/K/V and context are observable. Internal accumulation and
+softmax remain unmeasured.
+
+Use both padded T919 fixtures with two rows. Compare 7 + 1 + 1
+(direct, logits-only prefill) and 3 + 2 + 3 + 1 + 1 (last two steps
+exported). The latter must carry the actual native tensors forward.
+Check physical lengths before filtering, including Mistral's two
+retained slots versus three attended slots. Recompute each prefix
+in FP64 from the original FP32 weights. Preserve the FP32 report.
+
+DeepSeek-V2 and V3 score inputs concatenate six unchanged features
+and eight rotary features in these fixtures. Check them independently
+in the eager 4 + 1 + 1 request, separating V2 adjacent pairs, V3
+rotation conventions and direct versus compressed projection.
+Keep the existing MoE routing and cache checks.
+
+Use seeds 717–719 to calibrate each new measurement in both builds.
+Freeze the next power of two at or above twice the maximum error
+in dtype epsilon units, independently for absolute and relative L2.
+Commit bounds before inspecting 720–722. Report any holdout failure
+without tuning on it. Treat missing observations as unavailable
+and incompatible observations as conflicts. Scope is synthetic CPU
+only. Keep public evidence, protocols and downstream cards separate.
+
+## P673 — Measure low precision export handoffs
+
+**Progress** — **0/1 engine tasks complete** (T924). **P0**
+
+- [ ] **T924** *(TODO)* T923. Replay both BF16 and FP16 paths. Check native probabilities, logits and cache outputs against FP64, including cache identity, dtype, missing evidence and malformed lengths. Collect calibration errors.
+
+## P674 — Inspect the live SDPA call
+
+**Progress** — **0/1 engine tasks complete** (T925). **P0**
+
+- [ ] **T925** *(TODO)* T924. Verify both layers' real Q/K/V, context, scale and key visibility in the exported program. Exercise missing, extra and altered calls. Freeze calibration bounds.
+
+## P675 — Challenge the export bounds
+
+**Progress** — **0/1 engine tasks complete** (T926). **P0**
+
+- [ ] **T926** *(TODO)* T925. Run untouched holdouts and isolated projection and cache corruptions. Confirm clean restoration and repeat the 74 FP32 profiles on both builds.
+
+## P676 — Separate MLA query channels
+
+**Progress** — **0/1 engine tasks complete** (T927). **P1**
+
+- [ ] **T927** *(TODO)* T926. Identify the real score product in each eager MLA layer. Measure unrotated and rotated query errors separately in FP32, BF16 and FP16. Test layout and missing evidence and freeze limits.
+
+## P677 — Challenge MLA channel checks
+
+**Progress** — **0/1 engine tasks complete** (T928). **P1**
+
+- [ ] **T928** *(TODO)* T927. Validate holdouts and per-channel changes, retaining the original MoE observations. Recheck both environments, document regression scope and reassess pending public evidence.

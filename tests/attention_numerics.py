@@ -484,7 +484,17 @@ class ExportMixture(TorchFunctionMode):
   """Check the one routed block in the two-layer batched MLA export."""
 
   # The first two top-k calls score groups and select candidate groups.
-  counts = (("projection", 1), ("router", 1), ("topk", 3), ("index", 2), ("bmm", 2), ("scale", 1))
+  counts = (
+    ("projection", 1),
+    ("router", 1),
+    ("topk", 3),
+    ("index", 2),
+    ("bmm", 2),
+    ("scale", 1),
+    ("reduce", 1),
+    ("shared", 3),
+    ("add", 1),
+  )
 
   def __init__(self):
     super().__init__()
@@ -514,10 +524,22 @@ class ExportMixture(TorchFunctionMode):
       and args[1].ndim == 3
     ):
       self.calls["scale"].append(args)
+    elif self.calls["scale"] and args[0].ndim == 3:
+      if func is aten.sum.dim_IntList:
+        self.calls["reduce"].append((args[0], result))
+      elif func is aten.linear.default and not self.calls["add"]:
+        self.calls["shared"].append(result)
+      elif (
+        func is aten.add.Tensor and isinstance(args[1], Tensor) and args[1].shape == args[0].shape
+      ):
+        self.calls["add"].append((args[0], args[1], result))
     return result
 
   def errors(self, stage, block, expected, mask, dtype):
     for name, count in self.counts:
+      # The full decoder consumes the combined branch in a second residual add.
+      if name == "add" and "logits" in expected:
+        count += 1
       if len(self.calls[name]) < count:
         raise ValueError(f"{stage}: missing MoE {name}")
       if len(self.calls[name]) > count:
@@ -567,11 +589,23 @@ class ExportMixture(TorchFunctionMode):
     if block.config.norm_topk_prob:
       weights = weights / weights.sum(-1, keepdim=True)
     exact("expert_weights_1", scales, (weights * block.config.routed_scaling_factor).unsqueeze(-1))
+    weighted, reduced = self.calls["reduce"][0]
+    exact("weighted_1", weighted, projected * scales)
+    exact("sum_1", reduced, weighted.sum(1))
+    routed, shared, combined = self.calls["add"][0]
+    exact("routed_1", routed, reduced.to(dtype).unflatten(0, (batch, length)))
+    exact("shared_1", shared, self.calls["shared"][-1])
+    exact("moe_1", combined, routed + shared)
+    if "logits" in expected:
+      exact("residual_1", self.calls["add"][1][1], combined)
     selected = projected.gather(1, order.unsqueeze(-1).expand_as(projected))
     observed = {
       "router_logits_1": logits,
       "expert_weights_1": scales.squeeze(-1).gather(1, order),
       "selected_1": selected.flatten(1),
+      "routed_1": routed.flatten(0, 1),
+      "shared_1": shared.flatten(0, 1),
+      "moe_1": combined.flatten(0, 1),
     }
     errors: dict = {f"{stage}.expert_ids_1": 0.0}
     for name, actual in observed.items():

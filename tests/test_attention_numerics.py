@@ -1988,7 +1988,8 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
       for role in ("router_logits", "expert_weights"):
         row = rows.pop(f"{stage}.{role}_1")
         assert row["dtype"] == "torch.float32" and row["device"] == "cpu"
-      for role in ("selected",) if stage in stages else ("routed", "shared", "moe"):
+      branches = ("routed", "shared", "moe")
+      for role in (*branches, "selected") if stage in stages else branches:
         row = rows.pop(f"{stage}.{role}_1")
         assert row["dtype"] == str(dtype) and row["device"] == "cpu"
   assert len(rows) == (native_count if native else 11) + len(calls)
@@ -2490,8 +2491,9 @@ def test_export_moe_consumption(case, dtype):
   assert clean["prefill.expert_ids_1"] == 0
   assert clean["prefill.router_logits_1"]["dtype"] == "torch.float32"
   assert clean["prefill.expert_weights_1"]["dtype"] == "torch.float32"
-  assert clean["prefill.selected_1"]["dtype"] == str(dtype)
-  for name in ("projection", "router", "topk", "index", "bmm", "scale"):
+  for role in ("selected", "routed", "shared", "moe"):
+    assert clean[f"prefill.{role}_1"]["dtype"] == str(dtype)
+  for name in ("projection", "router", "topk", "index", "bmm", "scale", "reduce", "shared", "add"):
     calls = route.calls[name]
     last = calls.pop()
     with pytest.raises(ValueError, match=f"prefill.*missing.*{name}") as err:
@@ -2522,6 +2524,10 @@ def test_export_moe_consumption(case, dtype):
     ("output", "selected_1"),
     ("weights", "expert_weights_1"),
     ("ulp", "expert_weights_1"),
+    ("weighted", "weighted_1"),
+    ("routed", "routed_1"),
+    ("shared", "shared_1"),
+    ("residual", "residual_1"),
   ],
 )
 def test_sdpa_precision_moe_edit(case, dtype, fault, port, monkeypatch):
@@ -2559,7 +2565,26 @@ def test_sdpa_precision_moe_edit(case, dtype, fault, port, monkeypatch):
         with graph.inserting_before(node):
           node.update_arg(0, graph.call_function(aten.flip.default, (node.args[0], [0])))
     else:
-      if fault.endswith("_input"):
+      index = 0 if fault == "output" else 1
+      if fault in ("weighted", "routed", "shared", "residual"):
+        nodes = list(graph.nodes)
+        (reduction,) = [
+          n
+          for n in nodes
+          if n.target == aten.sum.dim_IntList and tuple(n.args[0].meta["val"].shape) == (2, 3, 48)
+        ]
+        merge, residual = [
+          n
+          for n in nodes[nodes.index(reduction) :]
+          if n.target == aten.add.Tensor and tuple(n.meta["val"].shape) == (2, 1, 48)
+        ]
+        node, index = {
+          "weighted": (reduction, 0),
+          "routed": (merge, 0),
+          "shared": (merge, 1),
+          "residual": (residual, 1),
+        }[fault]
+      elif fault.endswith("_input"):
         node = products[int(fault.startswith("down"))]
       else:
         (node,) = [
@@ -2567,10 +2592,9 @@ def test_sdpa_precision_moe_edit(case, dtype, fault, port, monkeypatch):
           for n in graph.nodes
           if n.target == aten.mul.Tensor and tuple(n.meta["val"].shape) == (2, 3, 48)
         ]
-      index = 0 if fault == "output" else 1
       original = node.args[index]
       with graph.inserting_before(node):
-        if fault == "ulp" or fault.endswith("_input"):
+        if fault not in ("output", "weights"):
           zeros = graph.call_function(aten.zeros_like.default, (original,))
           changed = graph.call_function(aten.nextafter.default, (original, zeros))
         else:

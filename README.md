@@ -1799,9 +1799,13 @@ The 74-profile JSON above still covers FP32 only.
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers
-applied to individual expert outputs. The FP64 reference evaluates all
-12 experts and selects three per token. The tests cover normalized and
-unnormalized weights. They do not measure work inside top-k kernels.
+applied to individual expert outputs. The
+[reduction checks](calibration/verification.md#t943-results) compare
+the actual weighted terms, FP32 sum, shared addition and residual input.
+The FP64 reference evaluates all 12 experts and selects three per token.
+It checks the routed and shared outputs separately and together. The
+tests cover normalized and unnormalized weights. They do not measure
+work inside top-k kernels.
 
 For [DeepSeek MLA](calibration/verification.md#t928-results), run
 `python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_precision`.

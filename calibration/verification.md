@@ -30211,3 +30211,34 @@ In row one (zero-based), head and channel zero, select slot zero of
 the sliding output or slot −4 of the full output. The former is valid
 and the latter masked. Both builds caught all 48 edits at the precise
 cache output. This checks copies on these CPU requests only.
+
+### T943 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'export_moe_consumption or (sdpa_precision and moe)'`
+on both [T940 builds](#t940-results). Four block tests and eight
+new graph edits failed before the change. All 88 tests now pass.
+The four block exports include 72 separate missing and duplicate
+controls for nine types of observation.
+
+On the first exported decode of every [T938 holdout](#t938-results)
+insert `aten.nextafter.default` toward zero on one operand at a
+time. Change the FP32 terms entering the expert sum, either input
+to the shared addition, or the combined input to the residual add.
+At 00f46d6 the 24 weighted-term changes preserved every reported
+measurement. The other 72 changed measurements inside the bounds.
+Both builds now detect all 96 at the correct stage and port.
+
+Check the product of the selected outputs and scales and the FP32
+sum over the three slots exactly. Check its conversion to model
+dtype and the shared down projection at the actual add. Follow the
+result into the decoder residual. Independently compare the routed,
+shared and combined outputs to the all-expert FP64 reference. This
+adds nine measurements per direct request and six per handoff.
+
+Both builds reproduced the 3,456 original measurements and 192
+stage selections from T937–938. The additional 180 calibration and
+180 holdout measurements were identical across builds. All passed
+the existing expert bounds. Across the new holdout rows the largest
+absolute error in input epsilons was 0.008795 (rounded up, raw FP16)
+and the largest relative L2 error was 1.397598 (normalized BF16).
+The native measurements remain independent of these observations.

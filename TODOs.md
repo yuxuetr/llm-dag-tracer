@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P695–P699](#p695p699-design-and-acceptance) — **4/5 tasks complete** (T946–T950).
+[P695–P699](#p695p699-design-and-acceptance) — **5/5 tasks complete** (T946–T950).
 
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
@@ -6811,6 +6811,6 @@ independent FP64 comparison.
 
 ## P699 — Reconcile results and review evidence
 
-**Progress** — **0/1 engine tasks complete** (T950). **P1**
+**Progress** — **1/1 engine tasks complete** (T950). **P1**
 
-- [ ] **T950** *(TODO)* T949. Reconcile test IDs, prior measurements, FP32 output and saved report digests across both builds. Check local evidence for open public fields and rank the next reproducible gaps.
+- [x] **T950** *(DONE)* T949. Reconcile test IDs, prior measurements, FP32 output and saved report digests across both builds. Check local evidence for open public fields and rank the next reproducible gaps. — Both builds passed 5,757 Python and 93 Rust tests, reproduced 240 prior reports and retained all public decisions. [T950](calibration/verification.md#t950-results).

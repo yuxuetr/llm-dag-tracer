@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P715–P719](#p715p719-design-and-acceptance) — **0/5 tasks complete** (T966–T970).
+
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
 [P713](#p713--extend-per-row-mask-checks-to-unpadded-exports) — **1/1 tasks complete** (T964).
@@ -7010,3 +7012,55 @@ Retain Q/K checks and the existing numerical limits.
 **Progress** — **1/1 engine tasks complete** (T965). **P0**
 
 - [x] **T965** *(DONE)* T964. Verify the angles for both rows at every decode step, detect double steps and missing or wrong phase evidence, then reconcile the two builds. — Both builds caught 88 double-step row faults, matched all 112 graphs and passed 5,910 distinct Python tests. [T965](calibration/verification.md#t965-results).
+
+
+## P715–P719 design and acceptance
+
+At 2877927 both builds accepted a shared error in DeepSeek V2,
+V3 and V3.2. Replacing the second layer's YaRN score scale and
+the graph attribute with the unscaled inverse root width still
+returned `mla`. Five native public configs use this policy. Also,
+the T965 angle tests skip direct prefill and do not observe the
+native 3 + 2 + 3 history. Negating the cosine input kept the
+sampled BF16 prefill logits unchanged.
+
+First derive the MLA score scale from the complete Q/K width
+and the declared all-dimension gain. Keep the rotary amplitude
+and indexer scale independent. Compare each native layer and
+the existing graph representatives. Then extend the seed 721
+phase checks to shared implicit positions and separate native
+rows, including gaps. Exercise each change on clean, faulty and
+restored inputs. Finally compare tiny V2 and V3 YaRN requests
+with the independent FP64 reference and replay both builds.
+Keep these fixtures separate from calibrated limits, public
+field counts and protocols. Use no trained weights.
+
+## P715 — Derive DeepSeek attention scale independently
+
+**Progress** — **0/1 engine tasks complete** (T966). **P0**
+
+- [ ] **T966** *(TODO)* T965. Reject common scale errors in the model and graph for V2, V3 and V3.2 in both modes. Cover default, YaRN, malformed gain and restored neighbors. Recheck the pinned DeepSeek pairs.
+
+## P716 — Check implicit prefill positions
+
+**Progress** — **0/1 engine tasks complete** (T967). **P0**
+
+- [ ] **T967** *(TODO)* T966. Check every FP32 phase input on 28 direct prefills. Verify shared physical positions through padding and detect an edited live operand even when logits agree.
+
+## P717 — Check native history positions
+
+**Progress** — **0/1 engine tasks complete** (T968). **P0**
+
+- [ ] **T968** *(TODO)* T967. Check the live position and phase operands on all 84 eager chunks against independently enumerated rows. Reject an offset, a lost gap and missing observations at the correct stage.
+
+## P718 — Compare scaled MLA numerics
+
+**Progress** — **0/1 engine tasks complete** (T969). **P1**
+
+- [ ] **T969** *(TODO)* T968. Exercise DeepSeek V2 and V3 YaRN on tiny FP32 native and exported requests. Check independent frequency bands, score gain, caches and logits. Keep current reports and precision limits stable.
+
+## P719 — Reconcile both builds
+
+**Progress** — **0/1 engine tasks complete** (T970). **P1**
+
+- [ ] **T970** *(TODO)* T969. Replay native public evidence against the pinned graphs, compare saved numerical reports byte for byte, reconcile test IDs and record unresolved fields and follow-up priorities.

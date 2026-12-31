@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P740–P744](#p740p744-design-and-acceptance) — **3/5 tasks complete** (T991–T995).
+[P740–P744](#p740p744-design-and-acceptance) — **4/5 tasks complete** (T991–T995).
 
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
@@ -7375,9 +7375,9 @@ field counts only with new independent release evidence.
 
 ## P743 — Calibrate and validate YaRN error bounds
 
-**Progress** — **0/1 engine tasks complete** (T994). **P1**
+**Progress** — **1/1 engine tasks complete** (T994). **P1**
 
-- [ ] **T994** *(TODO)* T993. Freeze rounded-reference limits from the calibration set. Test missing, malformed and over-limit evidence, run the disjoint holdout, and quantify the effect of position spacing separately from ideal-phase drift.
+- [x] **T994** *(DONE)* T993. Freeze rounded-reference limits from the calibration set. Test missing, malformed and over-limit evidence, run the disjoint holdout, and quantify the effect of position spacing separately from ideal-phase drift. — All 192 held-out cases passed and both builds agreed on 54,528 measurements. [T994](calibration/verification.md#t994-results).
 
 ## P744 — Reconcile regression and model coverage
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P715–P719](#p715p719-design-and-acceptance) — **4/5 tasks complete** (T966–T970).
+[P715–P719](#p715p719-design-and-acceptance) — **5/5 tasks complete** (T966–T970).
 
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
@@ -7061,6 +7061,6 @@ field counts and protocols. Use no trained weights.
 
 ## P719 — Reconcile both builds
 
-**Progress** — **0/1 engine tasks complete** (T970). **P1**
+**Progress** — **1/1 engine tasks complete** (T970). **P1**
 
-- [ ] **T970** *(TODO)* T969. Replay native public evidence against the pinned graphs, compare saved numerical reports byte for byte, reconcile test IDs and record unresolved fields and follow-up priorities.
+- [x] **T970** *(DONE)* T969. Replay native public evidence against the pinned graphs, compare saved numerical reports byte for byte, reconcile test IDs and record unresolved fields and follow-up priorities. — Both builds passed 5,956 Python and 93 Rust tests. The 69 native rows and both numerical reports reproduced exactly. [T970](calibration/verification.md#t970-results).

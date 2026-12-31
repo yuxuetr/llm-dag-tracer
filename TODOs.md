@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P708–P712](#p708p712-design-and-acceptance) — **4/5 tasks complete** (T959–T963).
+[P708–P712](#p708p712-design-and-acceptance) — **5/5 tasks complete** (T959–T963).
 
 [P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
@@ -6972,6 +6972,6 @@ public protocols and the numerical limits unchanged.
 
 ## P712 — Reconcile structural and numerical coverage
 
-**Progress** — **0/1 engine tasks complete** (T963). **P1**
+**Progress** — **1/1 engine tasks complete** (T963). **P1**
 
-- [ ] **T963** *(TODO)* T962. Check both builds, recount graph and test coverage, compare FP32 and reduced precision reports byte for byte and document remaining limits.
+- [x] **T963** *(DONE)* T962. Check both builds, recount graph and test coverage, compare FP32 and reduced precision reports byte for byte and document remaining limits. — Both builds passed 5,908 Python and 93 Rust tests. Both numerical reports matched byte for byte. [T963](calibration/verification.md#t963-results).

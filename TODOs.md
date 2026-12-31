@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P751](#p751--check-the-v32-index-cutoff) — **0/1 tasks complete** (T1002).
+
 [P746–P750](#p746p750-design-and-acceptance) — **5/5 tasks complete** (T997–T1001).
 
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
@@ -7469,3 +7471,24 @@ Recheck public evidence if a digest or native result changes.
 **Progress** — **1/1 engine tasks complete** (T1001). **P1**
 
 - [x] **T1001** *(DONE)* T1000. Reconcile fresh test IDs on both builds, check numerical baselines and native public coverage, document limitations and prioritize the next reproducible gap. — Both builds passed 6,861 Python and 93 Rust tests. T914, T919 and T957 matched. [T1001](calibration/verification.md#t1001-results).
+
+
+## P751 — Check the V3.2 index cutoff
+
+At `07cf811` the [T1001 experiment](calibration/verification.md#v32-index-selection-experiment)
+changed one of 2048 selected slots on both Transformers builds
+and both low dtypes. The existing identity-phase control cannot
+detect the split-half rotation at this cutoff.
+
+Use the pinned V3.2 indexer and a single active head. Set all
+projection entries explicitly and use a two-coordinate,
+zero-mean input to LayerNorm. Compute the normalized keys and
+the final score in closed form. Check the first three cache
+entries, the repeated nonrotary history, the appended key and
+all 2049 scores before top-k. Compare selected physical sets
+without imposing an order among the 2047 tied leaders. Keep
+the third-party kernel costs and checkpoint accuracy unknown.
+
+**Progress** — **0/1 engine tasks complete** (T1002). **P0**
+
+- [ ] **T1002** *(TODO)* T1001. Reproduce the cutoff under both table paths, reject changed scores that preserve ranking, swapped physical IDs and missing observations. Verify restoration and reconcile the expanded suite.

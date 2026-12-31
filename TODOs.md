@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P673–P677](#p673p677-design-and-acceptance) — **4/5 tasks complete** (T924–T928).
+[P673–P677](#p673p677-design-and-acceptance) — **5/5 tasks complete** (T924–T928).
 
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
@@ -6528,6 +6528,6 @@ only. Keep public evidence, protocols and downstream cards separate.
 
 ## P677 — Challenge MLA channel checks
 
-**Progress** — **0/1 engine tasks complete** (T928). **P1**
+**Progress** — **1/1 engine tasks complete** (T928). **P1**
 
-- [ ] **T928** *(TODO)* T927. Validate holdouts and per-channel changes, retaining the original MoE observations. Recheck both environments, document regression scope and reassess pending public evidence.
+- [x] **T928** *(DONE)* T927. Validate holdouts and per-channel changes, retaining the original MoE observations. Recheck both environments, document regression scope and reassess pending public evidence. — Each build passed 1,701 holdout measurements and found all 378 changed query blocks. The public matrix remains unchanged. [T928](calibration/verification.md#t928-results).

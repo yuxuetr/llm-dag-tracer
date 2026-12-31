@@ -57,9 +57,11 @@ SDPA_LIMITS = {
 
 
 def config(case: str):
-  yarn = case in ("mla_complex_yarn", "mla_rank_pairs_yarn")
+  base, yarn, variant = case.partition("_yarn")
   if yarn:
-    case = case.removesuffix("_yarn")
+    if base not in ("mla_complex", "mla_rank_pairs") or variant not in ("", "_rotary", "_all"):
+      raise ValueError(f"Unsupported decoder fixture {case}")
+    case = base
   if case in PADDED:
     case = case.removesuffix("_padded")
   options: dict = {"num_key_value_heads": 2, "head_dim": 16}
@@ -113,8 +115,8 @@ def config(case: str):
       "rope_theta": 10000.0,
       "factor": 40.0,
       "original_max_position_embeddings": 4096,
-      "mscale": gain,
-      "mscale_all_dim": gain,
+      "mscale": 0.5 if variant == "_rotary" else gain,
+      "mscale_all_dim": 0.5 if variant == "_all" else gain,
     }
   return AutoConfig.for_model(
     case,

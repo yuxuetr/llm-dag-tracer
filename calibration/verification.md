@@ -31212,3 +31212,38 @@ All 54 tests passed per build after the fix. A false live
 rotary path. V3.2 reports the indexer first. Restoring zero
 passes V2, V3 and V3.2 again. The scope is validation of
 existing fields. GraphIR and Model Evidence are unchanged.
+
+### T973 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_yarn`.
+All 18 tests passed on each [build](#t972-results). Four new
+controls change just one coefficient to 0.5 from the [T969
+fixtures](#t969-results). For g(x) = 1 + x ln(40) / 10, the
+multiplier after polar or cosine and sine must be g(mscale)
+divided by g(mscale_all_dim). Each SDPA score uses
+g(mscale_all_dim) squared divided by the square root of 14.
+
+Repeat T969 at seed 721. Each added case contributes 33 eager,
+11 direct and 43 hybrid FP32 comparisons with FP64. Both builds
+gave these maxima over the 348 new comparisons.
+
+| Fixture | mscale | mscale_all_dim | Maximum absolute error |
+| --- | ---: | ---: | ---: |
+| V2 | 0.5 | 0.707 | 7.307e-7 |
+| V2 | 0.707 | 0.5 | 7.307e-7 |
+| V3 | 0.5 | 1 | 4.295e-7 |
+| V3 | 1 | 0.5 | 5.179e-7 |
+
+An amplitude of one fails at `prefill.k_rope_0`. Using the
+rotary coefficient for the score fails at
+`prefill.probabilities_0`. Restoring each passes again. Check
+the phase multipliers and both live SDPA scales on all 20
+additional exports. The 14 low precision profiles are unchanged.
+
+Repeat the T966 geometry control for V3.2 with the two unequal
+V3 pairs in this table. Replacing the second layer's scale
+and graph attribute together with the rotary coefficient's
+score failed on all four graphs. Restorations passed. Rerun
+the five T966 pinned graph pairs. All 270 layers agreed and
+ten graph mutations failed per build. Both coefficients are
+equal at these pins. The unequal pairs are synthetic.

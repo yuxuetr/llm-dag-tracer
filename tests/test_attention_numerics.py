@@ -3159,9 +3159,21 @@ def test_native_sdpa_precision_positions(case, dtype, monkeypatch):
   check()
 
 
-@pytest.mark.parametrize("case", ["mla_complex_yarn", "mla_rank_pairs_yarn"])
+MLA_YARN_CASES = [
+  ("mla_complex_yarn", 0.707, 0.707),
+  ("mla_complex_yarn_rotary", 0.5, 0.707),
+  ("mla_complex_yarn_all", 0.707, 0.5),
+  ("mla_rank_pairs_yarn", 1.0, 1.0),
+  ("mla_rank_pairs_yarn_rotary", 0.5, 1.0),
+  ("mla_rank_pairs_yarn_all", 1.0, 0.5),
+]
+
+
+@pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)
 @torch.no_grad()
-def test_mla_yarn_native(case, monkeypatch):
+def test_mla_yarn_native(case, mscale, all_dim, monkeypatch):
+  import math
+
   import attention_numerics as a
 
   model, ids = a.fixture(case, 7, 2, 721)
@@ -3174,12 +3186,23 @@ def test_mla_yarn_native(case, monkeypatch):
   clean = run()
   assert len(clean) == 33 and max(clean.values()) < 1e-5
   attn = model.model.layers[0].self_attn
+  rotary = model.model.rotary_emb
+  gain = 1 + mscale * math.log(40) / 10
+  score = 1 + all_dim * math.log(40) / 10
+  assert rotary.attention_scaling == pytest.approx(gain / score, rel=1e-14)
+  assert attn.scaling == pytest.approx(score**2 / math.sqrt(14), rel=1e-14)
+  if mscale != all_dim:
+    with monkeypatch.context() as patch:
+      patch.setattr(rotary, "attention_scaling", 1.0)
+      with pytest.raises(NumericalConflict, match="prefill.k_rope_0"):
+        run()
+    assert run() == clean
   with monkeypatch.context() as patch:
-    patch.setattr(attn, "scaling", 14**-0.5)
+    wrong = 1.0 if mscale == all_dim else gain**2
+    patch.setattr(attn, "scaling", wrong / math.sqrt(14))
     with pytest.raises(NumericalConflict, match="prefill.probabilities_0"):
       run()
   assert run() == clean
-  rotary = model.model.rotary_emb
   # Remove only the interpolation in the third band.
   original = rotary.inv_freq[2].clone()
   try:
@@ -3191,20 +3214,21 @@ def test_mla_yarn_native(case, monkeypatch):
   assert run() == clean
 
 
-@pytest.mark.parametrize("case", ["mla_complex_yarn", "mla_rank_pairs_yarn"])
+@pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
-def test_mla_yarn_export(case, native, monkeypatch):
+def test_mla_yarn_export(case, mscale, all_dim, native, monkeypatch):
   import math
 
   from attention_numerics import check_export
 
-  v2 = case == "mla_complex_yarn"
+  v2 = case.startswith("mla_complex")
   # Truncated correction bounds 1 and 3 leave exactly one interpolated band.
   grid = torch.tensor([1.0, 0.1, (0.01 + 0.01 / 40) / 2, 0.001 / 40])
   if not v2:
     grid = grid.repeat(2)
-  gain = 1 + (0.707 if v2 else 1.0) * math.log(40) / 10
+  gain = 1 + all_dim * math.log(40) / 10
+  amplitude = (1 + mscale * math.log(40) / 10) / gain
   stages = []
   for ep, (stage, names, inputs) in precision_exports(case, torch.float32, native, monkeypatch):
     stages.append(stage)
@@ -3214,6 +3238,12 @@ def test_mla_yarn_export(case, native, monkeypatch):
     assert len(attention.calls) == 2
     for _, kwargs, _ in attention.calls:
       assert kwargs["scale"] == pytest.approx(gain**2 / math.sqrt(14), rel=1e-14)
+    aten = torch.ops.aten
+    for op in [aten.polar.default] if v2 else [aten.cos.default, aten.sin.default]:
+      (trig,) = (node for node in ep.graph.nodes if node.target == op)
+      (scaled,) = trig.users
+      assert scaled.target == aten.mul.Tensor
+      assert scaled.args[1] == pytest.approx(amplitude, rel=1e-14)
     if stage == "prefill":
       pos = torch.arange(7)[None, :]
     else:

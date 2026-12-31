@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P678](#p678--check-expanded-mla-keys) — **0/1 tasks complete** (T929).
+
 [P673–P677](#p673p677-design-and-acceptance) — **5/5 tasks complete** (T924–T928).
 
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
@@ -6531,3 +6533,27 @@ only. Keep public evidence, protocols and downstream cards separate.
 **Progress** — **1/1 engine tasks complete** (T928). **P1**
 
 - [x] **T928** *(DONE)* T927. Validate holdouts and per-channel changes, retaining the original MoE observations. Recheck both environments, document regression scope and reassess pending public evidence. — Each build passed 1,701 holdout measurements and found all 378 changed query blocks. The public matrix remains unchanged. [T928](calibration/verification.md#t928-results).
+
+
+## P678 — Check expanded MLA keys
+
+**Progress** — **0/1 engine tasks complete** (T929). **P0**
+
+The [T928 probe](calibration/verification.md#t928-results) missed all
+126 BF16 edits to expanded keys. Observe the second operand of the
+same live score product as the query. Check its transposed shape
+against the independently expanded FP64 key. Compare the per-head
+non-rotary and shared rotary features separately. Retain the existing
+compressed-state, query and scaling checks.
+
+Using both builds on seeds 717–719, the seven fixtures gave identical
+bounds under the [T927 rule](calibration/verification.md#t927-results)
+except for the one BF16 row specified below. Freeze before 720–722.
+
+| Dtype | Unrotated K | Rotary K |
+| --- | --- | --- |
+| FP32 | 1, 4 | 2, 4 |
+| BF16 | 0.5, 2 | 1, 2 (0.5, 2 for `mla_rank`) |
+| FP16 | 0.5, 2 | 1, 2 |
+
+- [ ] **T929** *(TODO)* T928. Verify actual expanded keys across the seven fixtures. Reproduce both previously missed edits, keep their sibling channels intact, check independent holdouts and repeat the affected regressions on both builds.

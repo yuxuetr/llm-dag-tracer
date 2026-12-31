@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P659–P663](#p659p663-design-and-acceptance) — **0/5 tasks complete** (T910–T914).
+[P659–P663](#p659p663-design-and-acceptance) — **1/5 tasks complete** (T910–T914).
 
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
@@ -6301,9 +6301,9 @@ protocols and never promote fields from unchanged counters alone.
 
 ## P659 — Check effective attention settings
 
-**Progress** — **0/1 engine tasks complete** (T910). **P0**
+**Progress** — **1/1 engine tasks complete** (T910). **P0**
 
-- [ ] **T910** *(TODO)* T909. Check SDPA scaling against the query width, inference dropout and causal mode with explicit masks on every original layer. Exercise both builds and grouped heads.
+- [x] **T910** *(DONE)* T909. Check SDPA scaling against the query width, inference dropout and causal mode with explicit masks on every original layer. Exercise both builds and grouped heads. — Both builds passed 54 checks including 18 late-layer changes and recovery. [T910](calibration/verification.md#t910-results).
 
 ## P660 — Check positions at rotary lookup
 

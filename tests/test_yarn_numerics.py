@@ -330,7 +330,9 @@ def test_yarn_relative_precision(pinned_yarn, dtype, cast, seed):
   check_yarn_errors(pinned_yarn.model_type, dtype, errors)
 
 
-def index_reference(cfg, dtype: torch.dtype, cast: bool, positions: torch.Tensor):
+def index_reference(
+  cfg, dtype: torch.dtype, cast: bool, positions: torch.Tensor, amplitude: float = 1.0
+):
   _, grid = yarn_grids(cfg)
   if cast:
     grid = grid.to(dtype)
@@ -345,7 +347,9 @@ def index_reference(cfg, dtype: torch.dtype, cast: bool, positions: torch.Tensor
   expected[0, :, 127] = -norm
   # The sole active head has weight 8 / sqrt(64). Every dot is positive.
   scores = torch.full((1, 1, 2049), 3.0, dtype=torch.float64)
-  scores[0, 0, :2] = 1.5 + c[-1].double() * c[:2].double() + s[-1].double() * s[:2].double()
+  # A small query can reach the FP16 subnormal range before FP32 scoring.
+  qc, qs = (amplitude * c[-1]).double(), (amplitude * s[-1]).double()
+  scores[0, 0, :2] = 1.5 + qc * c[:2].double() + qs * s[:2].double()
   scores *= float(norm) / math.sqrt(128)
   return expected, scores
 
@@ -373,6 +377,7 @@ def indexer_step(
   *,
   padded: bool = False,
   chunked: bool = True,
+  amplitude: float = 1.0,
 ):
   from torch.utils._python_dispatch import TorchDispatchMode
   from transformers.cache_utils import DynamicCache, DynamicCompressedLayer
@@ -395,7 +400,7 @@ def indexer_step(
   indexer.wk.weight[1, 0] = 1
   indexer.wk.weight[126, 1] = 1
   indexer.wk.weight[127, :2] = -1
-  indexer.wq_b.weight[1, 0] = 1
+  indexer.wq_b.weight[1, 0] = amplitude
   indexer.wq_b.weight[126, 0] = 1.5
   indexer.wq_b.weight[127, 0] = -1.5
   selector = getattr(indexer, "selector", indexer)
@@ -535,3 +540,60 @@ def test_yarn_index_padding(pinned_yarn, dtype, cast):
       check_index_masks(cfg, selected.masked_fill(selected == 4, 2), visible, dtype)
     check(observed, selected)
   torch.testing.assert_close(*histories, rtol=0, atol=0)
+
+
+def index_margin(scores: torch.Tensor, actual: torch.Tensor, selected: torch.Tensor) -> str:
+  assert actual.dtype == torch.float32 and selected.dtype == torch.int32
+  torch.testing.assert_close(actual.double(), scores, rtol=2e-7, atol=0, msg="scores")
+  assert selected.shape == (1, 1, 2048)
+  ids = selected.flatten().sort().values
+  assert torch.equal(ids[1:], torch.arange(2, 2049)), "missing or repeated leaders"
+  winner = int(ids[0])
+  assert winner in (0, 1), "invalid contender"
+  pair = actual[0, 0, :2].double()
+  target = scores[0, 0, :2]
+  assert actual[..., 2:].min() > pair.max()
+  assert pair[winner] == pair.max(), "wrong observed winner"
+  gap = (target[0] - target[1]).abs()
+  if gap == 0:
+    assert pair[0] == pair[1], "identical projections must tie"
+    return "tie"
+  if gap <= (pair - target).abs().sum():
+    return "uncertain"
+  assert target[winner] == target.max(), "wrong stable winner"
+  return "stable"
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", LOW_PRECISION)
+@pytest.mark.parametrize(
+  "amplitude,status", [(2**-18, "stable"), (2**-23, "uncertain"), (0, "tie")]
+)
+@torch.no_grad()
+def test_yarn_index_margin(pinned_yarn, dtype, cast, amplitude, status):
+  cfg = pinned_yarn
+  positions = torch.tensor([[0, 4096, 4097, 163839]])
+  expected, scores = index_reference(cfg, dtype, cast, positions, amplitude)
+  observed, selected = indexer_step(cfg, dtype, cast, positions, expected, amplitude=amplitude)
+  ((actual, ranks),) = observed
+  torch.testing.assert_close(ranks.int(), selected, rtol=0, atol=0)
+  assert index_margin(scores, actual, selected) == status
+  winner = int(selected.min())
+  alternate = selected.masked_fill(selected == winner, 1 - winner)
+  if status == "stable":
+    assert winner == int(cast)
+  if actual[0, 0, 0] == actual[0, 0, 1]:
+    assert index_margin(scores, actual, alternate) == status
+  else:
+    with pytest.raises(AssertionError, match="winner"):
+      index_margin(scores, actual, alternate)
+  with pytest.raises(AssertionError, match="leaders"):
+    index_margin(scores, actual, selected.masked_fill(selected == 2, 3))
+  with pytest.raises(AssertionError, match="contender"):
+    index_margin(scores, actual, selected.masked_fill(selected == winner, -1))
+  for invalid in (math.nan, math.inf, 2.0):
+    changed = actual.clone()
+    changed[..., 0] = invalid
+    with pytest.raises(AssertionError, match="scores"):
+      index_margin(scores, changed, selected)
+  assert index_margin(scores, actual, selected) == status

@@ -32525,3 +32525,27 @@ SDPA and additive eager masks to enumerated physical columns.
 Dropped observations, exchanged ranks and physical IDs, a
 finite unused score and a visible pad all fail. This measures
 mask construction only. No SDPA or sparse kernel ran here.
+
+### T1004 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py
+-k yarn_index`. All 20 cases passed on both builds. Change only
+the rotary coefficient of the active query head in T1002.
+Round the scaled query coordinates to the input dtype before
+forming the two FP64 reference scores. The FP16 products can
+be subnormal. The error budget here is the sum of the two
+observed absolute FP32 score errors for this run.
+
+| Coefficient | Reference gap over four paths | Outcome on both builds |
+| --- | ---: | --- |
+| 2⁻¹⁸ | 8.81e-7 to 1.95e-6 | All four gaps exceed the budget |
+| 2⁻²³ | 2.75e-8 to 6.59e-8 | No gap exceeds the budget |
+| 0 | 0 | Both reference and observed pairs tie |
+
+At 2⁻²³ the cast BF16 scores coincide. Each other pair
+differs by one FP32 step. Check the measured maximum even
+when its agreement with the reference is uncertain. Accept
+either member of an observed tie exactly once, preserving
+all 2047 leaders. Reject a lower observed score, a missing
+contender, a duplicated leader or a corrupt score. This
+criterion describes these synthetic inputs and this backend.

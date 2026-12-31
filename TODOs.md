@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P708–P712](#p708p712-design-and-acceptance) — **0/5 tasks complete** (T959–T963).
+
 [P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
 [P702–P706](#p702p706-design-and-acceptance) — **5/5 tasks complete** (T953–T957).
@@ -6923,3 +6925,53 @@ and restoration. Keep these structural interventions outside the
 **Progress** — **1/1 engine tasks complete** (T958). **P0**
 
 - [x] **T958** *(DONE)* T957. Verify independent row positions on both single-token exports for 11 unpadded fixtures in BF16 and FP16. Reconcile the suite and retain the mask controls. — Both builds caught all 88 edits across 44 graphs and passed 5,862 distinct Python tests. [T958](calibration/verification.md#t958-results).
+
+
+## P708–P712 design and acceptance
+
+At 47c413f both builds replayed the 12 padded requests at seed 721
+unchanged after swapping the two rows of one visible mask column
+in all 30 exported programs. Equal values hide the dependency.
+The T958 position controls also leave direct decode and padded
+handoffs outside their scope. Keep these structural checks separate
+from the calibrated reports and public model evidence.
+
+First validate the offline release pins and recheck the unresolved
+fields. Reuse captured programs for the structural tests. Perturb one
+batch entry at a time, holding all other inputs fixed. At each layer
+derive visibility from physical key age, padding and the fixture's
+window. Exclude invalid query rows. Check the other batch entry and
+the full layer of mixed Qwen3 independently. For rotary positions,
+exercise the two ends of the observed range. Require a localized
+failure on edited graphs and success after restoration. Keep both
+public protocols and the numerical limits unchanged.
+
+## P708 — Recheck pinned model evidence
+
+**Progress** — **0/1 engine tasks complete** (T959). **P0**
+
+- [ ] **T959** *(TODO)* T958. Match the cached release digests and declarations, resolve all native-pass configs offline and reconcile remaining fields against T914 in both builds.
+
+## P709 — Challenge both rows of padded attention
+
+**Progress** — **0/1 engine tasks complete** (T960). **P0**
+
+- [ ] **T960** *(TODO)* T959. Hide a visible key in either row of every padded prefill and decode export. Detect a single swapped column in Qwen2, Mistral and mixed Qwen3 across both dtypes and schedules.
+
+## P710 — Verify retained and expired mask columns
+
+**Progress** — **0/1 engine tasks complete** (T961). **P0**
+
+- [ ] **T961** *(TODO)* T960. Toggle historical keys independently, including the existing gaps. Verify sliding eviction, the mixed full layer and valid prefill queries with negative and restored controls.
+
+## P711 — Complete per-row decode position coverage
+
+**Progress** — **0/1 engine tasks complete** (T962). **P1**
+
+- [ ] **T962** *(TODO)* T961. Extend T958 to direct decode and padded native handoffs. Reject position clamping at the observed batch extrema and preserve unchanged rows and history.
+
+## P712 — Reconcile structural and numerical coverage
+
+**Progress** — **0/1 engine tasks complete** (T963). **P1**
+
+- [ ] **T963** *(TODO)* T962. Check both builds, recount graph and test coverage, compare FP32 and reduced precision reports byte for byte and document remaining limits.

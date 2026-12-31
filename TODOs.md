@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P746–P750](#p746p750-design-and-acceptance) — **3/5 tasks complete** (T997–T1001).
+[P746–P750](#p746p750-design-and-acceptance) — **4/5 tasks complete** (T997–T1001).
 
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
@@ -7460,9 +7460,9 @@ Recheck public evidence if a digest or native result changes.
 
 ## P749 — Validate error limits on disjoint vectors
 
-**Progress** — **0/1 engine tasks complete** (T1000). **P1**
+**Progress** — **1/1 engine tasks complete** (T1000). **P1**
 
-- [ ] **T1000** *(TODO)* T999. Freeze bounds for the rounded reference, reject missing, nonfinite and excessive errors, evaluate all held-out vectors and report ideal drift separately by spacing and construction.
+- [x] **T1000** *(DONE)* T999. Freeze bounds for the rounded reference, reject missing, nonfinite and excessive errors, evaluate all held-out vectors and report ideal drift separately by spacing and construction. — Both builds passed all 60 held-out cases and agreed on 1,440 error maxima. [T1000](calibration/verification.md#t1000-results).
 
 ## P750 — Reconcile evidence and regression
 

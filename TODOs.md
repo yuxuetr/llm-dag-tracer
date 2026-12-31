@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P764–P768](#p764p768-design-and-acceptance) — **0/5 tasks complete** (T1015–T1019).
+
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
 [P763](#p763--require-integer-mla-dimensions-and-index-settings) — **1/1 tasks complete** (T1014, before T1013).
@@ -7663,3 +7665,63 @@ Repeat the affected regressions and public matrix afterwards.
 **Progress** — **1/1 engine tasks complete** (T1014). **P0**
 
 - [x] **T1014** *(DONE)* T1012. Close the observed MLA and V3.2 type checks, preserving both projection paths, neighboring decoders and the public schema. — Both builds now reject 21 previously accepted edits. All 28 targeted checks passed. [T1014](calibration/verification.md#t1014-results).
+
+
+## P764–P768 design and acceptance
+
+Follow the [T1013 priorities](calibration/verification.md#priorities-after-t1013).
+At `1fc0f36` both T946 builds reproduce the V3.2 missing
+`q_proj` in the independent prefix. With seed 789, reducing
+the budget from 2048 to three changes final logits by up to
+0.322421, yet both native runs share one implementation.
+
+Use the pinned V3.2 YaRN settings, two synthetic dense layers,
+FP32 CPU, real index width and head count. Recompute index
+projections, normalization and scores in FP64 from the weights
+at rounded phase inputs. Enumerate valid causal columns per row.
+Require separation at the selection boundary before using the
+independent mask. Compare finite scores and masked slots separately.
+Use the existing MLA reference with interleaved rotation, the
+indexer's split-half rotation and the existing numerical tolerances.
+Exclude padded queries from numerical output comparisons. Check
+all compact slots, including unused capacity. Exercise seeds 789
+and 790 with different padding in each row.
+
+Replay 3+2+3+1+1 natively and the last two single-token steps
+through the actual export wrapper. Preserve six states including
+each layer's compact history. Short requests use three slots for
+eviction and 2048 as a control. Then exercise an actual eviction
+at the released budget with a bounded-memory CPU prefix, without
+copying a key to fill the history. If a cutoff is ambiguous, fail
+closed and record the limitation. Keep both builds offline and
+keep synthetic results separate from public coverage.
+
+## P764 — Reconstruct V3.2 selection independently
+
+**Progress** — **0/1 engine tasks complete** (T1015). **P0**
+
+- [ ] **T1015** *(TODO)* T1013. Verify FP64 compact keys, pre-selection scores, cutoff gaps and physical IDs against both selector layouts. Reject ties, missing observations, altered scores and misplaced columns.
+
+## P765 — Check both sparse decoder layers
+
+**Progress** — **0/1 engine tasks complete** (T1016). **P0**
+
+- [ ] **T1016** *(TODO)* T1015. Use independent selection in the full prefix. Compare eager probabilities, six states and logits across chunk boundaries and both budgets. Check isolated changes and recovery.
+
+## P766 — Carry sparse states across exported steps
+
+**Progress** — **0/1 engine tasks complete** (T1017). **P0**
+
+- [ ] **T1017** *(TODO)* T1016. Verify the prepared V3.2 decoder, two consecutive exported SDPA masks, reads, outputs and state handoffs. Reject missing or corrupt states and masks.
+
+## P767 — Exercise the released selection budget
+
+**Progress** — **0/1 engine tasks complete** (T1018). **P1**
+
+- [ ] **T1018** *(TODO)* T1017. Compare a two-layer synthetic decoder at 2048 and 2049 valid tokens with the independent prefix. Require a separated cutoff and one physical exclusion in each layer at 2049.
+
+## P768 — Reconcile sparse verification
+
+**Progress** — **0/1 engine tasks complete** (T1019). **P1**
+
+- [ ] **T1019** *(TODO)* T1018. Reconcile fresh offline regressions, review public and numerical baselines, document measured limits and prioritize the next reproducible gap.

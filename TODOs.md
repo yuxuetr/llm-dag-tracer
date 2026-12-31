@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P734–P738](#p734p738-design-and-acceptance) — **0/5 tasks complete** (T985–T989).
+
 [P733](#p733--verify-the-frequency-source-on-split-half-paths) — **1/1 tasks complete** (T984).
 
 [P728–P732](#p728p732-design-and-acceptance) — **5/5 tasks complete** (T979–T983).
@@ -7246,3 +7248,59 @@ without rotary attention outside this change.
 **Progress** — **1/1 engine tasks complete** (T984). **P0**
 
 - [x] **T984** *(DONE)* T983. Reject coordinated BF16 and FP16 frequency substitutions, missing buffers and changed position products. Check both modes on dense, routed, partial and mixed stacks. Recheck all 63 public SDPA pairs, the native matrix and adjacent regressions in both environments. — Both builds rejected all 720 edits, passed all restorations and reconciled 6,091 Python tests. [T984](calibration/verification.md#t984-results).
+
+
+## P734–P738 design and acceptance
+
+At `e3bfeca` both builds prepare FP32 meta frequency buffers
+for BF16 and FP16 Llama 3 decode. Replacing those buffers
+with tensors from a cast model can erase evidence about
+the constructor. T982 measured eager execution only.
+The ordinary low-precision export check rejects this fixture.
+
+Follow the [T984 priorities](calibration/verification.md#priorities-after-t984).
+Check the meta declaration before assigning any buffers.
+Use identical synthetic parameters for both constructors.
+Feed the actual cache from 3 + 2 + 3 native tokens into
+two single-token CPU exports at physical lengths 8 and 9.
+Keep ideal FP64 phases and independently rounded phases
+separate. Compare adjacent positions at several offsets
+with sparse positions ending at the same token. Derive
+scores from observed Q/K and scale, without claiming to
+observe the fused kernel's internal accumulation.
+
+Use seeds 741–743 for calibration and reserve 744–746
+for validation after freezing bounds. Do not loosen limits
+on validation failures. Keep T919, T957, public fields and
+protocols unchanged. Revisit public field counts only with
+new evidence from the pinned releases.
+
+## P734 — Verify the scaled decoder's declared grid
+
+**Progress** — **0/1 engine tasks complete** (T985). **P0**
+
+- [ ] **T985** *(TODO)* T984. Check the FP32 meta grid before materialization and the resulting live grid for each initialization. Reject missing, malformed and substituted evidence and pass restored controls in both builds.
+
+## P735 — Measure the exported low-precision handoff
+
+**Progress** — **0/1 engine tasks complete** (T986). **P0**
+
+- [ ] **T986** *(TODO)* T985. Compare both single-token exports at starts 0, 8188 and 131062 with the two references. Check phase inputs, complete observation sets, exact history, new writes and logits. Preserve the ordinary request guard.
+
+## P736 — Compare widely separated keys
+
+**Progress** — **0/1 engine tasks complete** (T987). **P1**
+
+- [ ] **T987** *(TODO)* T986. Hold tokens, physical lengths and final positions fixed. Compare dense and sparse histories on the same inputs. Measure per-layer scaled scores and logits, check masks and reject single-row interventions.
+
+## P737 — Validate scaled export bounds
+
+**Progress** — **0/1 engine tasks complete** (T988). **P1**
+
+- [ ] **T988** *(TODO)* T987. Establish separate evidence for both construction paths and dtypes on calibration seeds. Test frozen rounded-reference limits and missing or altered measurements before evaluating the held-out seeds. Retain ideal-phase diagnostics.
+
+## P738 — Reconcile numerical and public coverage
+
+**Progress** — **0/1 engine tasks complete** (T989). **P1**
+
+- [ ] **T989** *(TODO)* T988. Reproduce the existing reports, reconcile test IDs in both environments, document reproducible measurements and distinguish synthetic controls from the remaining public evidence gaps.

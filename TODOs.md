@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P673–P677](#p673p677-design-and-acceptance) — **1/5 tasks complete** (T924–T928).
+[P673–P677](#p673p677-design-and-acceptance) — **2/5 tasks complete** (T924–T928).
 
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
@@ -6510,9 +6510,9 @@ only. Keep public evidence, protocols and downstream cards separate.
 
 ## P674 — Inspect the live SDPA call
 
-**Progress** — **0/1 engine tasks complete** (T925). **P0**
+**Progress** — **1/1 engine tasks complete** (T925). **P0**
 
-- [ ] **T925** *(TODO)* T924. Verify both layers' real Q/K/V, context, scale and key visibility in the exported program. Exercise missing, extra and altered calls. Freeze calibration bounds.
+- [x] **T925** *(DONE)* T924. Verify both layers' real Q/K/V, context, scale and key visibility in the exported program. Exercise missing, extra and altered calls. Freeze calibration bounds. — Both builds matched 984 measurements and rejected all four edits. Frozen bounds precede T926. [T925](calibration/verification.md#t925-results).
 
 ## P675 — Challenge the export bounds
 

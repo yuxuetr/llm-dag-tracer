@@ -30808,3 +30808,33 @@ token. Both builds rejected all 60 swapped inputs at the first
 layer and passed all clean and restored checks. All 78 selected
 tests passed. The interventions leave cache values and positions
 fixed and are outside the numerical report.
+
+### T961 results
+
+Repeat the [T960 command](#t960-results) with
+`-k test_padded_sdpa_precision_mask`. Swapping column -5 in
+decode initially escaped T960 in all eight Qwen2 and Qwen3 cases.
+Sweep every earlier key with a later valid query in its row. Change
+one bit at a time. Compare every valid query in both rows against
+both layer masks. Repeat the sweep on the restored graph.
+
+For an independent recount, enumerate lengths 7, 8, 9 on the direct
+path and 9, 10 on the native path. For each of two rows, skip the
+last column and any key with no later valid query. This removes
+one more prefill entry for Qwen2 and Mistral in each dtype. On
+unchanged graphs compare the captured boolean masks before and
+after each toggle on queries valid in both requests.
+
+| Fixture | Toggles | Reopened | Both layers changed | Only full layer changed | Neither changed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen2 | 150 | 18 | 150 | 0 | 0 |
+| Mistral | 150 | 18 | 54 | 0 | 96 |
+| Mixed Qwen3 | 152 | 20 | 72 | 80 | 0 |
+| Total | 452 | 56 | 276 | 80 | 96 |
+
+Both builds matched these counts over 30 graphs and passed all 12
+tests. The age-four swap failed on the specific key at Qwen2 layer
+zero and Qwen3 layer one in all 32 row checks. All 16 Mistral row
+checks ignored the evicted key. The reopened gaps exercise mask
+dependence with fixed cache values. They make no assertion about
+the numerical accuracy of a newly unmasked prefix.

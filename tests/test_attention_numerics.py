@@ -2971,8 +2971,8 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
     stage, names, inputs = request
     mask = inputs["attention_mask"]
     changed = mask.clone()
-    changed[row, key] = 0
-    current = [changed if name == "attention_mask" else inputs[name] for name in names]
+    changed[row, key] = 1 - mask[row, key]
+    current = [changed.clone() if name == "attention_mask" else inputs[name] for name in names]
     with ExportAttention() as attention:
       module(*current)
     assert len(attention.calls) == 2
@@ -2995,6 +2995,14 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
           f"{stage}.sdpa_{i}.mask: wrong visible keys for row {row} key {key}"
         )
 
+  def check_history(module, request, row):
+    _, _, inputs = request
+    mask = inputs["attention_mask"][row]
+    # A hidden key needs a later valid query to make its effect observable.
+    for key in range(mask.size(0) - 1):
+      if mask[key + 1 :].any():
+        check_key(module, request, row, key)
+
   for ep, request in precision_exports(case, dtype, native, monkeypatch):
     stage, names, inputs = request
     slot = names.index("attention_mask")
@@ -3004,13 +3012,25 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
     assert mask[:, column].all() and mask[:, column + 1 :].any(-1).all()
 
     for row in (0, 1):
-      check_key(ep.module(), request, row, column)
+      check_history(ep.module(), request, row)
     with edited_input(ep, slot, torch.ops.aten.flip.default, [0], column=column):
       for row in (0, 1):
         with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"):
           check_key(ep.module(), request, row, column)
+    if stage != "prefill":
+      # Age four has expired in every sliding layer, but survives in full attention.
+      assert mask[:, -5].all()
+      with edited_input(ep, slot, torch.ops.aten.flip.default, [0], column=-5):
+        for row in (0, 1):
+          if case == "mistral_padded":
+            check_history(ep.module(), request, row)
+          else:
+            layer = 1 if case == "qwen3_window" else 0
+            key = mask.size(1) - 5
+            with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_{layer}.mask: .*key {key}$"):
+              check_history(ep.module(), request, row)
     for row in (0, 1):
-      check_key(ep.module(), request, row, column)
+      check_history(ep.module(), request, row)
 
 
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))

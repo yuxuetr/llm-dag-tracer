@@ -30424,3 +30424,26 @@ All 22 new tests initially failed. Both builds now detect the 18
 one-step changes in full, sliding and compressed caches and the
 four missing or duplicate records. All clean reruns matched. The
 48 holdout reports before and after observation matched exactly.
+
+### T949 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'unpadded_sdpa_precision_mask or sdpa_precision_calls'`
+on the [T946 builds](#t946-results). At 1bd818b, replace every use
+of the attention mask input with `aten.ones_like` on that input.
+Use seed 721 for all four unpadded fixtures, dtypes and both paths.
+All 16 numerical reports matched the [T948](#t948-results) controls
+exactly despite changing all 40 graphs. All 16 negative tests
+initially missed the fault with the ordinary all-ones input.
+
+In a separate structural check use the actual exported programs
+and handoff tensors. Clone only the mask and hide the penultimate
+key of batch row two. For each layer verify the entire boolean
+visibility tensor against causal distance, a three-token Mistral
+window where applicable and the modified input. This removes two
+visible entries at prefill and one at each decode. The other batch
+row and adjacent keys must remain unchanged.
+
+Both builds passed 20 tests. All 40 graphs passed the intervention,
+failed after the constant substitution and passed again after
+restoration. The changed requests have no numerical pass decision.
+`check_export` alone still measures only the original requests.

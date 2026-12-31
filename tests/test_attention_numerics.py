@@ -2858,3 +2858,72 @@ def test_native_sdpa_precision_writes(case, step, field, dtype):
     run()
   assert isinstance(error.value, NumericalConflict) == (field != "missing")
   assert run() == clean
+
+
+@pytest.mark.parametrize("case", UNPADDED)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [False, True])
+@torch.no_grad()
+def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
+  import attention_numerics as a
+  import recurrent_numerics as shared
+
+  export, replay = shared._export_program, a.replay_program
+  programs = []
+  requests = []
+
+  def capture(prepared):
+    ep, strategy, warnings = export(prepared)
+    programs.append(ep)
+    return ep, strategy, warnings
+
+  def remember(prepared, inputs, stage, vocab):
+    requests.append((stage, prepared.input_names, inputs))
+    return replay(prepared, inputs, stage, vocab)
+
+  def check_mask(ep, stage, args, visible):
+    with a.ExportAttention() as attention:
+      ep.module()(*args)
+    assert len(attention.calls) == 2
+    for i, (operands, _, _) in enumerate(attention.calls):
+      actual = operands[3]
+      if actual.dtype != torch.bool or not torch.equal(actual, visible):
+        raise NumericalConflict(f"{stage}.sdpa_{i}.mask: wrong visible keys")
+
+  monkeypatch.setattr(shared, "_export_program", capture)
+  monkeypatch.setattr(a, "replay_program", remember)
+  prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
+  a.check_export(case, prefix, chunks, seed=721, dtype=dtype)
+  assert len(programs) == (2 if native else 3)
+
+  for ep, (stage, names, inputs) in zip(programs, requests, strict=True):
+    args = [inputs[name] for name in names]
+    slot = names.index("attention_mask")
+    mask = args[slot].clone()
+    assert mask.eq(1).all()
+    # Change only row two's previous key, still inside even the shortest window.
+    mask[1, -2] = 0
+    args[slot] = mask
+    queries = inputs["input_ids"].size(1)
+    length = mask.size(1)
+    width = 3 if case == "mistral" and queries == 1 else length
+    age = torch.arange(-queries, 0)[:, None] - torch.arange(-width, 0)
+    allowed = (age >= 0) & (age < (3 if case == "mistral" else length))
+    visible = allowed & mask[:, None, None, -width:].bool()
+
+    check_mask(ep, stage, args, visible)
+    # Keep the placeholder and all shapes intact while ignoring its values.
+    (node,) = (n for n in ep.graph.nodes if n.name == ep.graph_signature.user_inputs[slot])
+    users = list(node.users)
+    with ep.graph.inserting_after(node):
+      ones = ep.graph.call_function(torch.ops.aten.ones_like.default, (node,))
+    for user in users:
+      user.replace_input_with(node, ones)
+    ep.graph_module.recompile()
+    with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"):
+      check_mask(ep, stage, args, visible)
+    for user in users:
+      user.replace_input_with(ones, node)
+    ep.graph.erase_node(ones)
+    ep.graph_module.recompile()
+    check_mask(ep, stage, args, visible)

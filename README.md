@@ -1795,6 +1795,10 @@ both grouped and compressed caches. They also compare the surviving
 part of each new write exactly against the inputs to the official
 cache update. This includes Mistral chunks that replace all past
 slots. Both Qwen3 variants use separate bounds for normalized Q/K.
+On the four unpadded fixtures a [separate mask test](calibration/verification.md#t949-results)
+replays each graph with a single hidden key and checks both layers.
+This tests mask dependence without extending numerical calibration
+to the modified input.
 For MLA, the tests
 separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)

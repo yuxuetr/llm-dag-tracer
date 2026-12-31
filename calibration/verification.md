@@ -30838,3 +30838,28 @@ zero and Qwen3 layer one in all 32 row checks. All 16 Mistral row
 checks ignored the evicted key. The reopened gaps exercise mask
 dependence with fixed cache values. They make no assertion about
 the numerical accuracy of a newly unmasked prefix.
+
+### T962 results
+
+Use `-k sdpa_precision_positions` in the [T960 command](#t960-results).
+This selector includes the earlier [T958 cases](#t958-results).
+At 47c413f insert aten.clamp between position_ids and its consumers,
+using the lowest and highest input positions as bounds. At seed
+721 both builds returned unchanged measurements on all 56 direct
+decode graphs and all 12 padded native handoffs. On the initial
+Llama, mixed Qwen3 and unnormalized routed MLA controls, advancing
+the lower row by one stayed inside the clamp in all eight requests
+with distinct positions.
+
+Move the lower row down by one and the higher row up by one in
+separate replays. Keep the T958 positive shifts for identical
+positions. Require all four heads in each layer to respond in the
+selected row's current rotary query and key. Keep the other row
+and earlier keys exactly equal. The direct prefill has no explicit
+position input and stays outside this denominator.
+
+Each build passed 56 position cases on 112 decode graphs. All
+136 clamped row checks failed at the first query, as did all
+176 swapped or constant row checks on the 44 equal-position
+graphs. Each restored program passed both row checks. The
+interventions check input dependence only.

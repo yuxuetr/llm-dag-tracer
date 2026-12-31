@@ -1912,11 +1912,12 @@ def test_missing_rotary_boundary(monkeypatch):
 
 MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 UNPADDED_GQA = ("llama", "qwen2", "mistral", "qwen3")
+PADDED_GQA = ("qwen2_padded", "mistral_padded", "qwen3_window")
 
 
 @pytest.mark.parametrize(
   "case",
-  (*UNPADDED_GQA, "qwen2_padded", "mistral_padded", "qwen3_window", *MLA_EXPORTS, "moe", "moe_raw"),
+  (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"),
 )
 @pytest.mark.parametrize("seed", range(717, 723))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -3033,51 +3034,72 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
       check_history(ep.module(), request, row)
 
 
-@pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
+@pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
-def test_unpadded_sdpa_precision_positions(case, dtype, monkeypatch):
+def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
   from attention_numerics import ExportAttention
 
-  def observe(ep, args):
+  # Cross each endpoint separately. A +1 shift of the lower row can stay inside a clamp.
+  same_position = native and case not in PADDED_GQA
+  shifts = (1, 1) if same_position else (-1, 1)
+
+  def observe(module, args):
     with ExportAttention() as attention:
-      ep.module()(*args)
+      module(*args)
     assert len(attention.calls) == 2
     return [operands[:2] for operands, _, _ in attention.calls]
 
-  def check_rows(ep, stage, args, slot, baseline):
-    for row in (0, 1):
-      changed = args.copy()
-      changed[slot] = args[slot].clone()
-      changed[slot][row] += 1
-      current = observe(ep, changed)
-      for i, (before, after) in enumerate(zip(baseline, current, strict=True)):
-        for role, x, y in zip(("query", "key"), before, after, strict=True):
-          # MLA carries its rotary coordinates only in the last eight channels.
-          width = x.size(-1) if case in UNPADDED_GQA else 8
-          moved = (x[row, :, -1, -width:] != y[row, :, -1, -width:]).any(-1)
-          if (
-            not moved.all()
-            or not torch.equal(x[1 - row], y[1 - row])
-            or not torch.equal(x[:, :, :-1], y[:, :, :-1])
-          ):
-            raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
+  def check_row(module, stage, args, slot, baseline, row):
+    changed = args.copy()
+    changed[slot] = args[slot].clone()
+    changed[slot][row] += shifts[row]
+    current = observe(module, changed)
+    for i, (before, after) in enumerate(zip(baseline, current, strict=True)):
+      for role, x, y in zip(("query", "key"), before, after, strict=True):
+        # MLA carries its rotary coordinates only in the last eight channels.
+        width = x.size(-1) if case in (*UNPADDED_GQA, *PADDED_GQA) else 8
+        moved = (x[row, :, -1, -width:] != y[row, :, -1, -width:]).any(-1)
+        if (
+          not moved.all()
+          or not torch.equal(x[1 - row], y[1 - row])
+          or not torch.equal(x[:, :, :-1], y[:, :, :-1])
+        ):
+          raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
 
-  for ep, (stage, names, inputs) in precision_exports(case, dtype, True, monkeypatch):
+  for ep, (stage, names, inputs) in precision_exports(case, dtype, native, monkeypatch):
+    if stage == "prefill":
+      assert not native and "position_ids" not in names
+      continue
     args = [inputs[name] for name in names]
     slot = names.index("position_ids")
     positions = args[slot]
-    assert positions.shape == (2, 1) and torch.equal(positions[0], positions[1])
-    baseline = observe(ep, args)
-    check_rows(ep, stage, args, slot, baseline)
+    assert positions.shape == (2, 1)
+    low, high = positions.flatten().tolist()
     aten = torch.ops.aten
-    for op, value in ((aten.flip.default, [0]), (aten.full_like.default, positions[0, 0].item())):
-      with (
-        edited_input(ep, slot, op, value),
-        pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.query"),
-      ):
-        check_rows(ep, stage, args, slot, baseline)
-      check_rows(ep, stage, args, slot, baseline)
+    if same_position:
+      assert low == high
+      edits = [(aten.flip.default, [0]), (aten.full_like.default, low)]
+    else:
+      assert low < high
+      edits = [(aten.clamp.default, low, high)]
+
+    module = ep.module()
+    baseline = observe(module, args)
+    for row in (0, 1):
+      check_row(module, stage, args, slot, baseline, row)
+    for op, *values in edits:
+      with edited_input(ep, slot, op, *values):
+        edited = ep.module()
+        for row in (0, 1):
+          with pytest.raises(
+            NumericalConflict, match=f"{stage}.sdpa_0.query: wrong position row {row}"
+          ):
+            check_row(edited, stage, args, slot, baseline, row)
+      restored = ep.module()
+      for row in (0, 1):
+        check_row(restored, stage, args, slot, baseline, row)
 
 
 @pytest.mark.parametrize(

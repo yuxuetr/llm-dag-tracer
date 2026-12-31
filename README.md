@@ -1857,7 +1857,8 @@ The default 74-profile report covers FP32 only.
 Run these scaled rotary checks separately from the calibrated reports.
 
 ```sh
-python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'mla_yarn or llama3'
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'mla_yarn or llama3 or mixed_scaled or scaled_meta_grid'
 ```
 
 The [DeepSeek V2 and V3 YaRN checks](calibration/verification.md#t973-results)
@@ -1896,6 +1897,19 @@ rounded phases. The tests also record deviations from ideal phases,
 which can be much larger after a whole-model cast. Run these checks
 with `-k 'llama3_scaled_'` in the command above. The 336-request
 `--sdpa-precision` report retains its original scope.
+
+The [DeepSeek YaRN comparison](calibration/verification.md#t994-results)
+covers 384 synthetic BF16 and FP16 requests, including 192 held-out
+cases. It tests both constructions, six gain settings and adjacent
+or sparse positions up to 163839. The [cache checks](calibration/verification.md#t993-results)
+compare each head's shared rotary key with the original history.
+A separate [latent check](calibration/verification.md#t996-results)
+compares the input before projection with the compressed cache.
+This catches a changed read even if the returned history is restored.
+
+These short requests use four frequency pairs. The [component measurements](calibration/verification.md#public-yarn-rotation-measurements)
+on five pinned DeepSeek configurations exercise all 32 pairs of
+their rotary modules. They use no checkpoint weights.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

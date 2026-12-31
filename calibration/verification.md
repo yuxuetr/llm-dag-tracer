@@ -32171,3 +32171,108 @@ All 52 tests passed per build including the T993 controls.
 The 330 tests matching `sdpa_precision and (mla or moe)`
 also passed. The 336-request numerical report reproduced
 T957 byte for byte. No measurement threshold changed.
+
+### T995 results
+
+Repeat the [T989 verification commands](#t989-results) in
+both [T991 environments](#t991-results). Use new logs for
+each build. Compare the union of passing pytest node IDs
+against a fresh collection with generation enabled.
+The inventory group passed 649 tests including parent OCR
+and SVG checks. One two-rank test skipped by the sandbox
+passed separately on loopback. Other groups passed 773
+architecture, 33 decoder, 330 generation, 1,654 verification
+and 1,189 adjacent tests. Attention contributed 1,480 tests
+outside the scaled selection and 590 in the following group.
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'mla_yarn_scaled or mixed_scaled or llama3_scaled_'
+```
+
+Recheck the 705 attention tests matching
+`sdpa_precision or fp32_export_retention` after T993.
+After T996 repeat the 330 matching `sdpa_precision and (mla or moe)`
+and the 590 above. Count each ID once. All 6,699 IDs passed
+per build. Full Pyright and Ruff on 122 files passed. Each
+Rust suite passed 93 tests. The generation group reported
+the same 17 reviewed tensor assignment warnings and one
+legacy weight normalization warning. The macOS SDK lookup
+warnings remain. An initial measurement script imported
+the test module before pytest rewrote assertions. Loading
+it during pytest collection eliminated that extra warning.
+The recorded values matched before and after this change.
+
+Each native rebuild matched T914 byte for byte. The FP32
+and low-precision reports reproduced T919 and T957 with 74
+and 336 requests, respectively. All 16 stored checksums
+passed. The 9,792 Llama 3 and 54,528 DeepSeek measurements
+remained identical across both builds after T996. These
+additional comparisons run in the test suite. They add no
+new fields to either public protocol.
+
+Rechecking 75 pinned configuration digests and 69 native
+resolutions left 5,197 of 5,673 native fields verified.
+The 476 remaining cells comprise 414 partial compute claims,
+36 unknown kernel costs, 15 missing header checks, five
+undeclared position limits, three conflicting index totals,
+two logits shape mismatches and one storage dtype mismatch.
+The local headers are still missing for RWKV, Nemotron Mini
+and Dots1. The five Mamba configurations still supply no
+explicit position limit. Across all 75 public releases,
+5,300 of 6,296 applicable cells are verified. No release
+has every applicable field verified.
+
+#### Public YaRN rotation measurements
+
+Use `load_pins` for both cohorts, verify the SHA-256 of each
+local `config.json` and resolve it with offline `AutoConfig`.
+For DeepSeek-V2, V2-Lite, V3, R1 and V3.2 instantiate only
+the matching Transformers rotary module twice. Keep the
+first FP32 table and cast the second module. Supply the
+same BF16 or FP16 input dtype to both at positions 0,
+4095, 4096, 163838 and 163839. Capture the phase operands
+as in [T991](#t991-results). Compare the complex polar
+outputs for V2. For V3 and V3.2, confirm both halves of
+each output are identical and take the first 32 pairs
+of cosine and sine. Compute the Euclidean distance between
+corresponding output pairs in FP64. This accounts for
+periodicity and includes any output rounding.
+
+The five configurations use 64 rotary channels. Each FP32
+grid matched the independent FP64 reference at relative
+tolerance 1e-6 with zero absolute tolerance. Casting changed
+31 of the 32 entries. The unwrapped phase differences at
+163839 reach 71.5859375 radians for BF16 and 25.9921875
+for FP16. At position zero all distances were zero.
+Both builds gave the following maxima at position 163839.
+
+| Module | Dtype | Largest output distance | Pairs above 1 |
+| --- | --- | ---: | ---: |
+| V2, V2-Lite | BF16 | 1.978716 | 14 / 32 |
+| V2, V2-Lite | FP16 | 1.912793 | 11 / 32 |
+| V3, R1, V3.2 | BF16 | 1.977744 | 14 / 32 |
+| V3, R1, V3.2 | FP16 | 1.913018 | 11 / 32 |
+
+The count above one describes this comparison only. These
+measurements establish a construction-dependent difference
+in the official component on the pinned configurations.
+They do not establish which construction was used by a
+serving system or how any checkpoint would score.
+
+#### Priorities after T995
+
+1. Extend the four-pair CPU tests to the 32-pair grid from
+   the five pinned configurations above. Derive the blend
+   boundaries from the declared context and correction bands.
+   Check each FP32 frequency before casting. Verify the actual
+   polar or cosine and sine outputs at both sides of 4096 and
+   at 163839. Include a one-bin intervention and restoration.
+2. Test relative distances at the released rotary width.
+   Use the observed rotation of fixed vectors to compare
+   adjacent and sparse keys against a full-precision reference.
+   Keep V3.2 index selection separate until its own observations
+   are available. Recalibrate before applying limits at a new width.
+3. Keep the 476 public gaps visible. Reopen checkpoint fields
+   when pinned headers change and operation counts when an
+   independent implementation exposes the missing work.

@@ -2126,6 +2126,60 @@ def test_mla_yarn_zero_gain(family):
 
 
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_static_yarn_frequency_drift(family, mode, monkeypatch):
+  import torch
+
+  from llm_dag_tracer import verify
+
+  model = mla_model(
+    family,
+    8,
+    max_position_embeddings=163840,
+    rope_parameters={
+      "rope_type": "yarn",
+      "rope_theta": 10000.0,
+      "factor": 40.0,
+      "original_max_position_embeddings": 4096,
+      "mscale": 1.0,
+      "mscale_all_dim": 1.0,
+    },
+  )
+  ir, _ = mla_graph(model, mode)
+  rotary = model.model.rotary_emb
+  cls = type(rotary)
+  assert rotary.inv_freq.is_meta
+  live = cls(model.config).inv_freq
+  original = live.clone()
+
+  def edit(grid):
+    grid[2] = torch.nextafter(grid[2], torch.tensor(1.0))
+
+  with monkeypatch.context() as patch:
+    patch.setitem(rotary._buffers, "inv_freq", live)
+    assert verify.attention_geometry(model, ir) == "mla"
+    edit(live)
+    assert torch.allclose(live, original, rtol=1e-6, atol=0)
+    with pytest.raises(ValueError, match=f"{mode} wrong rotary inverse frequencies.*live"):
+      verify.attention_geometry(model, ir)
+    live.copy_(original)
+    assert verify.attention_geometry(model, ir) == "mla"
+
+  forward = cls.forward
+
+  def mutate_after_read(self, *args):
+    output = forward(self, *args)
+    edit(self.inv_freq)
+    return output
+
+  with monkeypatch.context() as patch:
+    patch.setattr(cls, "forward", mutate_after_read)
+    with pytest.raises(ValueError, match=f"{mode} wrong rotary inverse frequencies.*replay"):
+      verify.attention_geometry(model, ir)
+  assert verify.attention_geometry(model, ir) == "mla"
+
+
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 def test_mla_yarn_amplitude(family):
   model = mla_model(
     family,

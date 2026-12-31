@@ -4210,9 +4210,15 @@ def _check_rotary_reference(
       ):
         raise ValueError(f"{error} inverse frequencies")
 
-    check_grid(getattr(reference, name), initial)
+    declared = getattr(reference, name)
+    check_grid(declared, initial)
+    # YaRN is static. Same-backend tables must agree even when a one-step
+    # change would fit the tolerance for the independent FP64 calculation.
+    yarn = declared.clone() if kind == "yarn" else None
     if not buffer.is_meta:
       check_grid(buffer, initial)
+      if yarn is not None and buffer.device == yarn.device and not torch.equal(buffer, yarn):
+        raise ValueError(f"{error} inverse frequencies in live YaRN table")
     # Meta inputs have no values. Exercise the declared contiguous range separately.
     positions = (
       [graph.trace.cache_len] if graph.trace.mode == "decode" else [0, length // 2, length - 1]
@@ -4222,6 +4228,8 @@ def _check_rotary_reference(
     output = reference(x, ids, layer_type) if layer_type else reference(x, ids)
     grid = getattr(reference, name)
     check_grid(grid, frequencies)
+    if yarn is not None and not torch.equal(grid, yarn):
+      raise ValueError(f"{error} inverse frequencies after YaRN replay")
     # Use the checked float32 grid to avoid magnifying ULP differences at long offsets.
     phase = torch.outer(ids[0].float(), grid).unsqueeze(0)
     if cfg.model_type == "deepseek_v2":

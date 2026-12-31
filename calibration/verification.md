@@ -32276,3 +32276,23 @@ serving system or how any checkpoint would score.
 3. Keep the 476 public gaps visible. Reopen checkpoint fields
    when pinned headers change and operation counts when an
    independent implementation exposes the missing work.
+
+### T997 results
+
+Both Python 3.12.9 environments use PyTorch 2.15.0. The locked
+Transformers build is 5.26.0 and the source build is 5.28.0.dev0
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All runs are offline.
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py -k
+'static_yarn or long_context_rotary or mla_yarn or mla_score_scale or rotary_angles'`.
+Both builds passed 46 tests. Before the fix, moving the third
+frequency one FP32 step towards one still passed all six V2,
+V3 and V3.2 prefill and decode checks. The same tolerance
+also hid a change made after the reference read.
+
+The verifier still checks the independent FP64 grid at relative
+tolerance 1e-6 and zero absolute tolerance. For static YaRN it
+now compares a materialized CPU table exactly with the new CPU
+constructor and checks the reference again after forward against
+a pre-call copy. A meta table has no readable values. This adds
+no cross-device equality requirement or schema fields.

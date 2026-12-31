@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P715–P719](#p715p719-design-and-acceptance) — **0/5 tasks complete** (T966–T970).
+[P715–P719](#p715p719-design-and-acceptance) — **1/5 tasks complete** (T966–T970).
 
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
@@ -7037,9 +7037,9 @@ field counts and protocols. Use no trained weights.
 
 ## P715 — Derive DeepSeek attention scale independently
 
-**Progress** — **0/1 engine tasks complete** (T966). **P0**
+**Progress** — **1/1 engine tasks complete** (T966). **P0**
 
-- [ ] **T966** *(TODO)* T965. Reject common scale errors in the model and graph for V2, V3 and V3.2 in both modes. Cover default, YaRN, malformed gain and restored neighbors. Recheck the pinned DeepSeek pairs.
+- [x] **T966** *(DONE)* T965. Reject common scale errors in the model and graph for V2, V3 and V3.2 in both modes. Cover default, YaRN, malformed gain and restored neighbors. Recheck the pinned DeepSeek pairs. — Both builds passed 62 tests and 270 pinned layers. All ten shared scale errors failed per build. [T966](calibration/verification.md#t966-results).
 
 ## P716 — Check implicit prefill positions
 

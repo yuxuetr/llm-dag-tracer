@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P664](#p664--extend-the-fp64-attention-reference) — **0/1 tasks complete** (T915).
+[P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
 [P659–P663](#p659p663-design-and-acceptance) — **5/5 tasks complete** (T910–T914).
 
@@ -6334,7 +6334,7 @@ protocols and never promote fields from unchanged counters alone.
 
 ## P664 — Extend the FP64 attention reference
 
-**Progress** — **0/1 engine tasks complete** (T915). **P0**
+**Progress** — **1/1 engine tasks complete** (T915). **P0**
 
 [T914](calibration/verification.md#t914-results) reproduced two gaps
 in the synthetic reference. Derive Qwen2 head width from hidden size
@@ -6344,4 +6344,4 @@ retained cache. Use the existing independent full-prefix computation.
 Test below, at and above the eviction boundary, multi-token chunks,
 exported steps and actual eager history handed to consecutive exports.
 
-- [ ] **T915** *(TODO)* T914. Add Qwen2 and Mistral to the offline numerical audit. Detect dropped biases, illegal key visibility, shifted decode positions and missing cache evidence. Reproduce the previous 50 profiles in both builds and keep synthetic results separate from public fields.
+- [x] **T915** *(DONE)* T914. Add Qwen2 and Mistral to the offline numerical audit. Detect dropped biases, illegal key visibility, shifted decode positions and missing cache evidence. Reproduce the previous 50 profiles in both builds and keep synthetic results separate from public fields. — Both builds reproduced all 50 prior profiles and passed 12 new ones with 266 tensor comparisons. [T915](calibration/verification.md#t915-results).

@@ -1882,8 +1882,20 @@ uses identical synthetic weights and separates direct construction
 from a whole-model cast. Direct construction keeps the Llama 3
 frequency table in FP32. Casting changes 63 of 64 frequencies.
 At high positions this can change cached keys substantially even
-when logits stay close. The two paths have separate eager measurements.
-Low-precision scaled exports remain outside the calibrated report.
+when logits stay close.
+
+The [scaled SDPA tests](calibration/verification.md#t988-results)
+check both constructions on 96 requests, including 48 held-out
+requests. Each uses eight native tokens and two single-token exports.
+The [distance comparison](calibration/verification.md#t987-results)
+keeps the last two positions at 131070 and 131071 and changes the
+spacing of earlier tokens. It reconstructs scores in FP64 from
+the observed Q, K and scale. The kernel's internal scores remain
+unobserved. Error limits apply to the reference with independently
+rounded phases. The tests also record deviations from ideal phases,
+which can be much larger after a whole-model cast. Run these checks
+with `-k 'llama3_scaled_'` in the command above. The 336-request
+`--sdpa-precision` report retains its original scope.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

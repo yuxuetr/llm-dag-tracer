@@ -31721,9 +31721,10 @@ The native rebuild on each [T979 build](#t979-results)
 reproduced T914 byte for byte. The [T983 field counts](#t983-results)
 remain unchanged. Recheck the 11 T977 files, the 303 tests
 selected for adjacent attention and rotary paths and the 14
-focused tests above. Replace the matching T983 results by
-test ID. The 2,280 distinct rechecks bring both collections
-to 6,091 passing tests.
+focused tests above. The 2,280 distinct rechecks were
+combined with prior results to cover 6,091 IDs. This missed
+the [parent decode regression](#t990-results). See the
+[fresh suite](#t989-results) for the corrected result.
 Full Pyright and repository Ruff passed. Rust and numerical
 report results are from T983. The protocol is unchanged.
 
@@ -31783,8 +31784,8 @@ decoders retain their external position input check.
 
 Both [T985 builds](#t985-results) passed all 18 selected
 tests and focused Pyright. The six altered lengths, offsets
-and grid casts failed, and all restorations passed. T989
-will reconcile the complete fresh collections.
+and grid casts failed, and all restorations passed. See
+[T989](#t989-results) for the complete fresh collections.
 
 ### T986 results
 
@@ -31909,3 +31910,70 @@ With direct BF16 construction the corresponding sparse
 score error was 0.00755. These are maxima over synthetic
 CPU batches. They do not establish a checkpoint's accuracy
 or the precision of arithmetic inside a fused kernel.
+
+### T989 results
+
+Run the commands below on each [T985 build](#t985-results)
+with `HF_HUB_OFFLINE=1`, `PYTHONPATH=tests:src`,
+`PYTHONHASHSEED=0` and one CPU thread per process.
+
+```sh
+python tests/check_warnings.py --with-generation --collect-only -q
+python tests/check_warnings.py --with-generation -vv --tb=short
+python tests/attention_numerics.py
+python tests/attention_numerics.py --sdpa-precision
+pyright --pythonpath "$VIRTUAL_ENV/bin/python" src tests
+cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli
+```
+
+For this run split pytest by file and compare the union of
+passing test IDs with the fresh collection. The inventory
+group passed 649 tests after [T990](#t990-results), including
+the OCR and SVG parent checks. The sandbox skipped one
+two-rank expert test. Running that exact ID with local
+loopback passed on both builds. The remaining groups
+passed 773 architecture, 33 decoder, 330 generation, 1,654
+verification and 1,189 adjacent tests. Attention contributed
+1,472 other tests and 106 scaled tests. After sharing the
+measurement validator, rerun the 705 tests matching
+`sdpa_precision or fp32_export_retention` in the attention
+file. Count each ID once.
+
+Each build passed all 6,207 collected IDs, full Pyright
+and 93 Rust tests. Ruff format and lint passed on 122 files.
+The 17 reviewed tensor assignment warnings, one legacy
+weight normalization warning and macOS SDK lookup warnings
+remain. The native rebuild and both numerical CLI reports
+matched T914, T919 and T957 byte for byte, including 74
+FP32 and 336 low-precision requests. All 16 stored checksums
+passed. No public protocol changed.
+
+The native matrix still verifies 5,197 of 5,673 applicable
+fields for 69 releases. The remaining 476 comprise 414
+partial compute fields, 56 unknowns, three conflicting index
+totals and three mismatches. The unknowns include 36 opaque
+kernel measurements, 15 header fields and five position
+limits. Across all 75 releases the count remains 5,300 of
+6,296. No release has all applicable fields verified. The
+scaled CPU tests add no public fields.
+
+#### Priorities after T989
+
+1. Test high-offset and sparse positions on both DeepSeek
+   YaRN fixtures. On both builds instantiate
+   `mla_complex_yarn` and `mla_rank_pairs_yarn` directly in
+   each low dtype and inspect their meta counterparts. All
+   declare FP32 grids. Casting the four-element live table
+   changes three entries. At position 163839 the maximum
+   absolute difference between the FP32 position products
+   before and after conversion is 16 radians in BF16 and
+   4 in FP16. Check polar and split-half paths separately,
+   including the rotary gain and the full score scale.
+2. Compare mixed construction paths at cache handoff.
+   T988 keeps the same construction throughout a request.
+   Test whether the first decode step detects past keys
+   from a differently rounded grid even when the cache
+   shape and dtype match.
+3. Keep parent generation paths in the regression set for
+   changes to shared rotary checks. Recount public fields
+   only when new independent evidence resolves them.

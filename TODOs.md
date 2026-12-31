@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P708–P712](#p708p712-design-and-acceptance) — **2/5 tasks complete** (T959–T963).
+[P708–P712](#p708p712-design-and-acceptance) — **3/5 tasks complete** (T959–T963).
 
 [P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
@@ -6960,9 +6960,9 @@ public protocols and the numerical limits unchanged.
 
 ## P710 — Verify retained and expired mask columns
 
-**Progress** — **0/1 engine tasks complete** (T961). **P0**
+**Progress** — **1/1 engine tasks complete** (T961). **P0**
 
-- [ ] **T961** *(TODO)* T960. Toggle historical keys independently, including the existing gaps. Verify sliding eviction, the mixed full layer and valid prefill queries with negative and restored controls.
+- [x] **T961** *(DONE)* T960. Toggle historical keys independently, including the existing gaps. Verify sliding eviction, the mixed full layer and valid prefill queries with negative and restored controls. — Each build matched 452 toggles including 56 reopened gaps. Only the full Qwen3 layer saw the age-four swap. [T961](calibration/verification.md#t961-results).
 
 ## P711 — Complete per-row decode position coverage
 

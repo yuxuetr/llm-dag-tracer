@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P752–P756](#p752p756-design-and-acceptance) — **2/5 tasks complete** (T1003–T1007).
+[P752–P756](#p752p756-design-and-acceptance) — **3/5 tasks complete** (T1003–T1007).
 
 [P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
@@ -7540,9 +7540,9 @@ public evidence changes an individual field.
 
 ## P754 — Replay full-width MLA decoder scores
 
-**Progress** — **0/1 engine tasks complete** (T1005). **P0**
+**Progress** — **1/1 engine tasks complete** (T1005). **P0**
 
-- [ ] **T1005** *(TODO)* T1004. Observe native V2 and V3 scores for prefill, chunked continuation and single-token decode. Check the 192-channel scale, latent and rotary handoffs, full-prefix reference and isolated faults in FP32.
+- [x] **T1005** *(DONE)* T1004. Observe native V2 and V3 scores for prefill, chunked continuation and single-token decode. Check the 192-channel scale, latent and rotary handoffs, full-prefix reference and isolated faults in FP32. — Both builds passed 150 measurements with peak FP32 score error below 3e-8. [T1005](calibration/verification.md#t1005-results).
 
 ## P755 — Calibrate full-width decoder precision
 

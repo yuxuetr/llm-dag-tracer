@@ -5,6 +5,9 @@ generative model verification, then completeness and breadth.
 
 [P764–P768](#p764p768-design-and-acceptance) — **4/5 tasks complete** (T1015–T1019).
 
+[P769](#p769--honor-the-explicit-v32-mlp-schedule) — **0/1 tasks complete** (T1020, before T1019).
+
+
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
 [P763](#p763--require-integer-mla-dimensions-and-index-settings) — **1/1 tasks complete** (T1014, before T1013).
@@ -7725,3 +7728,25 @@ keep synthetic results separate from public coverage.
 **Progress** — **0/1 engine tasks complete** (T1019). **P1**
 
 - [ ] **T1019** *(TODO)* T1018. Reconcile fresh offline regressions, review public and numerical baselines, document measured limits and prioritize the next reproducible gap.
+
+
+## P769 — Honor the explicit V3.2 MLP schedule
+
+On both builds at `5871c0e`, set `mlp_layer_types` to
+`["dense", "sparse"]` and `first_k_dense_replace` to two in
+the three-slot fixture. Transformers constructs a second-layer
+MoE. The FP64 prefix asks that block for a missing `down_proj`.
+The reverse override fails on a missing `gate`. The observer
+also counts one MoE group ranking as a third index selection.
+
+Before P768, follow the V3.2 layer list and preserve the V3
+prefix rule. Scope index observations to the actual indexers.
+Compare the second-layer router, dispatch, routed and shared
+branches to the existing independent MoE arithmetic, along
+with the two physical masks, states and logits. Exercise both
+overrides and an agreeing schedule with synthetic parameters.
+Reject missing or invalid schedules and changed assignments.
+
+**Progress** — **0/1 engine tasks complete** (T1020). **P0**
+
+- [ ] **T1020** *(TODO)* T1018. Verify explicit V3.2 dense and sparse schedules in eager replay, separating expert routing from key selection. Repeat the affected regressions before T1019.

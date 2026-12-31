@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P708–P712](#p708p712-design-and-acceptance) — **1/5 tasks complete** (T959–T963).
+[P708–P712](#p708p712-design-and-acceptance) — **2/5 tasks complete** (T959–T963).
 
 [P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
@@ -6954,9 +6954,9 @@ public protocols and the numerical limits unchanged.
 
 ## P709 — Challenge both rows of padded attention
 
-**Progress** — **0/1 engine tasks complete** (T960). **P0**
+**Progress** — **1/1 engine tasks complete** (T960). **P0**
 
-- [ ] **T960** *(TODO)* T959. Hide a visible key in either row of every padded prefill and decode export. Detect a single swapped column in Qwen2, Mistral and mixed Qwen3 across both dtypes and schedules.
+- [x] **T960** *(DONE)* T959. Hide a visible key in either row of every padded prefill and decode export. Detect a single swapped column in Qwen2, Mistral and mixed Qwen3 across both dtypes and schedules. — Both builds detected 60 swapped inputs on 30 graphs and passed all 78 focused tests. [T960](calibration/verification.md#t960-results).
 
 ## P710 — Verify retained and expired mask columns
 

@@ -1908,8 +1908,15 @@ def test_missing_rotary_boundary(monkeypatch):
   assert not isinstance(err.value, NumericalConflict)
 
 
-@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded", "mla_rank_pairs"])
-@pytest.mark.parametrize("seed", range(717, 723))
+@pytest.mark.parametrize(
+  "case,seed",
+  [(c, s) for c in ("qwen2_padded", "mistral_padded", "mla_rank_pairs") for s in range(717, 723)]
+  + [
+    (c, s)
+    for c in ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank")
+    for s in range(717, 720)
+  ],
+)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
@@ -2181,6 +2188,9 @@ def test_sdpa_precision_scope():
     check_export("mistral_padded", 6, dtype=torch.bfloat16)
   with pytest.raises(ValueError, match="unsupported"):
     check_export("qwen3_window", 7, dtype=torch.float16)
+  for case in ("moe", "moe_raw"):
+    with pytest.raises(ValueError, match="unsupported"):
+      check_export(case, 7, dtype=torch.bfloat16)
 
 
 # T927 calibration on 717–719. Each pair bounds absolute and relative L2 error

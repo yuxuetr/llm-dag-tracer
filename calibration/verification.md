@@ -29856,3 +29856,33 @@ FP32 MLA exports. Sliding windows follow a different retention rule
 and are unaffected. Both builds passed all 79 tests and Pyright.
 All 16 edits identified the affected step and returned cache name.
 The 74 FP32 profiles still matched T919 byte for byte in each build.
+
+### T933 results
+
+Repeat the [T930 loop](#t930-results) on 717–719 with each case
+below. All 48 requests previously failed at the fixture guard.
+Both builds measured the V2 adjacent real/imaginary pairs, V3
+direct projections with both rotary conventions and the other V3
+low-rank projection. The layouts matched T930. For each fixture
+and dtype the two paths give 42 latent measurements and 300 other
+measurements. All 2,736 observations agreed across the builds.
+
+Use the [same rule](../TODOs.md#p679p683-design-and-acceptance)
+on each row. The normalized latent limits were 8, 2 throughout.
+All pairs are absolute and relative L2 errors in dtype epsilon units.
+
+| Case | Dtype | Latent maxima | Remaining maxima | Remaining limits |
+| --- | --- | --- | --- | --- |
+| `mla_complex` | BF16 | 2.7863, 0.8785 | 0.3732, 1.2127 | 1, 4 |
+| `mla_complex` | FP16 | 2.2781, 0.7253 | 0.4184, 0.9072 | 1, 2 |
+| `mla_direct` | BF16 | 2.2112, 0.8294 | 0.4288, 0.9970 | 1, 2 |
+| `mla_direct` | FP16 | 2.1695, 0.6970 | 0.3692, 0.9619 | 1, 2 |
+| `mla_direct_pairs` | BF16 | 2.7863, 0.8785 | 0.5145, 1.2279 | 2, 4 |
+| `mla_direct_pairs` | FP16 | 2.2781, 0.7253 | 0.4257, 0.9303 | 1, 2 |
+| `mla_rank` | BF16 | 2.8134, 0.7595 | 0.3793, 1.0301 | 1, 4 |
+| `mla_rank` | FP16 | 2.6418, 0.7510 | 0.3832, 0.9703 | 1, 2 |
+
+Selecting `(sdpa_precision_handoff and mla and not mla_rank_pairs) or sdpa_precision_scope`
+gave 49 passes on each build, including the unsupported routed cases.
+Pyright passed. All 3,336 previous observations from T925, T926,
+T930 and T931 matched exactly per build.

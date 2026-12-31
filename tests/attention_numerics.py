@@ -18,6 +18,19 @@ from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
 PADDED = ("qwen2_padded", "mistral_padded")
+DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
+
+# T925, T930 and T933 absolute and relative L2 limits in dtype epsilon units.
+# The normalized latent cache has a larger range and separate bounds.
+SDPA_LIMITS = {
+  "qwen2_padded": {torch.bfloat16: (1, 2), torch.float16: (2, 2)},
+  "mistral_padded": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
+  "mla_complex": {torch.bfloat16: (1, 4), torch.float16: (1, 2)},
+  "mla_direct": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
+  "mla_direct_pairs": {torch.bfloat16: (2, 4), torch.float16: (1, 2)},
+  "mla_rank": {torch.bfloat16: (1, 4), torch.float16: (1, 2)},
+  "mla_rank_pairs": {torch.bfloat16: (1, 2), torch.float16: (1, 4)},
+}
 
 
 def config(case: str):
@@ -33,15 +46,7 @@ def config(case: str):
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
     )
-  elif case in (
-    "mla_complex",
-    "mla_direct",
-    "mla_direct_pairs",
-    "mla_rank",
-    "mla_rank_pairs",
-    "moe",
-    "moe_raw",
-  ):
+  elif case in (*DENSE_MLA, "moe", "moe_raw"):
     routed = case in ("moe", "moe_raw")
     options = {
       "num_key_value_heads": 4,
@@ -538,9 +543,7 @@ def check_export(
   if chunks[-2:] != (1, 1) or min(prefix, *chunks) <= 0:
     raise ValueError("expected positive lengths ending in two single-token exports")
   low = dtype != torch.float32
-  if low and (
-    case not in (*PADDED, "mla_rank_pairs") or dtype not in (torch.bfloat16, torch.float16)
-  ):
+  if low and dtype not in SDPA_LIMITS.get(case, {}):
     raise ValueError(f"unsupported SDPA precision fixture {case} {dtype}")
   if low and (prefix, chunks) not in ((7, (1, 1)), (3, (2, 3, 1, 1))):
     raise ValueError(f"uncalibrated SDPA request {prefix} {chunks}")
@@ -624,15 +627,10 @@ def check_export(
     # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
   if low:
-    # T925 and T930 bounds in dtype epsilon units, frozen before seeds 720–722.
     eps = torch.finfo(dtype).eps
+    limits = SDPA_LIMITS[case][dtype]
     for field, row in errors.items():
-      if "kv_latent_" in field:
-        absolute, relative = 8, 2
-      elif case == "mla_rank_pairs" and dtype == torch.float16:
-        absolute, relative = 1, 4
-      else:
-        absolute, relative = (2 if case == "qwen2_padded" and dtype == torch.float16 else 1), 2
+      absolute, relative = (8, 2) if "kv_latent_" in field else limits
       if row["absolute"] > absolute * eps or row["relative"] > relative * eps:
         raise NumericalConflict(
           f"{field}: absolute error {row['absolute']:.6g}, relative L2 {row['relative']:.6g}"
@@ -1268,11 +1266,7 @@ def profiles():
     *PADDED,
     "qwen3",
     "qwen3_window",
-    "mla_complex",
-    "mla_direct",
-    "mla_direct_pairs",
-    "mla_rank",
-    "mla_rank_pairs",
+    *DENSE_MLA,
     "moe",
     "moe_raw",
   ):

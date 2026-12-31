@@ -28931,3 +28931,24 @@ in the second layer and reproduce the clean results after restoration.
 All 32 `full_qwen2` cases in `tests/test_verification_matrix.py`
 passed, along with Ruff and focused Pyright. These are meta tensor
 provenance checks. No numeric agreement is inferred.
+
+### T905 results
+
+Bind each checked sum to its Q or K projection and build the
+reference V view from the original linear result. Before decode,
+retain the cache references for every original layer. At each
+sequence concatenation require both the correct prefix and the
+new K or V. At SDPA compare the three operands. For grouped heads
+that reshape an expanded tensor, check the five-dimensional input
+view and the actual reshape output consumed by SDPA. This covers
+both broadcast views and materialized repeats. Native grouped SDPA
+uses the direct operands. Prefix computation remains excluded.
+
+On both T904 builds the 15 new cases passed undetected before the
+change. The replay now rejects equal-head Q/K swaps, lost K or V
+origins, detached repeats, incorrect head order and all three
+prefix substitutions. The tests include one, two and four KV heads
+with four queries. All 47 focused cases passed along with Ruff
+and Pyright. The eight pinned Qwen2 pairs also passed in both modes
+on both builds. This validates cache handoff, without validating
+the contents of the prefix or the attention kernel.

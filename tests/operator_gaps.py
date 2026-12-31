@@ -516,6 +516,14 @@ def _same_layout(actual, expected) -> bool:
   )
 
 
+def _same_operand(actual, expected) -> bool:
+  if expected is None or actual is None:
+    return False
+  if expected._base is None:
+    return actual is expected
+  return actual._base is expected._base and _same_layout(actual, expected)
+
+
 def _full_products(model, paths: _Paths) -> dict[str, int]:
   """Execute the full official stack. Do not charge history generation to decode."""
   from copy import deepcopy
@@ -536,8 +544,14 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   projections = {}
   angles = {}
   producers = {}
+  history_by_role = {}
+  repeats = {}
 
-  def rotary_sum(owner, args):
+  def heads_of(owner, projection):
+    width = model.get_submodule(owner.partition(".")[2]).head_dim
+    return projection.unflatten(-1, (-1, width)).transpose(1, 2)
+
+  def rotary_sum(owner, args, result):
     error = f"wrong rotary operands at {owner}"
 
     def inputs(tensor, op):
@@ -556,8 +570,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     for key in (owner + ".q_proj", owner + ".k_proj"):
       if key in projections and head._base is projections[key]:
         projection = projections.pop(key)
-        width = model.get_submodule(owner.partition(".")[2]).head_dim
-        heads = projection.unflatten(-1, (-1, width)).transpose(1, 2)
+        heads = heads_of(owner, projection)
         if not _same_layout(head, heads):
           raise ValueError(f"wrong rotary head layout at {key}")
         break
@@ -572,6 +585,26 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     for part, expected in zip((parts[1], second), heads.chunk(2, dim=-1), strict=True):
       if part._base is not projection or not _same_layout(part, expected):
         raise ValueError(f"wrong rotary half at {key}")
+    projections[key.removesuffix("_proj")] = result
+
+  def check_sdpa(owner, args, enable_gqa):
+    if len(args) < 3 or args[0] is not projections.pop(owner + ".q", None):
+      raise ValueError(f"wrong SDPA query at {owner}")
+    groups = model.get_submodule(owner.partition(".")[2]).num_key_value_groups
+    for role, actual in zip((".k", ".v"), args[1:3], strict=True):
+      key = owner + role
+      expected = projections.pop(key, None)
+      if expected is None or key in history_by_role:
+        raise ValueError(f"missing SDPA operand or cache at {key}")
+      if groups > 1 and not enable_gqa:
+        # Reshaping can materialize a copy. Compare the expanded view before that copy.
+        b, h, s, d = expected.shape
+        if actual.shape != (b, h * groups, s, d):
+          raise ValueError(f"wrong SDPA head count at {key}")
+        actual = repeats.pop(actual, None)
+        expected = expected.unsqueeze(2).expand(b, h, groups, s, d)
+      if not _same_operand(actual, expected):
+        raise ValueError(f"wrong SDPA operand at {key}")
 
   def qwen2_operands(owner, op, args, result):
     """Check producers on the original Qwen2 path, including layers absent from the trace."""
@@ -586,7 +619,17 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         angles[result] = angles.pop(args[0])
     elif owner.endswith(".self_attn"):
       if op == "aten.add.Tensor":
-        rotary_sum(owner, args)
+        rotary_sum(owner, args, result)
+      elif op == "aten.cat.default" and args[1:] == (-2,):
+        for key in (owner + ".k", owner + ".v"):
+          if len(args[0]) == 2 and args[0][0] is history_by_role.get(key):
+            if not _same_operand(args[0][1], projections.get(key)):
+              raise ValueError(f"wrong cache update at {key}")
+            del history_by_role[key]
+            projections[key] = result
+            break
+        else:
+          raise ValueError(f"wrong cache history at {owner}")
       elif op in ("aten.mul.Tensor", "aten.neg.default") or (
         op == "aten.cat.default" and args[1:] == (-1,)
       ):
@@ -612,6 +655,8 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         raise ValueError(f"wrong projection weight at {owner} for {op}")
       if qwen2 and owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj")):
         projections[owner] = output
+      elif qwen2 and owner.endswith(".v_proj"):
+        projections[owner.removesuffix("_proj")] = heads_of(owner.rpartition(".")[0], output)
     attrs = {}
     if bias is not None:
       # Functional Mamba convolutions run on the parent and read a child's bias.
@@ -640,6 +685,10 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     inside = False
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
+      if qwen2 and func is torch.Tensor.reshape and args[0].ndim == 5:
+        result = func(*args, **(kwargs or {}))
+        repeats[result] = args[0]
+        return result
       # Meta can lower an SDPA mask or a linear bias to an ordinary ATen add.
       if func not in (
         torch.nn.functional.scaled_dot_product_attention,
@@ -649,6 +698,9 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         return func(*args, **(kwargs or {}))
       self.inside = True
       try:
+        if qwen2 and func is torch.nn.functional.scaled_dot_product_attention:
+          owner = max(counter.mod_tracker.parents, key=len)
+          check_sdpa(owner, args, (kwargs or {}).get("enable_gqa", False))
         result = func(*args, **(kwargs or {}))
         if func is torch.nn.functional.linear:
           record_projection("aten.linear.default", result, *args, **(kwargs or {}))
@@ -738,6 +790,12 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         kwargs = {"state": initial.state}
       else:
         kwargs = {"cache": initial.cache, "position_ids": torch.full_like(ids, history)}
+        if qwen2:
+          # DynamicCache replaces these references during the measured call.
+          for i, layer in enumerate(initial.cache.layers):
+            owner = f"{type(model).__name__}.model.layers.{i}.self_attn"
+            history_by_role[owner + ".k"] = layer.keys
+            history_by_role[owner + ".v"] = layer.values
         if model.config.model_type not in ("mamba", "falcon_mamba"):
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.

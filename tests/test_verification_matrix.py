@@ -3427,3 +3427,91 @@ def test_full_qwen2_rotation(capture, mode, site, monkeypatch):  # noqa: F811
     with pytest.raises(ValueError, match=r"rotary.*layers\.1"):
       matrix.expanded_products(model, graph)
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "site, kv_heads",
+  [("swap", 4), ("value", 4), ("value", 2), ("key", 1), ("repeat", 2), ("order", 2)],
+)
+def test_full_qwen2_sdpa(capture, mode, site, kv_heads, monkeypatch):  # noqa: F811
+  from transformers.integrations import sdpa_attention
+  from transformers.models.qwen2 import modeling_qwen2 as backend
+
+  from llm_dag_tracer import trace_model
+
+  if site in ("repeat", "order"):
+    monkeypatch.setattr(sdpa_attention, "use_gqa_in_sdpa", lambda *args: False)
+  if site == "value" and kv_heads == 2:
+    monkeypatch.setenv("TRANSFORMERS_SDPA_FORCE_GQA", "1")
+  model = matrix.full_model(dict(json.loads(capture[0]), num_key_value_heads=kv_heads))
+  graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  last = model.model.layers[-1].self_attn
+  rotate = backend.apply_rotary_pos_emb
+  repeat = sdpa_attention.repeat_kv
+  target = False
+
+  def mark(_, args):
+    nonlocal target
+    target = True
+
+  def replace(q, k, *args, **kwargs):
+    q, k = rotate(q, k, *args, **kwargs)
+    if not target:
+      return q, k
+    return (k, q) if site == "swap" else (q, k.detach())
+
+  def grouped(t, n):
+    if not target:
+      return repeat(t, n)
+    if site == "repeat":
+      return repeat(t, n).detach()
+    # Tile the full set of KV heads instead of repeating each KV head in place.
+    b, h, s, d = t.shape
+    return t.unsqueeze(1).expand(b, n, h, s, d).reshape(b, h * n, s, d)
+
+  hooks = [last.register_forward_pre_hook(mark)]
+
+  # Decode builds a prefix before the measured pass, so clear the flag after each layer.
+  def clear(*args):
+    nonlocal target
+    target = False
+
+  hooks.append(last.register_forward_hook(clear))
+  with monkeypatch.context() as patch:
+    if site == "value":
+      hooks.append(last.v_proj.register_forward_hook(lambda _, args, out: out.detach()))
+    elif site in ("repeat", "order"):
+      patch.setattr(sdpa_attention, "repeat_kv", grouped)
+    else:
+      patch.setattr(backend, "apply_rotary_pos_emb", replace)
+    with pytest.raises(ValueError, match=r"(SDPA|cache).*layers\.1"):
+      matrix.expanded_products(model, graph)
+  for hook in hooks:
+    hook.remove()
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("site", ["layer", "role", "detached"])
+def test_full_qwen2_history(capture, site):  # noqa: F811
+  model = matrix.full_model(json.loads(capture[0]))
+  graph = matrix.GraphIR.model_validate_json(capture[3]["decode"])
+  clean = matrix.expanded_products(model, graph)
+
+  def replace(_, args, kwargs):
+    cache = kwargs["cache"]
+    if cache.layers[1].keys is None:
+      return
+    last = cache.layers[1]
+    last.keys = {
+      "layer": cache.layers[0].keys[..., :-1, :],
+      "role": last.values,
+      "detached": last.keys.detach(),
+    }[site]
+
+  hook = model.model.layers[-1].self_attn.register_forward_pre_hook(replace, with_kwargs=True)
+  with pytest.raises(ValueError, match=r"cache.*layers\.1"):
+    matrix.expanded_products(model, graph)
+  hook.remove()
+  assert matrix.expanded_products(model, graph) == clean

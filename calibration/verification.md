@@ -30753,3 +30753,30 @@ had 5,862 distinct passes. Ruff and Pyright passed.
    claim. Account for the shrinking Mistral window and Qwen3's
    different layer windows. Keep changed inputs outside the frozen
    numerical bounds.
+
+### T959 results
+
+At 47c413f run the [T946 builds](#t946-results) offline. The
+source checkout is still clean at 810061e9. Verify the 12 T914
+digests before recounting the saved matrices. For both lists from
+`generative_cohort.load_pins`, exclude access skips, locate the
+snapshot by repository and revision and compare the SHA-256 of the
+raw config, model type and first architecture with the pin. Require
+the same 75 releases as the public non-skipped rows. Resolve each
+native pass with `AutoConfig.from_pretrained` on its snapshot
+directory with local files only and remote code disabled.
+
+Both builds matched all 75 declarations and resolved 69 configs.
+The five Mamba rows still lack max_position_embeddings in both
+raw and resolved configs. The RWKV, Nemotron Mini and Dots1
+snapshots have no local Safetensors or header files. See the
+[release checks](#t457-results) for the original exclusions.
+
+The [T914 totals](#t914-results) remain 5,197/5,673 on native
+passes and 5,300/6,296 overall, with zero complete releases.
+The 476 open fields include 414 partial, 56 unknown, three
+conflicts and three mismatches. All 36 opaque rows include top-k.
+Two also include searchsorted and one includes index_put_.
+None of these sites reports measured FLOPs. This was a fresh
+config check and a recount of saved graphs and evidence.
+No weights were downloaded or public graphs regenerated.

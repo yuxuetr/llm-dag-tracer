@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P659–P663](#p659p663-design-and-acceptance) — **0/5 tasks complete** (T910–T914).
+
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
 [P653–P657](#p653p657-design-and-acceptance) — **5/5 tasks complete** (T904–T908).
@@ -6278,3 +6280,51 @@ at their respective consumers. Check origin even when a replacement
 has the correct layout. Keep these checks on the three proven families.
 
 - [x] **T909** *(DONE)* T908. Reject overlap and lost provenance at the attention output, MLP down projection and logits head. Restore clean inputs, repeat the 17 pinned pairs and compare the 69-pair compute reports on both builds. — Both builds rejected 54 synthetic and 34 public edits. All 4,604 Python test IDs passed per build. [T909](calibration/verification.md#t909-results).
+
+
+## P659–P663 design and acceptance
+
+On 623e35a, both [T909 environments](calibration/verification.md#priorities-after-t909)
+accepted 22 single changes with unchanged expanded products. Multiply
+the final SDPA scale by two, invert the final boolean mask or advance
+the RoPE position by one in Qwen2, Llama and Mistral. Bypass either
+last head norm in dense Qwen3. Repeat in prefill and cached decode.
+
+Use the existing full-depth replay and its observed tensor identities.
+Derive the contract from the measured request, head width and layer
+configuration. For a prefix of five the next query starts at five,
+and key five is visible. A sliding window of three admits keys three
+through five. Check mask construction without allocating dense CPU
+attention matrices. Test clean inputs, changed and missing evidence,
+then restoration. Keep prefix setup outside measured decode, preserve
+protocols and never promote fields from unchanged counters alone.
+
+## P659 — Check effective attention settings
+
+**Progress** — **0/1 engine tasks complete** (T910). **P0**
+
+- [ ] **T910** *(TODO)* T909. Check SDPA scaling against the query width, inference dropout and causal mode with explicit masks on every original layer. Exercise both builds and grouped heads.
+
+## P660 — Check positions at rotary lookup
+
+**Progress** — **0/1 engine tasks complete** (T911). **P0**
+
+- [ ] **T911** *(TODO)* T910. Bind the live rotary tables to the request positions and frequency source. Reject shifted positions even at identical cache lengths. Include prefill, batched decode, lost provenance and clean restoration.
+
+## P661 — Verify the SDPA mask from request geometry
+
+**Progress** — **0/1 engine tasks complete** (T912). **P0**
+
+- [ ] **T912** *(TODO)* T911. Verify causal and sliding visibility, padding input and the mask consumed by SDPA. Reject changed bounds, substituted masks and missing evidence in both modes. Test a window smaller than the prefix.
+
+## P662 — Extend the measured checks to dense Qwen3
+
+**Progress** — **0/1 engine tasks complete** (T913). **P1**
+
+- [ ] **T913** *(TODO)* T912. Probe the five pinned dense Qwen3 pairs. Verify the Q and K split, per-head RMSNorm and transpose into rotary. Exercise equal and grouped heads, FP32 and reduced precision. Keep MoE paths separate.
+
+## P663 — Reconcile public replays and field evidence
+
+**Progress** — **0/1 engine tasks complete** (T914). **P1**
+
+- [ ] **T914** *(TODO)* T910–T913. Mutate and restore all 22 affected pairs. Compare the 69 paired requests, public matrix and compute exports to T908 in both environments, run regression gates and review unresolved fields against available evidence.

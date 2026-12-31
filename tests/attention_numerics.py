@@ -65,7 +65,19 @@ def config(case: str):
   if case in PADDED:
     case = case.removesuffix("_padded")
   options: dict = {"num_key_value_heads": 2, "head_dim": 16}
-  if case == "qwen2":
+  rope = {"rope_type": "default", "rope_theta": 4096.0}
+  if case == "llama3_scaled":
+    case = "llama"
+    options.update(head_dim=128, max_position_embeddings=131072)
+    rope = {
+      "rope_type": "llama3",
+      "rope_theta": 500000.0,
+      "factor": 8.0,
+      "original_max_position_embeddings": 8192,
+      "low_freq_factor": 1.0,
+      "high_freq_factor": 4.0,
+    }
+  elif case == "qwen2":
     del options["head_dim"]
   elif case == "mistral":
     options["sliding_window"] = 3
@@ -106,7 +118,6 @@ def config(case: str):
       case = "deepseek_v3"
   elif case not in ("llama", "qwen3"):
     raise ValueError(f"Unsupported decoder fixture {case}")
-  rope = {"rope_type": "default", "rope_theta": 4096.0}
   if yarn:
     gain = 0.707 if case == "deepseek_v2" else 1.0
     options["max_position_embeddings"] = 163840
@@ -188,12 +199,18 @@ def grouped_qkv(attn, cfg, x: Tensor, positions: Tensor):
   if cfg.model_type == "qwen3":
     q = rms(q, cfg.rms_norm_eps) * attn.q_norm.weight
     k = rms(k, cfg.rms_norm_eps) * attn.k_norm.weight
-  theta = cfg.rope_parameters["rope_theta"]
-  return (
-    rotate(q.transpose(1, 2), positions, theta),
-    rotate(k.transpose(1, 2), positions, theta),
-    v.transpose(1, 2),
-  )
+  q, k = q.transpose(1, 2), k.transpose(1, 2)
+  params = cfg.rope_parameters
+  if params["rope_type"] == "llama3":
+    from llm_dag_tracer.verify import _rotary_grid
+
+    _, grid, _ = _rotary_grid(params, width, cfg.max_position_embeddings, positions.size(1), "GQA")
+    angle = positions[:, None, :, None] * grid
+    q, k = rotate_complex(q, angle, False), rotate_complex(k, angle, False)
+  else:
+    theta = params["rope_theta"]
+    q, k = rotate(q, positions, theta), rotate(k, positions, theta)
+  return q, k, v.transpose(1, 2)
 
 
 def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):

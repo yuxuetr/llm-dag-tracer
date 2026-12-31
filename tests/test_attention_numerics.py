@@ -3159,6 +3159,43 @@ def test_native_sdpa_precision_positions(case, dtype, monkeypatch):
   check()
 
 
+@torch.no_grad()
+def test_llama3_native(monkeypatch):
+  import attention_numerics as a
+
+  case = "llama3_scaled"
+  model, ids = a.fixture(case, 7, 2, 721)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+  clean = a.check_decoder(case, 7)
+  assert len(clean) == 21 and max(clean.values()) < 1e-5
+  # The reference sees the same mutated model. Only the declared config is reliable.
+  grid = model.model.rotary_emb.inv_freq
+  for band in range(29, 35):
+    saved = grid[band].clone()
+    try:
+      grid[band] = 500000 ** (-band / 64)
+      with pytest.raises(NumericalConflict, match="prefill.key_0"):
+        a.check_decoder(case, 7)
+    finally:
+      grid[band] = saved
+    assert a.check_decoder(case, 7) == clean
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_llama3_export(native):
+  from attention_numerics import check_export
+
+  prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
+  errors = check_export("llama3_scaled", prefix, chunks, seed=721)
+  assert len(errors) == (31 if native else 11)
+  assert max(errors.values()) < 1e-5
+  for step in (len(chunks) - 1, len(chunks)):
+    for name in ("present_key_0", "present_value_0", "present_key_1", "present_value_1", "logits"):
+      assert f"decode.{step}.{name}" in errors
+  with pytest.raises(ValueError, match="unsupported"):
+    check_export("llama3_scaled", prefix, chunks, dtype=torch.bfloat16)
+
+
 MLA_YARN_CASES = [
   ("mla_complex_yarn", 0.707, 0.707),
   ("mla_complex_yarn_rotary", 0.5, 0.707),

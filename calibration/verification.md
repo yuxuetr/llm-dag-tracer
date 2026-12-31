@@ -31247,3 +31247,32 @@ score failed on all four graphs. Restorations passed. Rerun
 the five T966 pinned graph pairs. All 270 layers agreed and
 ten graph mutations failed per build. Both coefficients are
 equal at these pins. The unequal pairs are synthetic.
+
+### T974 results
+
+The Llama 3 fixture uses head width 128 and the rotary
+settings from `deepseek-ai/DeepSeek-R1-Distill-Llama-8B` at
+`6a6f4aa4197940add57724a7707d069478df56b1`. It has two
+synthetic layers, four query heads, two KV heads and a hidden
+width of 48. Run
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'llama3 or dense_decoder or mla_yarn'
+```
+
+At seed 721 the theta-only reference failed all three new
+cases on both builds. Maximum absolute prefill errors were
+0.00180343 for the first eager key, 3.38852e-6 for direct
+logits and 0.000806724 for the first hybrid key. Compute
+the scaled FP64 grid from configuration with `_rotary_grid`
+before complex rotation. Removing interpolation in any one
+of bins 29–34 now fails at `prefill.key_0`. Each restoration
+reproduces the original measurements.
+
+All 39 selected tests passed per build. With the [T969
+schedules](#t969-results) the largest absolute errors were
+3.155e-7 or less over 21 eager, 11 direct and 31 hybrid
+comparisons per build. Direct prefill exports only logits.
+Hybrid decode consumes native caches from chunks 3 + 2 + 3.
+This short FP32 control stays outside the calibrated profiles.

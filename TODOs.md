@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P702–P706](#p702p706-design-and-acceptance) — **3/5 tasks complete** (T953–T957).
+[P702–P706](#p702p706-design-and-acceptance) — **4/5 tasks complete** (T953–T957).
 
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
@@ -6893,9 +6893,9 @@ Keep FP32 bytes and both public protocols unchanged.
 
 ## P705 — Expose the offline report
 
-**Progress** — **0/1 engine tasks complete** (T956). **P1**
+**Progress** — **1/1 engine tasks complete** (T956). **P1**
 
-- [ ] **T956** *(TODO)* T955. Add an opt-in CLI with strict JSON and exit status. Document reproduction and scope. Compare default output with T919.
+- [x] **T956** *(DONE)* T955. Add an opt-in CLI with strict JSON and exit status. Document reproduction and scope. Compare default output with T919. — Both builds passed 11 tests. Default FP32 JSON matched T919 byte for byte. [T956](calibration/verification.md#t956-results).
 
 ## P706 — Reconcile both builds and review remaining gaps
 

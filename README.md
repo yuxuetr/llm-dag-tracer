@@ -241,6 +241,10 @@ uses half the projected head width, and Granite variants use
 
 For MLA, `model.head_dim` describes the complete query
 projection per head. DeepSeek-V3 uses 128 non-rotary and 64 rotary dimensions.
+The [combined width check](calibration/verification.md#t1008-results)
+requires integer `qk_head_dim` values of 192 on the resolved V3
+configuration and each attention layer. Transformers uses
+`head_dim` for the 64 rotary channels in this configuration.
 The [DeepSeek MLA check](calibration/verification.md#t966-results)
 derives the attention score scale from this full width and the YaRN
 all-dimension gain. It checks each original layer and its exported

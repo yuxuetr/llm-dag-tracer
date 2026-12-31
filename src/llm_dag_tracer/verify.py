@@ -4849,6 +4849,9 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   if mla:
     rope, plain, v = cfg.qk_rope_head_dim, cfg.qk_nope_head_dim, cfg.v_head_dim
     width = rope + plain
+    # Transformers uses head_dim for the rotary part and qk_head_dim for the query view.
+    if not _same_value(width, getattr(cfg, "qk_head_dim", None), ""):
+      raise ValueError("config: wrong MLA qk_head_dim")
     rank, latent = cfg.q_lora_rank, cfg.kv_lora_rank
     if rank is None:
       linear("q_proj", n * width, h, False)
@@ -5004,6 +5007,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       ):
         raise ValueError(f"layer {i}: wrong indexer layout or owner")
     if mla:
+      if not _same_value(width, getattr(attn, "qk_head_dim", None), ""):
+        raise ValueError(f"layer {i}: wrong MLA qk_head_dim")
       if getattr(attn, "scaling", None) != score_scale:
         raise ValueError(f"layer {i}: wrong MLA SDPA scale")
       for key in (

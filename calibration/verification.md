@@ -32629,3 +32629,22 @@ states and probabilities, plus the decoder logits. Test removal,
 nonfinite values, wrong dtype, exact limits and the next step
 above each. These empirical bounds apply only to this synthetic
 CPU decoder. T994 and the public release verdicts are unchanged.
+
+### T1008 results
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py
+-k 'mla_combined_width or mla_score_scale'`. At `4896a8b` both
+builds accepted a Q/K width of 8 instead of 14 on the
+configuration or the second original attention module in
+V2, V3 and V3.2. The official forward uses the module's
+combined width to reshape the projected query. A stale
+attribute can disagree with the valid shape in a separate
+export. The existing rotary checks already reject 14 in the
+configuration's rotary-only `head_dim`.
+
+All six new prefill and decode tests failed first. Both builds
+now pass all 18 tests. Require the resolved `qk_head_dim` and
+each original attention layer's value to be the integer sum
+of the rotary and nonrotary widths. Check a rotary-only value,
+a numerically equal float, removal and restoration separately.
+The GraphIR head width and wire format are unchanged.

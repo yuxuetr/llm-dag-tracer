@@ -2029,6 +2029,30 @@ def test_mla_interleaved_grid(family, rank, mode):
 
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_mla_combined_width(family, mode, monkeypatch):
+  from llm_dag_tracer import verify
+
+  model = mla_model(family, 8)
+  ir, _ = mla_graph(model, mode)
+  assert model.config.head_dim == 8 and ir.model.head_dim == 14
+  for owner, label in (
+    (model.config, "config"),
+    (model.model.layers[1].self_attn, "layer 1"),
+  ):
+    assert owner.qk_head_dim == 14
+    for wrong in (8, 14.0, None):
+      with monkeypatch.context() as patch:
+        if wrong is None:
+          patch.delattr(owner, "qk_head_dim")
+        else:
+          patch.setattr(owner, "qk_head_dim", wrong)
+        with pytest.raises(ValueError, match=f"{label}: wrong MLA qk_head_dim"):
+          verify.attention_geometry(model, ir)
+      assert verify.attention_geometry(model, ir) == "mla"
+
+
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("yarn", [False, True])
 def test_mla_score_scale(family, mode, yarn):
   import math

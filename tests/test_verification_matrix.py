@@ -3399,6 +3399,40 @@ def test_full_decoder_rotary_layout(decoder_pair, mode, site):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["scale", "dropout_p", "is_causal"])
+def test_full_decoder_settings(decoder_pair, mode, site, monkeypatch):
+  from types import MethodType
+
+  import torch
+  from torch.overrides import TorchFunctionMode
+
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = matrix.GraphIR.model_validate_json(decoder_pair[3][mode])
+  clean = matrix.expanded_products(model, graph)
+  attn = model.model.layers[-1].self_attn
+
+  class Edit(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      kwargs = kwargs or {}
+      if func is torch.nn.functional.scaled_dot_product_attention:
+        kwargs[site] = {"scale": 2 * attn.scaling, "dropout_p": 0.25, "is_causal": True}[site]
+      return func(*args, **kwargs)
+
+  # Enter after history construction and above the replay's own interception.
+  def replace(module, *args, **kwargs):
+    if kwargs["attention_mask"] is not None:
+      with Edit():
+        return type(module).forward(module, *args, **kwargs)
+    return type(module).forward(module, *args, **kwargs)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(attn, "forward", MethodType(replace, attn))
+    with pytest.raises(ValueError, match=rf"SDPA {site}.*layers\.1"):
+      matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["gate_proj", "act_fn", "up_proj"])
 def test_full_decoder_mlp_product(decoder_pair, mode, site):
   model = matrix.full_model(json.loads(decoder_pair[0]))

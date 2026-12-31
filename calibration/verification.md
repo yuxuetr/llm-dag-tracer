@@ -29094,3 +29094,23 @@ were not rerun after this final projection change.
    view check cannot be applied unchanged.
 3. Keep the [open fields](#t908-results) separate. Reassess opaque
    costs, headers and position limits when independent evidence changes.
+
+### T910 results
+
+On 623e35a, both [T904 builds](#t904-results) accepted all 22
+changes in the [plan](../TODOs.md#p659p663-design-and-acceptance).
+The 22 pinned pairs all supplied explicit boolean masks, zero dropout
+and a false causal flag in the measured calls. The five dense Qwen3
+pairs use 128-wide heads. The three earlier families also include
+widths 64 and 256.
+
+In the three existing families, check explicit SDPA scale against
+the live query width to the power −0.5. An omitted scale selects that
+same default. Require zero dropout and no secondary causal flag.
+With the settings altered one at a time on the final layer, 12 scale
+and dropout changes previously escaped detection. The other six
+failed inside PyTorch without a layer name. Both builds now reject
+all 18 with the layer and option, and recover the clean subtotals.
+Repeat the [T907 command](#t907-results) with
+`-k 'full_decoder_settings or full_decoder_sdpa'` for all 54 cases.
+Both focused Pyright runs and Ruff passed.

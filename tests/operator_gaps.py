@@ -651,24 +651,43 @@ class _DecoderOperands:
         raise ValueError(f"wrong rotary half at {key}")
     self.projections[key.removesuffix("_proj")] = result
 
-  def check_sdpa(self, owner, args, enable_gqa):
-    if len(args) < 3 or args[0] is not self.projections.pop(owner + ".q", None):
+  def check_sdpa(
+    self,
+    owner,
+    query,
+    key,
+    value,
+    attn_mask=None,
+    dropout_p=0.0,
+    is_causal=False,
+    *,
+    scale=None,
+    enable_gqa=False,
+  ):
+    if query is not self.projections.pop(owner + ".q", None):
       raise ValueError(f"wrong SDPA query at {owner}")
+    # None selects SDPA's own inverse square root of the query width.
+    if scale is not None and scale != query.shape[-1] ** -0.5:
+      raise ValueError(f"wrong SDPA scale at {owner}")
+    if dropout_p != 0.0:
+      raise ValueError(f"wrong SDPA dropout_p at {owner}")
+    if is_causal:
+      raise ValueError(f"wrong SDPA is_causal with explicit mask at {owner}")
     groups = self.model.get_submodule(owner.partition(".")[2]).num_key_value_groups
-    for role, actual in zip((".k", ".v"), args[1:3], strict=True):
-      key = owner + role
-      expected = self.projections.pop(key, None)
-      if expected is None or key in self.history_by_role:
-        raise ValueError(f"missing SDPA operand or cache at {key}")
+    for role, actual in ((".k", key), (".v", value)):
+      path = owner + role
+      expected = self.projections.pop(path, None)
+      if expected is None or path in self.history_by_role:
+        raise ValueError(f"missing SDPA operand or cache at {path}")
       if groups > 1 and not enable_gqa:
         # Reshaping can materialize a copy. Compare the expanded view before that copy.
         b, h, s, d = expected.shape
         if actual.shape != (b, h * groups, s, d):
-          raise ValueError(f"wrong SDPA head count at {key}")
+          raise ValueError(f"wrong SDPA head count at {path}")
         actual = self.repeats.pop(actual, None)
         expected = expected.unsqueeze(2).expand(b, h, groups, s, d)
       if not _same_operand(actual, expected):
-        raise ValueError(f"wrong SDPA operand at {key}")
+        raise ValueError(f"wrong SDPA operand at {path}")
 
   def observe(self, owner, op, args, result):
     if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
@@ -800,7 +819,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       try:
         if decoder is not None and func is torch.nn.functional.scaled_dot_product_attention:
           owner = max(counter.mod_tracker.parents, key=len)
-          decoder.check_sdpa(owner, args, (kwargs or {}).get("enable_gqa", False))
+          decoder.check_sdpa(owner, *args, **(kwargs or {}))
           result = func(*args, **(kwargs or {}))
           decoder.projections[owner + ".o_proj"] = result.transpose(1, 2)
           return result

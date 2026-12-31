@@ -33055,3 +33055,26 @@ for eager probabilities and 1.07e-7 for logits across both paths.
 The budget, rotary dimensions and index projections use the
 released settings. The synthetic two-layer weights, hidden
 size and token sequence do not measure checkpoint accuracy.
+
+### T1020 results
+
+Both builds reproduced all three failures in
+`test_sparse_mlp_schedule`. At seed 789 the explicit second-layer
+type can disagree with `first_k_dense_replace` in either direction.
+The V3.2 decoder constructs the block from `mlp_layer_types`.
+Applying the V3 prefix rule to it failed on a missing `gate` or
+`down_proj`. With an agreeing routed schedule the observer
+misclassified a [16, 4, 3] expert ranking as a third index call
+during eight-token prefill. The reference now follows the explicit
+V3.2 list. Eager score capture runs only inside the two indexers.
+
+Use the T1016 positions and masks, budget three, 8+1+1 steps,
+12 experts in four groups, two chosen groups and three experts
+per token. Check every valid assignment and router weight,
+the dispatch inputs, the routed and shared outputs, their sum,
+the per-layer attention observations, all six states and logits.
+Missing or changed observations and invalid lists failed.
+The indexed MoE measurement is for native eager execution only.
+
+Run `python tests/check_warnings.py -q tests/test_indexed_numerics.py tests/test_attention_numerics.py -k 'sparse_mlp or grouped_moe or mla_cache_and_expansion'`.
+All 32 cases passed on both builds. Ruff and targeted Pyright passed.

@@ -25,20 +25,28 @@ def sparse_inputs(pinned, seed, budget):
 @contextmanager
 def observe_index(model):
   scores, columns = [], []
+  active = False
+
+  def begin(module, args):
+    nonlocal active
+    active = True
+
+  def finish(module, args, out):
+    nonlocal active
+    active = False
+    columns.append(out.clone())
 
   class IndexScores(TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
-      if func is torch.Tensor.topk:
+      if active and func is torch.Tensor.topk:
         scores.append(args[0].clone())
       return func(*args, **(kwargs or {}))
 
   with ExitStack() as stack:
     for layer in model.model.layers:
-      stack.enter_context(
-        layer.self_attn.indexer.register_forward_hook(
-          lambda module, args, out: columns.append(out.clone())
-        )
-      )
+      indexer = layer.self_attn.indexer
+      stack.enter_context(indexer.register_forward_pre_hook(begin))
+      stack.enter_context(indexer.register_forward_hook(finish))
     with IndexScores():
       yield scores, columns
 
@@ -109,7 +117,19 @@ def test_sparse_indexer(pinned_yarn, seed, monkeypatch):
 
 def check_outputs(stage, observed, expected, mask, *, export=False):
   probabilities = () if export else ("probabilities_0", "probabilities_1")
-  for name in (*a.cache_states(expected), "logits", *probabilities):
+  mixture = ()
+  if "expert_ids_1" in expected:
+    mixture = (
+      "router_logits_1",
+      "expert_ids_1",
+      "expert_weights_1",
+      "shared_1",
+      "routed_1",
+      "moe_1",
+    )
+    if "dispatch" not in observed:
+      raise ValueError(f"{stage}: missing expert dispatch")
+  for name in (*a.cache_states(expected), "logits", *probabilities, *mixture):
     field = f"{stage}.{name}"
     actual = observed.get(name)
     if name.startswith("indexer_"):
@@ -138,7 +158,10 @@ def read_states(cache):
 
 def eager_step(model, cache, history, tokens, positions, mask, expected):
   stage = f"prefix.{mask.size(1)}"
-  with observe_index(model) as (calls, columns):
+  observed = {}
+  with ExitStack() as stack, observe_index(model) as (calls, columns):
+    if "expert_ids_1" in expected:
+      a.observe_mixture(stack, model.model.layers[1].mlp, tokens, observed)
     out = model(
       tokens,
       cache=cache,
@@ -149,7 +172,7 @@ def eager_step(model, cache, history, tokens, positions, mask, expected):
     )
   assert out.cache is cache and len(out.attentions) == len(cache.layers) == 2
   assert len(calls) == len(columns) == 2, f"{stage}: missing or repeated indexer"
-  observed = {"logits": out.logits, **read_states(cache)}
+  observed.update(logits=out.logits, **read_states(cache))
   for i in range(2):
     check_selection(
       f"{stage}.index_{i}",
@@ -413,3 +436,54 @@ def test_sparse_released_budget(pinned_yarn, monkeypatch):
       attention.check_step(stage, previous, results, expected, prefix)
     attention.calls[i] = (args, options, result)
   attention.check_step(stage, previous, results, expected, prefix)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("second,first_dense", [("sparse", 2), ("dense", 1), ("sparse", 1)])
+@torch.no_grad()
+def test_sparse_mlp_schedule(pinned_yarn, second, first_dense, monkeypatch):
+  from copy import deepcopy
+
+  from transformers import AutoModelForCausalLM
+
+  _, _, ids, grid, pos, mask = sparse_inputs(pinned_yarn, 789, 3)
+  use_rounded_phases(monkeypatch, grid)
+  cfg = a.config("mla_sparse_yarn_wide")
+  cfg.first_k_dense_replace = first_dense
+  cfg.mlp_layer_types = ["dense", second]
+  cfg.n_routed_experts, cfg.n_group, cfg.topk_group = 12, 4, 2
+  cfg.num_experts_per_tok, cfg.moe_intermediate_size = 3, 24
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(789)
+    model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval()
+    if second == "sparse":
+      model.model.layers[1].mlp.gate.e_score_correction_bias.uniform_(-0.04, 0.04)
+  weights = deepcopy(model).double()
+  cache = a.ObservedCache(model.config)
+  history = {}
+  start = 0
+  for end in (8, 9, 10):
+    prefix = mask[:, :end].contiguous()
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], start)
+    assert ("expert_ids_1" in expected) == (second == "sparse")
+    history, observed = eager_step(
+      model, cache, history, ids[:, start:end], pos[:, start:end], prefix, expected
+    )
+    start = end
+
+  if second == "sparse":
+    for role in ("router_logits", "expert_ids", "expert_weights", "shared", "routed", "moe"):
+      key = f"{role}_1"
+      with pytest.raises(NumericalConflict, match=key):
+        check_outputs("final", {**observed, key: observed[key] + 1}, expected, mask)
+      with pytest.raises(ValueError, match=key):
+        check_outputs("final", {**observed, key: None}, expected, mask)
+    with pytest.raises(ValueError, match="dispatch"):
+      check_outputs("final", {k: v for k, v in observed.items() if k != "dispatch"}, expected, mask)
+    check_outputs("final", observed, expected, mask)
+  for invalid in (None, ["dense"], ["dense", "unknown"]):
+    with monkeypatch.context() as patch:
+      patch.setitem(vars(weights.config), "mlp_layer_types", invalid)
+      with pytest.raises(ValueError, match="mlp_layer_types"):
+        a.reference(weights, ids, mask, pos, 9)
+  a.reference(weights, ids, mask, pos, 9)

@@ -411,6 +411,13 @@ def reference(
   causal = (age >= 0) & mask[:, None, None, None, :].bool()
   indexed = cfg.model_type == "deepseek_v32"
   mla = indexed or cfg.model_type in ("deepseek_v2", "deepseek_v3")
+  schedule = getattr(cfg, "mlp_layer_types", None) if indexed else None
+  if indexed and (
+    not isinstance(schedule, list)
+    or len(schedule) != len(model.model.layers)
+    or any(kind not in ("dense", "sparse") for kind in schedule)
+  ):
+    raise ValueError("invalid V3.2 mlp_layer_types")
   # YaRN stretches the complete MLA score, including the non-rotary coordinates.
   score_gain = 1.0
   if mla and cfg.rope_parameters["rope_type"] == "yarn":
@@ -457,7 +464,12 @@ def reference(
       )
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
-    if cfg.model_type in ("deepseek_v3", "deepseek_v32") and i >= cfg.first_k_dense_replace:
+    routed = (
+      schedule[i] == "sparse"
+      if schedule is not None
+      else (cfg.model_type == "deepseek_v3" and i >= cfg.first_k_dense_replace)
+    )
+    if routed:
       terms = mixture(layer.mlp, cfg, x, include_selected=include_sdpa)
       expected.update({f"{name}_{i}": value[:, start:] for name, value in terms.items()})
       hidden = hidden + terms["moe"]

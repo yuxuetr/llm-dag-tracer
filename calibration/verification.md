@@ -28991,3 +28991,60 @@ These checks apply to the observed Transformers paths on Torch meta.
 The 17 public pairs used equal heads or explicit repeats. Native
 grouped SDPA was exercised separately with a synthetic configuration.
 No new field status or protocol follows from these controls.
+
+### T908 results
+
+Reused the [T902 inputs and commands](#t902-results) with the
+[T904 builds](#t904-results), offline and without pretrained
+weights. In the pinned public order, take rows 10, 11, 16–18,
+34–36, 42–48, 67 and 68. Within each family cycle through three
+edits at the last original layer in both modes. Rotate the wrong
+half, return the input of the first norm, or detach V before the
+head split. Leave prefix creation unchanged. Require a rejection
+at the selected layer and remove the edit before replaying.
+
+| Family | Pairs | Original layers per mode | Rejected requests | Restored requests |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen2 | 8 | 340 | 16 | 16 |
+| Llama | 6 | 158 | 12 | 12 |
+| Mistral | 3 | 112 | 6 | 6 |
+| Total per build | 17 | 610 | 34 | 34 |
+
+Every clean request matched its original product subtotal. Across
+all 69 pairs, the observed calls matched T902 by owner, overload,
+input signature, attributes and multiplicity. Both builds reproduced
+123,898 prefill and 106,511 decode calls. The independent scalar
+recount reproduced both operator files byte for byte.
+
+Both builds rejected all 12,332 [T902 counter and graph edits](#t902-results).
+Rebuilding the native matrix reproduced 5,197 verified out of
+5,673 applicable checks. The 476 open cells include 414 partial,
+56 unknown, three conflicting and three mismatched results.
+The two pinned caches have no additional checkpoint headers for
+RWKV, Nemotron Mini or Dots1 and no position limits for the five
+Mamba releases. No independent implementation cost was available
+for the opaque selection and indexing kernels.
+
+Ruff passed on 106 files and Pyright passed on both environments.
+The passing IDs matched all 4,550 collected tests in each build,
+including two-rank Gloo, with 18 reviewed warnings. All 93 Rust
+tests passed per build with existing macOS SDK discovery warnings.
+Both independent Gemma reruns matched T902, including the 54 FP32
+scan comparisons in tolerance and 108 lower precision comparisons
+outside that tolerance.
+
+The complete matrix and compute exports matched T902 byte for byte.
+All 75 public releases together have 5,300 of 6,296 applicable
+fields verified. Six releases still lack a native pass. No release
+has all applicable fields verified. The T773 LFM2 alias comparison
+remains the sole historical difference. Run
+`shasum -a 256 --check SHA256SUMS` in the ignored directory
+`out/verification-matrix/t908` to check all twelve files.
+
+**Additional experiment.** In each synthetic decoder, give the last
+`o_proj`, last `down_proj` or `lm_head` an input view with a zero
+final stride, keeping all dimensions and the base tensor intact.
+All 18 changes across three families and two modes escaped detection
+in each build. For attention, prefill materializes the transposed
+heads while single-token decode can keep the original storage.
+Both cases require checking the subsequent flattening.

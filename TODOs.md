@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P764–P768](#p764p768-design-and-acceptance) — **4/5 tasks complete** (T1015–T1019).
+[P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
 [P769](#p769--honor-the-explicit-v32-mlp-schedule) — **1/1 tasks complete** (T1020, before T1019).
 
@@ -7724,9 +7724,9 @@ keep synthetic results separate from public coverage.
 
 ## P768 — Reconcile sparse verification
 
-**Progress** — **0/1 engine tasks complete** (T1019). **P1**
+**Progress** — **1/1 engine tasks complete** (T1019). **P1**
 
-- [ ] **T1019** *(TODO)* T1018. Reconcile fresh offline regressions, review public and numerical baselines, document measured limits and prioritize the next reproducible gap.
+- [x] **T1019** *(DONE)* T1018. Reconcile fresh offline regressions, review public and numerical baselines, document measured limits and prioritize the next reproducible gap. — Both builds passed 7,082 Python and 93 Rust tests. T914, T919 and T957 matched. [T1019](calibration/verification.md#t1019-results).
 
 
 ## P769 — Honor the explicit V3.2 MLP schedule

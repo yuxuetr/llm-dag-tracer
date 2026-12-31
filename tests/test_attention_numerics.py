@@ -2016,7 +2016,12 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
 @pytest.mark.parametrize("fault", ["missing", "dtype", "length", "nonfinite"])
 @pytest.mark.parametrize(
   "case,role",
-  [("mistral_padded", "key_1"), ("mla_rank_pairs", "k_rope_1"), ("qwen3_window", "value_0")],
+  [
+    ("mistral_padded", "key_1"),
+    ("mla_rank_pairs", "k_rope_1"),
+    ("qwen3_window", "value_0"),
+    ("qwen3", "key_1"),
+  ],
 )
 def test_sdpa_precision_output(fault, case, role, monkeypatch):
   import attention_numerics as a
@@ -2078,15 +2083,26 @@ def test_sdpa_precision_calls(fault, monkeypatch):
   assert isinstance(error.value, NumericalConflict) == (fault != "missing")
 
 
-@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
 @pytest.mark.parametrize(
-  "fault,port",
+  "case,fault,port",
   [
-    ("q_proj", "sdpa_0.query"),
-    ("k_proj", "sdpa_0.key"),
-    ("v_proj", "sdpa_0.value"),
-    ("swap", "sdpa_1.value"),
-    ("expose", "sdpa_0.mask"),
+    ("llama", "position", "sdpa_0.query"),
+    ("qwen2", "q_proj.bias", "sdpa_0.query"),
+    ("qwen2", "k_proj.bias", "sdpa_0.key"),
+    ("qwen2", "v_proj.bias", "sdpa_0.value"),
+    ("qwen3", "q_norm", "sdpa_0.query"),
+    ("qwen3", "k_norm", "sdpa_0.key"),
+  ]
+  + [
+    (case, fault, port)
+    for case in ("qwen2_padded", "mistral_padded")
+    for fault, port in (
+      ("q_proj", "sdpa_0.query"),
+      ("k_proj", "sdpa_0.key"),
+      ("v_proj", "sdpa_0.value"),
+      ("swap", "sdpa_1.value"),
+      ("expose", "sdpa_0.mask"),
+    )
   ],
 )
 def test_sdpa_precision_corruption(case, fault, port, monkeypatch):
@@ -2100,6 +2116,10 @@ def test_sdpa_precision_corruption(case, fault, port, monkeypatch):
         inputs["past_value_1"] = inputs["past_value_1"].flip(0)
       elif fault == "expose":
         inputs["attention_mask"] = torch.ones_like(inputs["attention_mask"])
+      elif fault == "position":
+        inputs["position_ids"] = inputs["position_ids"] + 1
+      elif fault.endswith(".bias"):
+        prepared.wrapper.get_parameter(f"m.model.layers.0.self_attn.{fault}").zero_()
       else:
         projection = prepared.wrapper.get_submodule(f"m.model.layers.0.self_attn.{fault}")
         for param in projection.parameters():
@@ -2776,4 +2796,65 @@ def test_native_sdpa_precision_retention(case, layer, field, dtype):
     pytest.raises(NumericalConflict, match=f"decode.1.{field}_{layer}: changed history"),
   ):
     run()
+  assert run() == clean
+
+
+@pytest.mark.parametrize(
+  "case,step,field",
+  [
+    ("mistral", 1, "key"),
+    ("mistral", 1, "value"),
+    ("mistral", 2, "key"),
+    ("mistral", 2, "value"),
+    ("llama", 0, "key"),
+    ("qwen2", 2, "value"),
+    ("qwen3_window", 1, "key"),
+    ("mla_complex", 2, "kv_latent"),
+    ("moe", 0, "k_rope"),
+    ("qwen3", 1, "missing"),
+    ("qwen3", 1, "duplicate"),
+  ],
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_native_sdpa_precision_writes(case, step, field, dtype):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7, 720)
+  weights = deepcopy(model).double()
+  model.to(dtype)
+  stage = f"decode.{step}" if step else "prefill"
+  calls = []
+
+  def run():
+    return a.eager_prefix(model, weights, ids, *a.layout(case, ids), (3, 2, 3), dtype=dtype)[0]
+
+  def change(module, args, output):
+    calls.append(output.logits.size(1))
+    if len(calls) != step + 1:
+      return
+    if field == "missing":
+      output.cache.writes.pop()
+    elif field == "duplicate":
+      output.cache.writes.append(output.cache.writes[-1])
+    else:
+      layer = output.cache.layers[0]
+      state = layer.keys if field in ("key", "kv_latent") else layer.values
+      # Change the first surviving token from the current chunk.
+      value = state[0, 0, -min(calls[-1], state.size(-2)), 0]
+      value.copy_(torch.nextafter(value, torch.full_like(value, torch.inf)))
+
+  clean = run()
+  message = {
+    "missing": "missing cache write",
+    "duplicate": "unexpected cache write",
+  }.get(field, f"{field}_0: changed write")
+  with (
+    model.register_forward_hook(change),
+    pytest.raises(ValueError, match=f"{stage}.*{message}") as error,
+  ):
+    run()
+  assert isinstance(error.value, NumericalConflict) == (field != "missing")
   assert run() == clean

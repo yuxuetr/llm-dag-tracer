@@ -14,6 +14,7 @@ from torch._subclasses.fake_tensor import is_fake
 from torch.nn import functional as F
 from torch.overrides import TorchFunctionMode
 from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
+from transformers.cache_utils import DynamicCache
 
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
@@ -419,6 +420,37 @@ def expert_work(block, dispatch: Tensor) -> dict:
   }
 
 
+class ObservedCache(DynamicCache):
+  """Snapshot writes before the official update can evict or alias them."""
+
+  def __init__(self, config):
+    super().__init__(config=config)
+    self.writes = []
+
+  def update(self, key_states, value_states, layer_idx, *args, **kwargs):
+    self.writes.append((layer_idx, key_states.clone(), value_states.clone()))
+    return super().update(key_states, value_states, layer_idx, *args, **kwargs)
+
+  def check_writes(self, stage, observed, count, layers):
+    if len(self.writes) < layers:
+      raise ValueError(f"{stage}: missing cache write")
+    if [i for i, _, _ in self.writes] != list(range(layers)):
+      raise NumericalConflict(f"{stage}: unexpected cache write order or count")
+    roles = ("kv_latent", "k_rope") if "kv_latent_0" in observed else ("key", "value")
+    for i, key, value in self.writes:
+      for role, incoming in zip(roles, (key, value), strict=True):
+        name = f"{role}_{i}"
+        result = observed[name]
+        kept = min(count, result.size(-2))
+        if (
+          incoming.size(-2) != count
+          or incoming.dtype != result.dtype
+          or not torch.equal(incoming[:, :, -kept:], result[:, :, -kept:])
+        ):
+          raise NumericalConflict(f"{stage}.{name}: changed write")
+    self.writes.clear()
+
+
 def eager_prefix(
   model,
   weights,
@@ -433,7 +465,8 @@ def eager_prefix(
   """Measure native chunks and preserve the last cache tensors for a possible handoff."""
   errors = {}
   observed = {}
-  cache = None
+  recorder = ObservedCache(model.config) if dtype != torch.float32 else None
+  cache = recorder
   end = 0
   for step, count in enumerate(lengths):
     stage = f"decode.{step}" if step else "prefill"
@@ -486,6 +519,8 @@ def eager_prefix(
       errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end], dtype)
       if name in retained and not torch.equal(observed[name][:, :, :-count], retained[name]):
         raise NumericalConflict(f"{field}: changed history")
+    if recorder is not None:
+      recorder.check_writes(stage, observed, count, model.config.num_hidden_layers)
     if routing is not None and "dispatch" in observed:
       if not mask[:, start:end].all():
         raise ValueError(f"{stage}: padded assignments not checked")

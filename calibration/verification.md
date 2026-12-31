@@ -30381,3 +30381,46 @@ and replayed them exactly with the limits enabled.
 The resulting limits coincide with [T941](#t941-results).
 Both Qwen3 variants use the same Q/K rule. Other fixtures and
 unsupported dtypes and request lengths keep their previous checks.
+
+### T948 results
+
+On both [T946 builds](#t946-results) use the limits committed in
+8c8778f and e1c2c9a. Repeating the two requests on seeds 720–722
+produced the same 1,968 measurements per build, all within bounds.
+No limit was changed.
+
+| Fixture | Dtype | Rows | Maximum absolute in eps | Maximum relative L2 in eps |
+| --- | --- | ---: | ---: | ---: |
+| Llama | BF16 | 246 | 0.452180 | 0.849602 |
+| Llama | FP16 | 246 | 0.473270 | 0.803008 |
+| Qwen2 | BF16 | 246 | 0.473305 | 0.840503 |
+| Qwen2 | FP16 | 246 | 0.453570 | 0.805847 |
+| Mistral | BF16 | 246 | 0.459430 | 0.818390 |
+| Mistral | FP16 | 246 | 0.537009 | 0.855578 |
+| Qwen3 other | BF16 | 144 | 1.210790 | 1.120469 |
+| Qwen3 Q/K | BF16 | 102 | 3.855464 | 0.884452 |
+| Qwen3 other | FP16 | 144 | 0.976256 | 1.132649 |
+| Qwen3 Q/K | FP16 | 102 | 4.330063 | 0.854644 |
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k '(sdpa_precision_handoff and (720 or 721 or 722) and (llama or qwen2 or mistral or qwen3) and not (padded or window)) or sdpa_precision_corruption or sdpa_precision_output or native_sdpa_precision or native_moe_precision'`.
+All 133 passed per build. Shifting Llama positions, erasing any
+Qwen2 projection bias or zeroing either Qwen3 Q/K normalization
+weight failed at the affected first-layer operand. Missing and
+nonfinite K differ from wrong dtype and length.
+
+At aa8701f a single step toward positive infinity in the first
+retained Mistral K or V entry after either continuation chunk
+changed the reported error but remained within tolerance at seed
+720. All eight edits escaped. The prior history check covers zero
+old slots in these chunks. In the low precision native path use a
+subclass of the official `DynamicCache` initialized with the same
+config. Clone each pair entering `update` before delegating to the
+framework. Verify one ordered write per layer. For chunk C and
+returned length L compare the last min(C, L) physical slots of
+each write exactly to the returned suffix. Preserve the original
+cache through the handoff.
+
+All 22 new tests initially failed. Both builds now detect the 18
+one-step changes in full, sliding and compressed caches and the
+four missing or duplicate records. All clean reruns matched. The
+48 holdout reports before and after observation matched exactly.

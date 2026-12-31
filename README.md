@@ -1777,7 +1777,9 @@ also compares visible softmax inputs to the scaled matrix products
 and checks that forbidden keys receive zero probability.
 
 Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`
-for BF16 and FP16 export checks. [Padded Qwen2 and Mistral](calibration/verification.md#t926-results),
+for BF16 and FP16 export checks. [Unpadded Llama, Qwen2, Mistral and
+full-attention Qwen3](calibration/verification.md#t948-results),
+[padded Qwen2 and Mistral](calibration/verification.md#t926-results),
 [mixed-window Qwen3](calibration/verification.md#t942-results),
 [five dense DeepSeek MLA fixtures](calibration/verification.md#t934-results)
 and [two routed DeepSeek-V3 fixtures](calibration/verification.md#t938-results)
@@ -1789,8 +1791,10 @@ and validate the named cache outputs and logits. Grouped attention
 checks [exact head copies and cache retention](calibration/verification.md#t940-results),
 including masked slots. Before each [native handoff chunk](calibration/verification.md#t945-results)
 the tests save the surviving history to catch in-place changes in
-both grouped and compressed caches. Qwen3 combines a four-token window with a
-full layer and uses separate bounds for normalized Q/K.
+both grouped and compressed caches. They also compare the surviving
+part of each new write exactly against the inputs to the official
+cache update. This includes Mistral chunks that replace all past
+slots. Both Qwen3 variants use separate bounds for normalized Q/K.
 For MLA, the tests
 separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)

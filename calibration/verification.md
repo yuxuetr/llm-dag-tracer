@@ -30127,3 +30127,23 @@ public replay, weight download or downstream run was performed.
    before deciding to add direct reduction observations.
 3. Revisit public evidence when the pinned snapshots supply missing
    headers, explicit position limits or measurable kernel work.
+
+### T940 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision and (qwen2_padded or mistral_padded or calls or retention or scope)'`.
+Both offline CPU runs used Python 3.12.9, PyTorch 2.15.0, Diffusers
+0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 from the clean tree at
+`/Users/hal/build/google-ai/transformers` revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Set `HF_HUB_OFFLINE=1 PYTHONPATH=tests:src OMP_NUM_THREADS=1`.
+
+Before the fix, all 16 new controls missed one representable step
+toward positive infinity. For both K and V on padded Qwen2 and
+Mistral, change one prefill copy, both copies of a masked history
+slot, a masked retained entry or the new cache entry. Each decode
+must consume the entire incoming cache plus one token. Compare the
+compressed output with the exact physical suffix of the expanded
+operand after verifying every repeat. The tests still exclude masked
+tokens from numerical error estimates against FP64. Both builds
+passed 99 tests, including these 16 controls and the MLA retention
+checks. Direct prefill has no output cache to compare.

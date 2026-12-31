@@ -2573,3 +2573,55 @@ def test_sdpa_precision_moe_edit(case, dtype, fault, port, monkeypatch):
     with pytest.raises(NumericalConflict, match=f"decode.3.{port}:"):
       run()
   assert run() == clean
+
+
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize("role", ["key", "value"])
+@pytest.mark.parametrize("fault", ["copy", "past", "retained", "append"])
+def test_gqa_sdpa_precision_copies(case, role, fault, monkeypatch):
+  import attention_numerics as a
+
+  replay, errors = a.replay_program, a.ExportAttention.errors
+  stage = "prefill" if fault == "copy" else "decode.3"
+  port = f"present_{role}_0"
+
+  def drift(x):
+    x.copy_(torch.nextafter(x, torch.full_like(x, torch.inf)))
+
+  def observe(self, current, *args):
+    if current == stage:
+      values, options, context = self.calls[0]
+      operands = list(values)
+      index = 1 if role == "key" else 2
+      heads = operands[index].clone()
+      if fault == "copy":
+        drift(heads[0, 1, 0, 0])
+      else:
+        # Keep both copies aligned while changing a masked history slot.
+        assert not operands[3][1, 0, 0, -2]
+        drift(heads[1, :2, -2, 0])
+      operands[index] = heads
+      self.calls[0] = (tuple(operands), options, context)
+    return errors(self, current, *args)
+
+  def change(prepared, inputs, current, vocab):
+    results = replay(prepared, inputs, current, vocab)
+    if current != stage:
+      return results
+    outputs = list(results)
+    slot = prepared.output_names.index(port)
+    cache = outputs[slot].clone()
+    assert not inputs["attention_mask"][1, -2]
+    drift(cache[1, 0, -2 if fault == "retained" else -1, 0])
+    outputs[slot] = cache
+    return tuple(outputs)
+
+  if fault in ("copy", "past"):
+    monkeypatch.setattr(a.ExportAttention, "errors", observe)
+    field = f"sdpa_0.{role}"
+  else:
+    monkeypatch.setattr(a, "replay_program", change)
+    field = port
+  prefix, chunks = (7, (1, 1)) if fault == "copy" else (3, (2, 3, 1, 1))
+  with pytest.raises(NumericalConflict, match=f"{stage}.{field}:"):
+    a.check_export(case, prefix, chunks, seed=717, dtype=torch.bfloat16)

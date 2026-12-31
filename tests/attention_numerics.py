@@ -639,7 +639,27 @@ class ExportAttention(TorchFunctionMode):
             )
         else:
           errors[field] = compare_tokens(field, value, target, mask, dtype)
+        cache = f"{role}_{i}"
+        if role in ("key", "value") and cache in expected:
+          # Grouped heads repeat the same physical KV, even behind the mask.
+          copies = target.size(1) // expected[cache].size(1)
+          if not torch.equal(value, value[:, ::copies].repeat_interleave(copies, dim=1)):
+            raise NumericalConflict(f"{field}: inconsistent head copies")
     return errors
+
+  def check_cache(self, stage, history, results):
+    """A single-token decode consumes the whole past before sliding eviction."""
+    for i, (args, _, _) in enumerate(self.calls):
+      for role, expanded in zip(("key", "value"), args[1:3], strict=True):
+        name = f"{role}_{i}"
+        past = history[name]
+        present = results[f"present_{name}"]
+        copies = expanded.size(1) // past.size(1)
+        heads = expanded[:, ::copies]
+        if not torch.equal(heads[:, :, :-1], past):
+          raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: changed history")
+        if not torch.equal(present, heads[:, :, -present.size(-2) :]):
+          raise NumericalConflict(f"{stage}.present_{name}: wrong cache suffix")
 
 
 @torch.no_grad()
@@ -742,6 +762,8 @@ def check_export(
         past = history[name.removeprefix("present_")]
         if not torch.equal(results[name][:, :, :-1], past):
           raise NumericalConflict(f"{field}: changed history")
+    if attention is not None and "key_0" in history:
+      attention.check_cache(stage, history, results)
     # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
   if low:

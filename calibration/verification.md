@@ -28952,3 +28952,19 @@ with four queries. All 47 focused cases passed along with Ruff
 and Pyright. The eight pinned Qwen2 pairs also passed in both modes
 on both builds. This validates cache handoff, without validating
 the contents of the prefix or the attention kernel.
+
+### T906 results
+
+Both environments now check the actual RMSNorm scale object
+and follow the input and variance branches to the same residual.
+The variance uses a square, a mean over the last dimension with
+that dimension retained, the module epsilon and reciprocal square
+root. Check the casts to FP32 and back when present. Consume the
+normalized output separately at Q, K, V, gate and up projections.
+
+The two T904 builds initially accepted all 18 substitutions.
+Each now rejects every bypass, detached residual, detached weight,
+broken variance and detached cast input at the last original layer.
+All 65 Qwen2 cases passed with clean recovery, Ruff and focused
+Pyright. The eight public pairs exercised 340 layers per mode.
+The final model norm and output head are outside this check.

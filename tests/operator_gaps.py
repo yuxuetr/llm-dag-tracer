@@ -544,6 +544,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   projections = {}
   angles = {}
   producers = {}
+  normalized = {}
   history_by_role = {}
   repeats = {}
 
@@ -551,17 +552,51 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     width = model.get_submodule(owner.partition(".")[2]).head_dim
     return projection.unflatten(-1, (-1, width)).transpose(1, 2)
 
+  def inputs(tensor, op, error):
+    actual, operands = producers.pop(tensor, (None, ()))
+    if actual != op:
+      raise ValueError(error)
+    return operands
+
+  def norm_output(owner, args, result):
+    weight, scaled = args
+    error = f"wrong norm operands at {owner}"
+    module = model.get_submodule(owner.partition(".")[2])
+    if skip is None or weight is not module.weight or scaled.dtype != skip.dtype:
+      raise ValueError(error)
+    # The two casts disappear for FP32. Follow both branches back to the same skip.
+    if skip.dtype != torch.float32:
+      (scaled,) = inputs(scaled, "aten._to_copy.default", error)
+    data, inverse = inputs(scaled, "aten.mul.Tensor", error)
+    (adjusted,) = inputs(inverse, "aten.rsqrt.default", error)
+    variance, eps = inputs(adjusted, "aten.add.Tensor", error)
+    square, axes, keep = inputs(variance, "aten.mean.dim", error)
+    source, power = inputs(square, "aten.pow.Tensor_Scalar", error)
+    if (
+      data is not source
+      or data.dtype != torch.float32
+      or power != 2
+      or axes != [-1]
+      or not keep
+      or eps != module.variance_epsilon
+    ):
+      raise ValueError(error)
+    if skip.dtype != torch.float32:
+      (source,) = inputs(source, "aten._to_copy.default", error)
+    if source is not skip:
+      raise ValueError(error)
+    layer, _, name = owner.rpartition(".")
+    if name == "input_layernorm":
+      for role in ("q", "k", "v"):
+        normalized[f"{layer}.self_attn.{role}_proj"] = result
+    else:
+      for role in ("gate", "up"):
+        normalized[f"{layer}.mlp.{role}_proj"] = result
+
   def rotary_sum(owner, args, result):
     error = f"wrong rotary operands at {owner}"
-
-    def inputs(tensor, op):
-      actual, operands = producers.pop(tensor, (None, ()))
-      if actual != op:
-        raise ValueError(error)
-      return operands
-
-    head, cos = inputs(args[0], "aten.mul.Tensor")
-    rotated, sin = inputs(args[1], "aten.mul.Tensor")
+    head, cos = inputs(args[0], "aten.mul.Tensor", error)
+    rotated, sin = inputs(args[1], "aten.mul.Tensor", error)
     for table, expected in ((cos, "aten.cos.default"), (sin, "aten.sin.default")):
       base = getattr(table, "_base", None)
       if base is None or angles.get(base) != expected or not _same_layout(table, base.unsqueeze(1)):
@@ -578,10 +613,10 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       raise ValueError(error)
 
     # Follow the actual sum back through cat(-second, first), including storage offsets.
-    parts, axis = inputs(rotated, "aten.cat.default")
+    parts, axis = inputs(rotated, "aten.cat.default", error)
     if axis != -1 or len(parts) != 2:
       raise ValueError(error)
-    (second,) = inputs(parts[0], "aten.neg.default")
+    (second,) = inputs(parts[0], "aten.neg.default", error)
     for part, expected in zip((parts[1], second), heads.chunk(2, dim=-1), strict=True):
       if part._base is not projection or not _same_layout(part, expected):
         raise ValueError(f"wrong rotary half at {key}")
@@ -611,6 +646,11 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     nonlocal skip
     if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
       skip = result
+    elif owner.endswith((".input_layernorm", ".post_attention_layernorm")):
+      if op == "aten.mul.Tensor" and args[0].ndim == 1:
+        norm_output(owner, args, result)
+      elif op in _FULL_CALLS or op in ("aten._to_copy.default", "aten.pow.Tensor_Scalar"):
+        producers[result] = op, args
     elif owner.endswith(".model.rotary_emb"):
       if op in ("aten.cos.default", "aten.sin.default"):
         angles[result] = op
@@ -653,6 +693,12 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       source = weight if isinstance(module, torch.nn.Linear) else casts.get(weight, weight)
       if source is not module._parameters.get("weight"):
         raise ValueError(f"wrong projection weight at {owner} for {op}")
+      if (
+        qwen2
+        and owner.endswith((".q_proj", ".k_proj", ".v_proj", ".gate_proj", ".up_proj"))
+        and input is not normalized.pop(owner, None)
+      ):
+        raise ValueError(f"wrong normalized input at {owner}")
       if qwen2 and owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj")):
         projections[owner] = output
       elif qwen2 and owner.endswith(".v_proj"):
@@ -809,6 +855,8 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")
   _check_full_calls(paths, type(model).__name__, observed)
+  if normalized:
+    raise ValueError(f"unused normalized input at {next(iter(normalized))}")
   if projections:
     raise ValueError(f"unused Qwen2 projection at {next(iter(projections))}")
   return {

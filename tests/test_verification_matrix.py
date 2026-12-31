@@ -3392,6 +3392,55 @@ def test_full_qwen2_rotary_layout(capture, mode, site):  # noqa: F811
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "site", ["q", "k", "v", "gate", "up", "residual", "weight", "variance", "cast"]
+)
+def test_full_qwen2_norm(capture, mode, site):  # noqa: F811
+  from types import MethodType
+
+  import torch
+
+  from llm_dag_tracer import trace_model
+
+  model = matrix.full_model(json.loads(capture[0]))
+  dtype = "bfloat16" if site in ("k", "up", "weight", "cast") else "float32"
+  graph = trace_model(model.config, mode=mode, dtype=dtype, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  layer = model.model.layers[-1]
+  norm = layer.input_layernorm
+  hooks = []
+  if site == "residual":
+    hooks.append(norm.register_forward_pre_hook(lambda _, args: (args[0].detach(),)))
+  elif site in ("weight", "variance", "cast"):
+
+    def replace(module, x):
+      data = x.float()
+      variance = data.pow(2).mean(-1, keepdim=True)
+      if site == "variance":
+        variance = variance.detach()
+      scaled = data * torch.rsqrt(variance + module.variance_epsilon)
+      weight = module.weight.detach() if site == "weight" else module.weight
+      return weight * (scaled.detach() if site == "cast" else scaled).to(x.dtype)
+
+    norm.forward = MethodType(replace, norm)
+  else:
+    mlp = site in ("gate", "up")
+    block = layer.mlp if mlp else layer.self_attn
+    norm = layer.post_attention_layernorm if mlp else norm
+    skip = []
+    hooks.append(norm.register_forward_hook(lambda _, args, out: skip.append(args[0])))
+    proj = getattr(block, site + "_proj")
+    hooks.append(proj.register_forward_pre_hook(lambda _, args: (skip[-1],)))
+  with pytest.raises(ValueError, match=r"norm.*layers\.1"):
+    matrix.expanded_products(model, graph)
+  for hook in hooks:
+    hook.remove()
+  if not hooks:
+    del norm.forward
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["offset", "sign", "order", "missing", "sum", "other"])
 def test_full_qwen2_rotation(capture, mode, site, monkeypatch):  # noqa: F811
   import torch

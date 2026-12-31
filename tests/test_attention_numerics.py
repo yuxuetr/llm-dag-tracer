@@ -2985,3 +2985,43 @@ def test_native_sdpa_precision_reads(case, step, field, slot, dtype, monkeypatch
       run()
     assert isinstance(error.value, NumericalConflict) == (field != "missing")
   assert run() == clean
+
+
+@pytest.mark.parametrize(
+  "case,source,field,replacement",
+  [
+    ("llama", "sdpa", "decode.2.sdpa_0.query", None),
+    ("llama", "sdpa", "decode.2.sdpa_0.query", "decode.2.sdpa_0.queryx"),
+    ("mla_rank", "sdpa", "prefill.sdpa_1.key_rope", None),
+    ("qwen3_window", "native", "decode.1.probabilities_0", None),
+    ("mla_complex", "native", "decode.2.expanded_value_1", None),
+    ("moe", "route", "decode.1.expert_ids_1", None),
+    ("moe_raw", "native", "prefill.expert_ids_1", None),
+    ("moe_raw", "native", None, "prefill.selected_1"),
+  ],
+)
+def test_sdpa_precision_fields(case, source, field, replacement, monkeypatch):
+  import attention_numerics as a
+
+  native = source == "native"
+  owner, attr = {
+    "native": (a, "eager_prefix"),
+    "sdpa": (a.ExportAttention, "errors"),
+    "route": (a.ExportMixture, "errors"),
+  }[source]
+  original = getattr(owner, attr)
+
+  def change(*args, **kwargs):
+    result = original(*args, **kwargs)
+    rows = result[0] if native else result
+    if field is None or field in rows:
+      row = rows.pop(field) if field else rows["prefill.moe_1"]
+      if replacement:
+        rows[replacement] = row
+    return result
+
+  prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
+  monkeypatch.setattr(owner, attr, change)
+  with pytest.raises(ValueError, match=replacement or field) as error:
+    a.check_export(case, prefix, chunks, seed=717, dtype=torch.bfloat16)
+  assert isinstance(error.value, NumericalConflict) == bool(replacement)

@@ -30564,3 +30564,24 @@ T950 Rust and public results are unchanged.
    controls and unavailable observations in any additional report.
 2. Keep the public evidence gaps open until headers, explicit
    position limits or measured operator evidence become available.
+
+### T953 results
+
+On the [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision_fields or sdpa_precision_scope or (sdpa_precision_handoff and 717 and dtype0)'`.
+At 7c19ee2 all eight new negative controls failed on both builds.
+They remove observations from the live attention, native and routed
+recorders, rename a query without changing the count, or add a
+selected-expert output to a stage where it was never recorded.
+
+Independently enumerate the two-layer cache, attention, logit
+and routing names by stage. An extra name conflicts. Missing
+observations are unavailable. Compare the names with the T952
+records for each fixture, schedule, seed and dtype. All 336 sets
+matched and all 37 selected tests passed on each build.
+
+| Fixture | Direct floats | Handoff floats | Direct ID stages | Handoff ID stages |
+| --- | ---: | ---: | ---: | ---: |
+| Grouped | 35 | 47 | 0 | 0 |
+| Dense MLA | 47 | 67 | 0 | 0 |
+| Routed MLA | 65 | 94 | 3 | 5 |

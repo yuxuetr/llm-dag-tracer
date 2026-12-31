@@ -753,6 +753,35 @@ class ExportAttention(TorchFunctionMode):
           raise NumericalConflict(f"{stage}.present_{name}: wrong cache suffix")
 
 
+def sdpa_fields(case: str, chunks: tuple[int, ...]) -> set[str]:
+  """Required observations for the two-layer fixtures, independent of recorder output."""
+  mla = case in DENSE_MLA or case in ROUTED_MLA
+  cache = ("kv_latent", "k_rope") if mla else ("key", "value")
+  operands = ("query_nope", "query_rope", "key_nope", "key_rope") if mla else ("query", "key")
+  fields = set()
+  for step in range(len(chunks) + 1):
+    stage = f"decode.{step}" if step else "prefill"
+    exported = len(chunks) == 2 or step > len(chunks) - 2
+    names = {"logits"}
+    for layer in range(2):
+      if exported:
+        names.update(f"sdpa_{layer}.{port}" for port in (*operands, "value", "context"))
+        if step:
+          names.update(f"present_{role}_{layer}" for role in cache)
+      else:
+        names.update(f"{role}_{layer}" for role in (*cache, "probabilities"))
+        if mla:
+          names.update((f"expanded_key_{layer}", f"expanded_value_{layer}"))
+    if case in ROUTED_MLA:
+      names.update(
+        ("router_logits_1", "expert_ids_1", "expert_weights_1", "routed_1", "shared_1", "moe_1")
+      )
+      if exported:
+        names.add("selected_1")
+    fields.update(f"{stage}.{name}" for name in names)
+  return fields
+
+
 @torch.no_grad()
 def check_export(
   case: str,
@@ -858,6 +887,11 @@ def check_export(
     # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
   if low:
+    required = sdpa_fields(case, chunks)
+    if extra := errors.keys() - required:
+      raise NumericalConflict(f"{min(extra)}: unexpected SDPA measurement")
+    if missing := required - errors.keys():
+      raise ValueError(f"{min(missing)}: missing SDPA measurement")
     eps = torch.finfo(dtype).eps
     limits = SDPA_LIMITS[case][dtype]
     for field, row in errors.items():

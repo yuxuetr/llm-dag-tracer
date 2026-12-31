@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P758–P762](#p758p762-design-and-acceptance) — **4/5 tasks complete** (T1009–T1013).
 
+[P763](#p763--require-integer-mla-dimensions-and-index-settings) — **0/1 tasks complete** (T1014, before T1013).
+
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
 [P757](#p757--check-the-combined-mla-head-width) — **1/1 tasks complete** (T1008, before T1007).
@@ -7638,3 +7640,26 @@ No public coverage increase follows from synthetic tests alone.
 **Progress** — **0/1 engine tasks complete** (T1013). **P1**
 
 - [ ] **T1013** *(TODO)* T1012. Reconcile fresh test IDs in both environments, check numerical and public baselines, record limitations and identify the next reproducible gap.
+
+
+## P763 — Require integer MLA dimensions and index settings
+
+At `a13cea0` on both T946 builds, use `mla_model(family, 8)`
+and `mla_graph(model, "decode")` from `tests/test_semantics.py`.
+Set the second attention layer's `qk_rope_head_dim` to 8.0.
+The verifier still returns `mla` on V2, V3 and V3.2. Repeat
+on a tiny CPU eager decoder with four tokens. PyTorch rejects
+the floating split size on all three. The other four layer
+dimensions and the V3.2 indexer fields also accept numerically
+equal floats in the verifier.
+
+Before P762, reuse the type-sensitive comparison already used
+for the combined width. Preserve the optional direct-query
+rank. Reject missing attributes and changed types on each
+original layer, including both selector layouts. Verify control
+inputs, isolated edits and restoration in prefill and decode.
+Repeat the affected regressions and public matrix afterwards.
+
+**Progress** — **0/1 engine tasks complete** (T1014). **P0**
+
+- [ ] **T1014** *(TODO)* T1012. Close the observed MLA and V3.2 type checks, preserving both projection paths, neighboring decoders and the public schema.

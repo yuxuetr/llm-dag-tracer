@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P746–P750](#p746p750-design-and-acceptance) — **1/5 tasks complete** (T997–T1001).
+[P746–P750](#p746p750-design-and-acceptance) — **2/5 tasks complete** (T997–T1001).
 
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
@@ -7448,9 +7448,9 @@ Recheck public evidence if a digest or native result changes.
 
 ## P747 — Check all 32 frequency pairs on pinned configurations
 
-**Progress** — **0/1 engine tasks complete** (T998). **P0**
+**Progress** — **1/1 engine tasks complete** (T998). **P0**
 
-- [ ] **T998** *(TODO)* T997. Verify digests, resolved dimensions, gains, correction bounds, FP32 and cast tables, phase inputs and complex or duplicated trigonometric outputs. Exercise one-bin edits, missing evidence and restoration.
+- [x] **T998** *(DONE)* T997. Verify digests, resolved dimensions, gains, correction bounds, FP32 and cast tables, phase inputs and complex or duplicated trigonometric outputs. Exercise one-bin edits, missing evidence and restoration. — Both builds passed 25 cases across five pinned releases and five precision paths. [T998](calibration/verification.md#t998-results).
 
 ## P748 — Measure relative rotation at the released width
 

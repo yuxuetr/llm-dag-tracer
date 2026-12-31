@@ -1,5 +1,7 @@
 """Positive and single-change controls for offline decoder numerics."""
 
+from contextlib import contextmanager
+
 import pytest
 import torch
 from recurrent_numerics import NumericalConflict
@@ -2860,11 +2862,7 @@ def test_native_sdpa_precision_writes(case, step, field, dtype):
   assert run() == clean
 
 
-@pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-@pytest.mark.parametrize("native", [False, True])
-@torch.no_grad()
-def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
+def unpadded_exports(case, dtype, native, monkeypatch):
   import attention_numerics as a
   import recurrent_numerics as shared
 
@@ -2881,6 +2879,40 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
     requests.append((stage, prepared.input_names, inputs))
     return replay(prepared, inputs, stage, vocab)
 
+  monkeypatch.setattr(shared, "_export_program", capture)
+  monkeypatch.setattr(a, "replay_program", remember)
+  prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
+  a.check_export(case, prefix, chunks, seed=721, dtype=dtype)
+  assert len(programs) == (2 if native else 3)
+  return zip(programs, requests, strict=True)
+
+
+@contextmanager
+def edited_input(ep, slot, op, *args):
+  # Preserve the input signature and restore the same graph after each intervention.
+  (node,) = (n for n in ep.graph.nodes if n.name == ep.graph_signature.user_inputs[slot])
+  users = list(node.users)
+  with ep.graph.inserting_after(node):
+    edit = ep.graph.call_function(op, (node, *args))
+  for user in users:
+    user.replace_input_with(node, edit)
+  ep.graph_module.recompile()
+  try:
+    yield
+  finally:
+    for user in users:
+      user.replace_input_with(edit, node)
+    ep.graph.erase_node(edit)
+    ep.graph_module.recompile()
+
+
+@pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [False, True])
+@torch.no_grad()
+def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
+  import attention_numerics as a
+
   def check_mask(ep, stage, args, visible):
     with a.ExportAttention() as attention:
       ep.module()(*args)
@@ -2890,13 +2922,7 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
       if actual.dtype != torch.bool or not torch.equal(actual, visible):
         raise NumericalConflict(f"{stage}.sdpa_{i}.mask: wrong visible keys")
 
-  monkeypatch.setattr(shared, "_export_program", capture)
-  monkeypatch.setattr(a, "replay_program", remember)
-  prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
-  a.check_export(case, prefix, chunks, seed=721, dtype=dtype)
-  assert len(programs) == (2 if native else 3)
-
-  for ep, (stage, names, inputs) in zip(programs, requests, strict=True):
+  for ep, (stage, names, inputs) in unpadded_exports(case, dtype, native, monkeypatch):
     args = [inputs[name] for name in names]
     slot = names.index("attention_mask")
     mask = args[slot].clone()
@@ -2912,21 +2938,59 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
     visible = allowed & mask[:, None, None, -width:].bool()
 
     check_mask(ep, stage, args, visible)
-    # Keep the placeholder and all shapes intact while ignoring its values.
-    (node,) = (n for n in ep.graph.nodes if n.name == ep.graph_signature.user_inputs[slot])
-    users = list(node.users)
-    with ep.graph.inserting_after(node):
-      ones = ep.graph.call_function(torch.ops.aten.ones_like.default, (node,))
-    for user in users:
-      user.replace_input_with(node, ones)
-    ep.graph_module.recompile()
-    with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"):
+    with (
+      edited_input(ep, slot, torch.ops.aten.ones_like.default),
+      pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"),
+    ):
       check_mask(ep, stage, args, visible)
-    for user in users:
-      user.replace_input_with(ones, node)
-    ep.graph.erase_node(ones)
-    ep.graph_module.recompile()
     check_mask(ep, stage, args, visible)
+
+
+@pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_unpadded_sdpa_precision_positions(case, dtype, monkeypatch):
+  from attention_numerics import ExportAttention
+
+  def observe(ep, args):
+    with ExportAttention() as attention:
+      ep.module()(*args)
+    assert len(attention.calls) == 2
+    return [operands[:2] for operands, _, _ in attention.calls]
+
+  def check_rows(ep, stage, args, slot, baseline):
+    for row in (0, 1):
+      changed = args.copy()
+      changed[slot] = args[slot].clone()
+      changed[slot][row] += 1
+      current = observe(ep, changed)
+      for i, (before, after) in enumerate(zip(baseline, current, strict=True)):
+        for role, x, y in zip(("query", "key"), before, after, strict=True):
+          # MLA carries its rotary coordinates only in the last eight channels.
+          width = x.size(-1) if case in UNPADDED_GQA else 8
+          moved = (x[row, :, -1, -width:] != y[row, :, -1, -width:]).any(-1)
+          if (
+            not moved.all()
+            or not torch.equal(x[1 - row], y[1 - row])
+            or not torch.equal(x[:, :, :-1], y[:, :, :-1])
+          ):
+            raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
+
+  for ep, (stage, names, inputs) in unpadded_exports(case, dtype, True, monkeypatch):
+    args = [inputs[name] for name in names]
+    slot = names.index("position_ids")
+    positions = args[slot]
+    assert positions.shape == (2, 1) and torch.equal(positions[0], positions[1])
+    baseline = observe(ep, args)
+    check_rows(ep, stage, args, slot, baseline)
+    aten = torch.ops.aten
+    for op, value in ((aten.flip.default, [0]), (aten.full_like.default, positions[0, 0].item())):
+      with (
+        edited_input(ep, slot, op, value),
+        pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.query"),
+      ):
+        check_rows(ep, stage, args, slot, baseline)
+      check_rows(ep, stage, args, slot, baseline)
 
 
 @pytest.mark.parametrize(

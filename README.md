@@ -1792,7 +1792,7 @@ absolute error, relative L2 error and both limits against a full-prefix
 FP64 reference. Router values measured in FP32 use the input dtype
 for their limits. Failed requests keep their reason and count toward
 the expected totals. The command exits 1 for conflicts, unknowns or
-an incomplete run. Mask interventions are separate tests.
+an incomplete run. Mask and position interventions are separate tests.
 
 Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`
 for the checks and their fault controls. [Unpadded Llama, Qwen2, Mistral and
@@ -1818,8 +1818,11 @@ use separate bounds for normalized Q/K.
 For [four unpadded grouped fixtures](calibration/verification.md#t949-results)
 and [seven MLA fixtures](calibration/verification.md#t952-results),
 a separate test replays each graph with a single hidden key and
-checks both layers. This tests mask dependence without extending
-numerical calibration to the modified input.
+checks both layers. After native cache handoff, the
+[position checks](calibration/verification.md#t958-results) advance
+each batch row independently. Only the selected row's current query
+and key may change among the observed Q/K tokens. These structural
+tests keep modified inputs outside the numerical calibration.
 
 For MLA, the tests separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)

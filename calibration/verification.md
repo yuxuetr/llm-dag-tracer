@@ -30713,3 +30713,43 @@ unpadded requests the two position rows are identical. Swapping
 them in all 44 decode graphs preserved every reported measurement
 on both builds. This leaves per-row position dependence untested
 in those handoffs.
+
+### T958 results
+
+Run the following tests on the [T946 builds](#t946-results).
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'unpadded_sdpa_precision_positions or unpadded_sdpa_precision_mask'
+```
+
+All 22 new tests initially missed the position swap with identical
+rows. Replay each [T957 graph](#t957-results) at seed 721 with one
+batch position advanced by one. Repeat for the other row. Hold the
+token IDs, mask and past fixed. At both layers require each head's
+current query and key to change in the rotary channels of the
+selected row. The other row and all earlier keys must remain equal.
+For MLA inspect the last eight channels for the rotary response.
+
+All 44 native handoff graphs detected both a batch swap and a
+constant position, then passed after each restoration. The 44 mask
+tests retained all 110 graphs. These are separate structural tests
+of input dependence. They give no numerical accuracy decision for
+the changed requests. The T957 reports and public evidence stay
+unchanged.
+
+Both builds passed all 66 selected tests. Reconcile the 44 reruns
+and 22 new IDs with T957 against a fresh full collection. Each build
+had 5,862 distinct passes. Ruff and Pyright passed.
+
+#### Priorities after T958
+
+1. Keep the 476 open fields on native passes visible. Recheck the
+   three missing header sets and five absent position limits when
+   new pinned evidence is available. Retain unknown work for opaque
+   kernels without independent measurements.
+2. The structural interventions cover unpadded requests. Test per-row
+   mask dependence in the padded fixtures before expanding that
+   claim. Account for the shrinking Mistral window and Qwen3's
+   different layer windows. Keep changed inputs outside the frozen
+   numerical bounds.

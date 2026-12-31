@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P734–P738](#p734p738-design-and-acceptance) — **0/5 tasks complete** (T985–T989).
+[P734–P738](#p734p738-design-and-acceptance) — **1/5 tasks complete** (T985–T989).
 
 [P733](#p733--verify-the-frequency-source-on-split-half-paths) — **1/1 tasks complete** (T984).
 
@@ -7277,9 +7277,9 @@ new evidence from the pinned releases.
 
 ## P734 — Verify the scaled decoder's declared grid
 
-**Progress** — **0/1 engine tasks complete** (T985). **P0**
+**Progress** — **1/1 engine tasks complete** (T985). **P0**
 
-- [ ] **T985** *(TODO)* T984. Check the FP32 meta grid before materialization and the resulting live grid for each initialization. Reject missing, malformed and substituted evidence and pass restored controls in both builds.
+- [x] **T985** *(DONE)* T984. Check the FP32 meta grid before materialization and the resulting live grid for each initialization. Reject missing, malformed and substituted evidence and pass restored controls in both builds. — Both builds passed 107 tests and rejected all four declaration edits. [T985](calibration/verification.md#t985-results).
 
 ## P735 — Measure the exported low-precision handoff
 

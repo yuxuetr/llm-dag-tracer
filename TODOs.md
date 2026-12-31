@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P695–P699](#p695p699-design-and-acceptance) — **2/5 tasks complete** (T946–T950).
+[P695–P699](#p695p699-design-and-acceptance) — **3/5 tasks complete** (T946–T950).
 
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
@@ -6799,9 +6799,9 @@ suffix against the returned cache, including full and compressed
 cases. Reject missing or repeated observations and retain the
 independent FP64 comparison.
 
-**Progress** — **0/1 engine tasks complete** (T948). **P0**
+**Progress** — **1/1 engine tasks complete** (T948). **P0**
 
-- [ ] **T948** *(TODO)* T947. Check 720–722 against the committed limits. Challenge rotary positions, projection biases, window replacement, normalization and missing evidence. Confirm recovery.
+- [x] **T948** *(DONE)* T947. Check 720–722 against the committed limits. Challenge rotary positions, projection biases, window replacement, normalization and missing evidence. Confirm recovery. — Both builds passed 133 tests. All 1,968 holdout measurements met the frozen limits and 22 new cache controls passed. [T948](calibration/verification.md#t948-results).
 
 ## P698 — Verify mask dependence on the live graph
 

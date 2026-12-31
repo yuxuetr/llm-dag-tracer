@@ -29690,3 +29690,43 @@ query and remaining tensors. Seeds 717–719 give 18, 18 and 45
 measurements per cell respectively. All 1,701 measurements agreed
 exactly between builds. The original T717 MoE cache and logit
 limits remain unchanged.
+
+### T928 results
+
+Run the [T916 tests](#t916-results) with
+`-k 'mla_precision or causal_precision'`. After freezing the bounds
+in 893291b both builds passed all 1,701 new holdout comparisons
+on 720–722. The 63 holdout tests first failed at the unavailable
+channel erasure. Now each erasure zeros only one block of each head
+in the first layer's final Q projection. Each of the 378 affected
+stages had relative L2 error one in the selected block. The sibling
+block and both first-layer cache measurements stayed unchanged.
+All 63 clean reruns matched exactly.
+
+| Dtype | Stages missed by cache and logits with unrotated Q erased | With rotary Q erased |
+| --- | ---: | ---: |
+| FP32 | 0/63 | 0/63 |
+| BF16 | 63/63 | 63/63 |
+| FP16 | 44/63 | 15/63 |
+
+Both builds passed 321 selected tests and 1,148 tests across the
+other eight numerical, evidence, operator, semantics and warning
+files. All 1,539 original T717 measurements and both direct Bamba
+comparisons matched T915. Full Pyright and Ruff passed.
+
+All twelve T914 report digests and both T919 digests passed.
+Recounting the saved public matrices and inspecting the pinned local
+snapshots yielded the same [T920 evidence gaps](#t920-results).
+Of 75 public releases 69 passed native execution. Among those 69,
+5,197 of 5,673 fields were verified and 476 remain open. Across all
+75 releases 5,300 of 6,296 were verified with zero fully verified
+releases. The synthetic results cannot upgrade public evidence.
+No new public replay, weight download, Rust or downstream run was
+performed.
+
+**Residual error observed.** On seeds 717–719 in BF16, zero just
+the first layer's expanded unrotated K channels at the score product
+in all three stages. All 63 stages passed. Erasing only the rotary
+part also passed all 63 stages. Erasing the whole expanded V at the
+probability product failed all 63. Both builds agreed. These edits
+occur after the compressed cache has been read.

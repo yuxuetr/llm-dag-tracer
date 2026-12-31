@@ -1016,7 +1016,20 @@ def causal_precision(
 
   with ExitStack() as stack:
     stack.enter_context(model.model.rotary_emb.register_forward_pre_hook(rotary, with_kwargs=True))
-    if erase:
+    if mla and erase in ("query_nope", "query_rope"):
+      attn = model.model.layers[0].self_attn
+      projection = attn.q_proj if cfg.q_lora_rank is None else attn.q_b_proj
+
+      def erase_channels(module, args, output):
+        # Each head owns both blocks. Erase before rotation and preserve its sibling.
+        heads = output.clone().unflatten(-1, (cfg.num_attention_heads, -1))
+        split = cfg.qk_nope_head_dim
+        block = heads[..., :split] if erase == "query_nope" else heads[..., split:]
+        block.zero_()
+        return heads.flatten(-2)
+
+      stack.enter_context(projection.register_forward_hook(erase_channels))
+    elif erase:
       first = model.model.layers[0]
       if isinstance(erase, str):
         if not check_queries or mla or erase not in ("query", "value"):

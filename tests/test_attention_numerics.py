@@ -2118,7 +2118,7 @@ MLA_LIMITS = {
 
 @pytest.mark.parametrize("case", MLA_LIMITS)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
-@pytest.mark.parametrize("seed", [717, 718, 719])
+@pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
 def test_mla_precision(case, dtype, seed):
   from attention_numerics import causal_precision
 
@@ -2138,6 +2138,15 @@ def test_mla_precision(case, dtype, seed):
   for observed in report["operators"].values():
     assert str(dtype) in observed["bmm"]
     assert observed["_softmax"] == ["torch.float32"]
+  if seed >= 720:
+    for role, sibling in (("query_nope", "query_rope"), ("query_rope", "query_nope")):
+      changed = causal_precision(case, seed, dtype, erase=role)["errors"]
+      for stage in stages:
+        assert changed[f"{stage}.{role}_0"]["relative"] == pytest.approx(1.0)
+        for unchanged in (sibling, "kv_latent", "k_rope"):
+          key = f"{stage}.{unchanged}_0"
+          assert changed[key] == report["errors"][key]
+    assert causal_precision(case, seed, dtype) == report
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "layout", "latent", "rotary"])

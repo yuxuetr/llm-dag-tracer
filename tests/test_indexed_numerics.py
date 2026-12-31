@@ -127,6 +127,15 @@ def check_outputs(stage, observed, expected, mask, *, export=False):
         raise NumericalConflict(f"{field}: wrong visible keys")
 
 
+def read_states(cache):
+  observed = {}
+  for i, layer in enumerate(cache.layers):
+    observed[f"kv_latent_{i}"] = layer.keys
+    observed[f"k_rope_{i}"] = layer.values
+    observed[f"indexer_{i}"] = layer.compressed_states["indexer"]
+  return observed
+
+
 def eager_step(model, cache, history, tokens, positions, mask, expected):
   stage = f"prefix.{mask.size(1)}"
   with observe_index(model) as (calls, columns):
@@ -140,8 +149,8 @@ def eager_step(model, cache, history, tokens, positions, mask, expected):
     )
   assert out.cache is cache and len(out.attentions) == len(cache.layers) == 2
   assert len(calls) == len(columns) == 2, f"{stage}: missing or repeated indexer"
-  observed = {"logits": out.logits}
-  for i, layer in enumerate(cache.layers):
+  observed = {"logits": out.logits, **read_states(cache)}
+  for i in range(2):
     check_selection(
       f"{stage}.index_{i}",
       calls[i],
@@ -150,9 +159,6 @@ def eager_step(model, cache, history, tokens, positions, mask, expected):
       expected[f"visible_{i}"],
       model.config.index_topk,
     )
-    observed[f"kv_latent_{i}"] = layer.keys
-    observed[f"k_rope_{i}"] = layer.values
-    observed[f"indexer_{i}"] = layer.compressed_states["indexer"]
     observed[f"probabilities_{i}"] = out.attentions[i]
   cache.check_chunk(stage, history, observed, tokens.size(1), 2)
   check_outputs(stage, observed, expected, mask)
@@ -233,6 +239,25 @@ class IndexAttention(a.ExportAttention):
     return states
 
 
+def export_step(case, model, stage, tokens, positions, prefix, grid, history, expected):
+  prepared = a.prepare_export(case, model, stage, tokens.size(0), 3, prefix.size(1) - 1)
+  torch.testing.assert_close(
+    prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq"), grid, rtol=0, atol=0
+  )
+  inputs = {
+    "input_ids": tokens,
+    "attention_mask": prefix,
+    "position_ids": positions,
+    **{f"past_{k}": v for k, v in history.items()},
+  }
+  with IndexAttention() as attention:
+    outputs = a.replay_program(prepared, inputs, stage, 128)
+  results = dict(zip(prepared.output_names, outputs, strict=True))
+  assert len(results) == len(outputs) == 7
+  present = attention.check_step(stage, history, results, expected, prefix)
+  return present, attention, results
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize(
   "budget,case", [(3, "mla_sparse_yarn_wide"), (2048, "mla_index_yarn_wide")]
@@ -257,21 +282,17 @@ def test_sparse_export(pinned_yarn, budget, case, seed, monkeypatch):
     stage = f"decode.{end - 8}"
     prefix = mask[:, :end].contiguous()
     expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
-    prepared = a.prepare_export(case, model, stage, 2, 3, end - 1)
-    torch.testing.assert_close(
-      prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq"), grid, rtol=0, atol=0
+    present, attention, results = export_step(
+      case,
+      model,
+      stage,
+      ids[:, end - 1 : end],
+      pos[:, end - 1 : end],
+      prefix,
+      grid,
+      history,
+      expected,
     )
-    inputs = {
-      "input_ids": ids[:, end - 1 : end],
-      "attention_mask": prefix,
-      "position_ids": pos[:, end - 1 : end],
-      **{f"past_{k}": v for k, v in history.items()},
-    }
-    with IndexAttention() as attention:
-      outputs = a.replay_program(prepared, inputs, stage, 128)
-    results = dict(zip(prepared.output_names, outputs, strict=True))
-    assert len(results) == len(outputs) == 7
-    present = attention.check_step(stage, history, results, expected, prefix)
     if end == 9:
       history = present
 
@@ -320,3 +341,75 @@ def test_sparse_export_settings(pinned_yarn, monkeypatch):
         with pytest.raises(ValueError, match=f"decode.{name}"):
           a.prepare_export("mla_sparse_yarn_wide", model, "decode", 2, 3, 8)
   a.prepare_export("mla_sparse_yarn_wide", model, "decode", 2, 3, 8)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("budget", [3, 2048])
+@torch.no_grad()
+def test_sparse_score_suffix(pinned_yarn, budget, monkeypatch):
+  _, weights, ids, grid, pos, mask = sparse_inputs(pinned_yarn, 789, budget)
+  use_rounded_phases(monkeypatch, grid)
+  layer = weights.model.layers[0]
+  x = rms(weights.model.embed_tokens.weight[ids], weights.config.rms_norm_eps)
+  args = (layer.self_attn, weights.config, x * layer.input_layernorm.weight, pos, mask)
+  keys, scores, visible = a.indexed_selection(*args)
+  for start in (2, 8, 9):
+    state, suffix, allowed = a.indexed_selection(*args, start=start)
+    torch.testing.assert_close(suffix, scores[:, start:])
+    assert torch.equal(state, keys) and torch.equal(allowed, visible)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_sparse_released_budget(pinned_yarn, monkeypatch):
+  model, weights, _, grid, _, _ = sparse_inputs(pinned_yarn, 789, 2048)
+  use_rounded_phases(monkeypatch, grid)
+  ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(789))
+  pos = torch.arange(163840 - 2049, 163840)[None]
+  mask = torch.ones_like(ids)
+  cache = a.ObservedCache(model.config)
+  history = {}
+  # Fill the cache from native chunks without holding all 64 heads' scores at once.
+  for start in range(0, 2047, 64):
+    end = min(start + 64, 2047)
+    out = model(
+      ids[:, start:end],
+      cache=cache,
+      attention_mask=mask[:, :end],
+      position_ids=pos[:, start:end],
+      use_cache=True,
+    )
+    assert out.cache is cache
+    states = read_states(cache)
+    cache.check_chunk(f"history.{end}", history, states, end - start, 2)
+    history = {key: value.clone() for key, value in states.items()}
+
+  exported = history
+  for end in (2048, 2049):
+    stage = f"budget.{end}"
+    prefix = mask[:, :end]
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
+    for i in (0, 1):
+      scores = expected[f"index_scores_{i}"]
+      visible = expected[f"visible_{i}"]
+      assert scores.shape == (1, 1, end) and scores.isfinite().all()
+      assert visible.sum() == 2048
+      if end == 2049:
+        assert (~visible).nonzero()[0, -1] == scores.argmin()
+    tokens, positions = ids[:, end - 1 : end], pos[:, end - 1 : end]
+    history, _ = eager_step(model, cache, history, tokens, positions, prefix, expected)
+    previous = exported
+    exported, attention, results = export_step(
+      "mla_index_yarn_wide", model, stage, tokens, positions, prefix, grid, previous, expected
+    )
+
+  # Substituting the other layer's mask preserves the count of 2048.
+  assert not torch.equal(expected["visible_0"], expected["visible_1"])
+  for i in (0, 1):
+    args, options, result = attention.calls[i]
+    other = attention.calls[1 - i][0][3]
+    attention.calls[i] = ((*args[:3], other), options, result)
+    with pytest.raises(NumericalConflict, match=f"sdpa_{i}.mask"):
+      attention.check_step(stage, previous, results, expected, prefix)
+    attention.calls[i] = (args, options, result)
+  attention.check_step(stage, previous, results, expected, prefix)

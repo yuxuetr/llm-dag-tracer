@@ -33020,3 +33020,38 @@ index setting failed. A 1e-8 write to an unused slot originally
 passed the numerical tolerance. Unoccupied slots must now be
 exactly zero. Restored observations passed. This checks the
 visible operator boundaries on CPU.
+
+### T1018 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_numerics.py`.
+All 14 tests passed in both environments. Ruff and targeted
+Pyright passed. The three new cases initially lacked suffix
+scoring and the long cache reader.
+
+Use a separate CPU generator seeded at 789 for 2049 token IDs
+in [2, 127), model seed 789 and positions 161791 through 163839.
+The batch contains one unpadded row. Build 2047 native states
+in chunks of at most 64 with no copied filler. Fork this history
+into eager and exported decoders. Each consumes its own outputs
+at the second step. Recompute the whole prefix in FP64 for both
+steps. The index reference scores from the earlier of the first
+requested query and the first possible eviction. All preceding
+queries use every valid causal key. Comparing this shortcut
+to full scoring at three offsets for both short budgets kept
+the complete masks and keys unchanged.
+
+At 2048 both layers retained all keys. At 2049 both implementations
+matched these independently computed exclusions on both builds.
+
+| Layer (zero-based) | Excluded physical column | Gap to last retained key |
+| --- | ---: | ---: |
+| 0 | 1712 | 0.000285442 |
+| 1 | 1586 | 0.001027990 |
+
+Swapping layer masks preserved the count of 2048 and failed
+at the affected SDPA call. Restoring both passed. Peak absolute
+differences were below 1.33e-8 for exported index scores, 1.77e-10
+for eager probabilities and 1.07e-7 for logits across both paths.
+The budget, rotary dimensions and index projections use the
+released settings. The synthetic two-layer weights, hidden
+size and token sequence do not measure checkpoint accuracy.

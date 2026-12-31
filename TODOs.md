@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P679–P683](#p679p683-design-and-acceptance) — **0/5 tasks complete** (T930–T934).
+
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
 [P673–P677](#p673p677-design-and-acceptance) — **5/5 tasks complete** (T924–T928).
@@ -6557,3 +6559,61 @@ except for the one BF16 row specified below. Freeze before 720–722.
 | FP16 | 0.5, 2 | 1, 2 |
 
 - [x] **T929** *(DONE)* T928. Verify actual expanded keys across the seven fixtures. Reproduce both previously missed edits, keep their sibling channels intact, check independent holdouts and repeat the affected regressions on both builds. — Each build passed 756 held-out measurements and detected all 252 changed key blocks, including the original 126 misses. [T929](calibration/verification.md#t929-results).
+
+
+## P679–P683 design and acceptance
+
+Start with the [T929 priorities](calibration/verification.md#priorities-after-t929).
+At d1f3c7a low precision export requests reject all MLA fixtures.
+A seed 717 CPU probe on both builds observed two real SDPA calls
+per export with Q/K width 14, V/context width 10, four heads, a
+boolean mask and scale 1/sqrt(14). The cache has one head with
+12 latent and eight shared rotary features. The largest observed
+absolute error exceeded two FP16 epsilons in the native handoff.
+Keep the padded GQA bounds and the eager 4 + 1 + 1 checks intact.
+
+Reuse the existing FP64 prefixes, ATen observations and two requests.
+Check both rows for 7 + 1 + 1 with reference-derived first history
+and 3 + 2 + 3 + 1 + 1 with actual native history. Split real Q/K
+into six unrotated and eight rotary features only after validating
+the complete shape. Keep V and context separate from stored states.
+Calibrate each fixture and dtype on 717–719 in both builds. Separate
+the high-amplitude latent states from the remaining measurements.
+For each group, freeze absolute and relative L2 limits independently
+at the next power of two at or above twice the maximum in dtype
+epsilon units. Commit before opening 720–722 for that fixture.
+Report holdout failures without tuning. Missing evidence is unknown.
+
+Limit this work to offline synthetic tests. Keep the 74 FP32 profiles,
+public decisions and protocols unchanged. Routed export checks need
+separate evidence of stable expert selection across precisions.
+
+## P679 — Verify exported rank and interleaved MLA
+
+**Progress** — **0/1 engine tasks complete** (T930). **P0**
+
+- [ ] **T930** *(TODO)* T929. Measure both paths on DeepSeek-V3 `mla_rank_pairs` in BF16 and FP16. Check call geometry, cache identity and incomplete observations. Freeze independent export limits.
+
+## P680 — Challenge live MLA operands
+
+**Progress** — **0/1 engine tasks complete** (T931). **P0**
+
+- [ ] **T931** *(TODO)* T930. Run untouched holdouts and isolated edits to both blocks of Q and K, V, mask and scale. Confirm the failing stage, layer and role and restore each chain.
+
+## P681 — Test compressed cache continuity
+
+**Progress** — **0/1 engine tasks complete** (T932). **P0**
+
+- [ ] **T932** *(TODO)* T931. Probe whether a one-step representable change to a retained latent or rotary value can evade the numerical limits. If reproduced, require exact retention of the supplied history in both decode returns and challenge both layers.
+
+## P682 — Cover dense MLA projection and rotation variants
+
+**Progress** — **0/1 engine tasks complete** (T933). **P1**
+
+- [ ] **T933** *(TODO)* T932. Probe V2 adjacent pairs and the other three V3 projection and rotation combinations. Check each supported layout and freeze its limits independently. Record any unavailable path.
+
+## P683 — Recheck dense MLA coverage
+
+**Progress** — **0/1 engine tasks complete** (T934). **P1**
+
+- [ ] **T934** *(TODO)* T933. Validate the new holdouts and changed operands, repeat nearby regressions and the FP32 report on both builds, and reassess the outstanding public evidence.

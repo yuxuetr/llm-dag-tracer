@@ -32934,3 +32934,30 @@ implementation and cannot establish independent numerical agreement.
    and check the SDPA masks and cache reads. Keep T1012 as the
    real-budget selection test until the decoder itself exercises
    more than 2048 valid keys.
+
+### T1015 results
+
+At `47d1c34` the reference lacked V3.2 selection. Run
+`python tests/check_warnings.py -q tests/test_indexed_numerics.py tests/test_yarn_numerics.py -k 'sparse_indexer or yarn_wide_decoder or yarn_index_batched'`.
+All eight checks passed on Python 3.12.9, Torch 2.15.0,
+Transformers 5.26.0 and 5.28.0.dev0 (clean source `810061e9`).
+Ruff and targeted Pyright passed. The following tasks use
+these same two offline CPU environments.
+
+For seeds 789 and 790 the V3.2 fixture keeps the released
+64 index heads of width 128 and the 32 YaRN pairs. Set the
+synthetic budget to three. At the rounded phase inputs, apply
+split-half rotation after FP64 residual and key normalization.
+Sum all signed head contributions after ReLU on the individual
+scaled products. Score in physical order and compact only for
+comparison with the top-k input and stored keys. Admit a cutoff
+only when the FP64 gap exceeds the sum of both score tolerances
+(`2e-6 + 2e-5 * abs(score)` each).
+
+In layer zero the smallest finite gap was 0.000264820.
+The largest absolute score and key errors were below 8.13e-9
+and 7.88e-7 respectively. Physical IDs including unavailable
+slots matched up to ordering. Missing scores or IDs, invalid
+scores, exposed padding, swapped rows and a zero-weight tie
+all failed. This measures the Transformers implementation
+on synthetic parameters. It does not cover an FP8 kernel.

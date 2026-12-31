@@ -266,6 +266,54 @@ def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):
   return q, k, v, latent[:, None], shared
 
 
+def indexed_selection(attn, cfg, x: Tensor, positions: Tensor, mask: Tensor):
+  """Score physical V3.2 keys in FP64. Compact only the returned observations."""
+  indexer = attn.indexer
+  selector = getattr(indexer, "selector", indexer)
+  heads, width = cfg.index_n_heads, cfg.index_head_dim
+  split = cfg.qk_rope_head_dim
+  angle, amplitude = scaled_phases(cfg, split, positions, "MLA")
+
+  def rotate_index(t):
+    rotated = rotate_complex(t[..., :split], angle, False) * amplitude
+    return torch.cat((rotated, t[..., split:]), -1)
+
+  residual = rms(project(attn.q_a_proj, x), 1e-6) * attn.q_a_layernorm.weight
+  q = project(indexer.wq_b, residual).unflatten(-1, (heads, width))
+  q = rotate_index(q.transpose(1, 2))
+  k = project(indexer.wk, x)
+  k = rms(k - k.mean(-1, keepdim=True), 1e-6)
+  k = k * indexer.k_norm.weight + indexer.k_norm.bias
+  k = rotate_index(k[:, None])[:, 0]
+  weights = project(selector.weights_proj, x) / math.sqrt(heads)
+  dots = torch.einsum("bhtd,bkd->bthk", q, k) / math.sqrt(width)
+  scores = (dots.relu() * weights[..., None]).sum(2)
+  if not torch.isfinite(scores).all():
+    raise ValueError("non-finite index scores")
+
+  valid = mask.bool()
+  causal = valid[:, :, None] & valid[:, None, :]
+  scores = scores.masked_fill(~causal.tril(), -torch.inf)
+  budget = cfg.index_topk
+  visible = scores.isfinite()
+  if scores.size(-1) > budget:
+    ordered = scores.sort(descending=True).values
+    last, next_score = ordered[..., budget - 1], ordered[..., budget]
+    # Both contenders can move by the score comparison tolerance.
+    tolerance = 4e-6 + 2e-5 * (last.abs() + next_score.abs())
+    if (next_score.isfinite() & (last - next_score <= tolerance)).any():
+      raise ValueError("ambiguous index cutoff")
+    visible &= scores >= last[..., None]
+
+  keys = torch.zeros_like(k)
+  compact = torch.full_like(scores, -torch.inf)
+  for row, keep in enumerate(valid):
+    count = int(keep.sum())
+    keys[row, :count] = k[row, keep]
+    compact[row, :, :count] = scores[row, :, keep]
+  return keys, compact, visible
+
+
 def attend(q: Tensor, k: Tensor, v: Tensor, allowed: Tensor):
   # Each KV head owns a contiguous group of queries. Do not repeat KV.
   groups = q.unflatten(1, (k.size(1), -1))

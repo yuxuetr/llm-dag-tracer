@@ -669,7 +669,7 @@ def test_yarn_index_margin(pinned_yarn, dtype, cast, amplitude, status):
   assert index_margin(scores, actual, selected) == status
 
 
-def wide_decoder(pinned, seed, dtype=torch.float32, cast=False):
+def wide_decoder(pinned, seed, dtype=torch.float32, cast=False, *, index_topk=None):
   from copy import deepcopy
 
   from transformers import AutoModelForCausalLM
@@ -690,6 +690,9 @@ def wide_decoder(pinned, seed, dtype=torch.float32, cast=False):
     max_position_embeddings=pinned.max_position_embeddings,
     rope_parameters=pinned.rope_parameters.copy(),
   )
+  if index_topk is not None:
+    assert cfg.model_type == "deepseek_v32"
+    cfg.index_topk = index_topk
   assert cfg.qk_head_dim == 192 and cfg.v_head_dim == 128
   if cfg.model_type == "deepseek_v3":
     assert cfg.rope_interleave

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P713](#p713--extend-per-row-mask-checks-to-unpadded-exports) — **0/1 tasks complete** (T964).
+[P713](#p713--extend-per-row-mask-checks-to-unpadded-exports) — **1/1 tasks complete** (T964).
 
 [P708–P712](#p708p712-design-and-acceptance) — **5/5 tasks complete** (T959–T963).
 
@@ -6989,6 +6989,6 @@ comparison, and exercise both rows at column -3. Verify restored
 graphs, compare the observed changes with independent window counts
 and reconcile both builds. Keep structural inputs out of calibration.
 
-**Progress** — **0/1 engine tasks complete** (T964). **P0**
+**Progress** — **1/1 engine tasks complete** (T964). **P0**
 
-- [ ] **T964** *(TODO)* T963. Detect the missed column in all 110 unpadded programs and verify historical mask dependence across both rows of all 140 exports.
+- [x] **T964** *(DONE)* T963. Detect the missed column in all 110 unpadded programs and verify historical mask dependence across both rows of all 140 exports. — Both builds caught 220 unpadded row swaps and matched all 2,124 toggles across 140 graphs. [T964](calibration/verification.md#t964-results).

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P708–P712](#p708p712-design-and-acceptance) — **3/5 tasks complete** (T959–T963).
+[P708–P712](#p708p712-design-and-acceptance) — **4/5 tasks complete** (T959–T963).
 
 [P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
@@ -6966,9 +6966,9 @@ public protocols and the numerical limits unchanged.
 
 ## P711 — Complete per-row decode position coverage
 
-**Progress** — **0/1 engine tasks complete** (T962). **P1**
+**Progress** — **1/1 engine tasks complete** (T962). **P1**
 
-- [ ] **T962** *(TODO)* T961. Extend T958 to direct decode and padded native handoffs. Reject position clamping at the observed batch extrema and preserve unchanged rows and history.
+- [x] **T962** *(DONE)* T961. Extend T958 to direct decode and padded native handoffs. Reject position clamping at the observed batch extrema and preserve unchanged rows and history. — Both builds passed 56 cases over 112 decode graphs and caught all 312 row faults. [T962](calibration/verification.md#t962-results).
 
 ## P712 — Reconcile structural and numerical coverage
 

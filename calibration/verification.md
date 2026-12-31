@@ -31089,3 +31089,47 @@ outputs and logits where available. The direct prefill returns
 only logits. These two synthetic fixtures do not enter the
 FP32 or reduced precision reports. They do not evaluate V3.2
 numerics, trained checkpoints or full-length contexts.
+
+### T970 results
+
+Use the [T946 builds](#t946-results) and the offline test
+groups from [T963](#t963-results). The first pass found two
+diagnostic regressions in the DeepSeek projection tests. A
+new check caught the error earlier, dropping the expected
+`SDPA scale` text. Retain the original diagnostic category
+and the physical layer number. Rerun the following selection.
+
+```sh
+python tests/check_warnings.py -q tests/test_generative_cohort.py tests/test_semantics.py \
+  -k 'projection_geometry_follows_sdpa_inputs or mla_score_scale or mla_yarn_amplitude'
+```
+
+Both builds passed all 18 selected tests and the five public
+controls from [T966](#t966-results). Reconcile the rerun with
+the recorded successes and isolated Gloo test by node ID.
+All 5,956 collected Python IDs passed per build, including
+1,358 attention tests. The 1,049 repeated related checks are
+counted once. Both builds passed 93 Rust tests and full Pyright.
+Ruff checked 122 files. The 18 reviewed Python warnings and
+macOS SDK discovery warnings remain.
+
+Run `verification_matrix.rebuild_native` with the Rust CLI,
+the expansion config cache, pinned graph captures and paired
+evidence. Both native rebuilds matched the T914 files byte for
+byte. The two attention commands reproduced the T919 and T957
+files exactly, with 74 and 336 verified requests. All 16 saved
+digests matched. No protocol changed.
+
+The 69 native passes retain 5,197 verified out of 5,673
+applicable fields. The 476 open fields comprise 414 partial,
+56 unknown, three mismatches and three conflicts. Recounting
+the saved 75 public rows gives 5,300 of 6,296 and zero complete
+releases. The six non-passing public releases were not retraced.
+
+**Adjacent control.** On the T965 Llama, Qwen2, Qwen3 and
+Mistral fixtures, export both modes without folding at batch
+two, sequence four and history three. Double the second layer's
+scale and its SDPA attribute together. All eight geometry checks
+still returned GQA. The same edits on V2 and V3 now failed.
+The separate [T914](#t914-results) live checks already compare
+the four grouped families against the query width.

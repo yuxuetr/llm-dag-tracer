@@ -1946,7 +1946,7 @@ def test_mla_score_scale(family, mode, yarn):
   # A shared bug in the framework can affect both independently loaded copies.
   attn.scaling = 14**-0.5 if yarn else 8**-0.5
   last.attrs["scale"] = str(attn.scaling)
-  with pytest.raises(ValueError, match="layer 1: wrong MLA score scale"):
+  with pytest.raises(ValueError, match="layer 1: wrong MLA SDPA scale"):
     verify.attention_geometry(model, ir)
   attn.scaling = original
   with pytest.raises(ValueError, match="representative 1: wrong SDPA scale"):

@@ -4971,7 +4971,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
         raise ValueError(f"layer {i}: wrong indexer layout or owner")
     if mla:
       if getattr(attn, "scaling", None) != score_scale:
-        raise ValueError(f"layer {i}: wrong MLA score scale")
+        raise ValueError(f"layer {i}: wrong MLA SDPA scale")
       for key in (
         "qk_rope_head_dim",
         "qk_nope_head_dim",

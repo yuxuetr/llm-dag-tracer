@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P659–P663](#p659p663-design-and-acceptance) — **3/5 tasks complete** (T910–T914).
+[P659–P663](#p659p663-design-and-acceptance) — **4/5 tasks complete** (T910–T914).
 
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
@@ -6319,9 +6319,9 @@ protocols and never promote fields from unchanged counters alone.
 
 ## P662 — Extend the measured checks to dense Qwen3
 
-**Progress** — **0/1 engine tasks complete** (T913). **P1**
+**Progress** — **1/1 engine tasks complete** (T913). **P1**
 
-- [ ] **T913** *(TODO)* T912. Probe the five pinned dense Qwen3 pairs. Verify the Q and K split, per-head RMSNorm and transpose into rotary. Exercise equal and grouped heads, FP32 and reduced precision. Keep MoE paths separate.
+- [x] **T913** *(DONE)* T912. Probe the five pinned dense Qwen3 pairs. Verify the Q and K split, per-head RMSNorm and transpose into rotary. Exercise equal and grouped heads, FP32 and reduced precision. Keep MoE paths separate. — Both builds passed 139 cases and rejected and restored all 20 pinned Qwen3 substitutions. [T913](calibration/verification.md#t913-results).
 
 ## P663 — Reconcile public replays and field evidence
 

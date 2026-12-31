@@ -32549,3 +32549,36 @@ either member of an observed tie exactly once, preserving
 all 2047 leaders. Reject a lower observed score, a missing
 contender, a duplicated leader or a corrupt score. This
 criterion describes these synthetic inputs and this backend.
+
+### T1005 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py
+-k yarn_wide_decoder`. Both builds passed V2 and V3. Use the
+pinned widths and YaRN parameters in two dense layers with
+four heads, hidden size 48, Q rank 20, KV rank 12 and synthetic
+FP32 parameters from seed 770. Feed two rows of ten tokens in
+chunks 3+2+3+1+1. The first row covers 163830 through 163839
+and the second follows T999's sparse offsets. Only ten keys
+per row are present at the last step.
+
+Capture the live eager matmul operands, the scalar multiplication
+of its result before masking and the values consumed after
+softmax. Recompute each prefix from scratch in FP64 at the
+independently rounded FP32 phase inputs. Add separate 128- and
+64-channel dot products. Multiply the sum by
+`(1 + mscale_all_dim * log(40) / 10)² / sqrt(192)`.
+At each stage require both cache writes and reads, unchanged
+history, and exact agreement of the shared rotary state with
+the last 64 coordinates of each expanded key.
+
+| Decoder | Measurements | Peak absolute score error | Peak over all fields |
+| --- | ---: | ---: | ---: |
+| V2 | 75 | 2.496e-8 | 9.902e-7 |
+| V3 | 75 | 2.964e-8 | 1.072e-6 |
+
+Both builds agreed. Removing the gain or dropping the observed
+scores fails in prefill. Removing just the static block from
+the first single-token decode fails at `decode.3.score_0`.
+Corrupting its prior rotary state fails at the cache check.
+Restoration reproduces the original errors exactly. This is
+native eager execution with real dynamic cache handoff.

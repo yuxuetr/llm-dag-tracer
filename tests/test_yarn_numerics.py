@@ -6,7 +6,8 @@ import math
 import pytest
 import torch
 from checkpoint_cohort import unpack_pair
-from test_attention_numerics import YARN_SPARSE, RotaryAttention
+from test_attention_numerics import YARN_SPARSE, RotaryAttention, use_rounded_phases
+from torch.overrides import TorchFunctionMode
 from transformers.masking_utils import build_attention_mask_from_topk
 from transformers.models.deepseek_v2 import modeling_deepseek_v2 as v2
 from transformers.models.deepseek_v3 import modeling_deepseek_v3 as v3
@@ -597,3 +598,178 @@ def test_yarn_index_margin(pinned_yarn, dtype, cast, amplitude, status):
     with pytest.raises(AssertionError, match="scores"):
       index_margin(scores, changed, selected)
   assert index_margin(scores, actual, selected) == status
+
+
+def wide_decoder(pinned, seed):
+  from copy import deepcopy
+
+  from transformers import AutoModelForCausalLM
+
+  cfg = type(pinned)(
+    vocab_size=128,
+    hidden_size=48,
+    intermediate_size=96,
+    num_hidden_layers=2,
+    num_attention_heads=4,
+    num_key_value_heads=4,
+    first_k_dense_replace=2,
+    kv_lora_rank=12,
+    q_lora_rank=20,
+    qk_nope_head_dim=pinned.qk_nope_head_dim,
+    qk_rope_head_dim=pinned.qk_rope_head_dim,
+    v_head_dim=pinned.v_head_dim,
+    max_position_embeddings=pinned.max_position_embeddings,
+    rope_parameters=pinned.rope_parameters.copy(),
+  )
+  assert cfg.qk_head_dim == 192 and cfg.v_head_dim == 128
+  if cfg.model_type == "deepseek_v3":
+    assert cfg.rope_interleave
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(seed)
+    model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval()
+    ids = torch.randint(2, 127, (2, 10))
+  weights = deepcopy(model).double()
+  _, grid = yarn_grids(pinned)
+  torch.testing.assert_close(model.model.rotary_emb.inv_freq, grid, rtol=0, atol=0)
+  return model, weights, ids, grid
+
+
+class WideScores(TorchFunctionMode):
+  """Keep the scaled QK product before the eager path adds the causal mask."""
+
+  def __init__(self):
+    super().__init__()
+    self.products = []
+    self.scores = []
+    self.values = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    out = func(*args, **(kwargs or {}))
+    if func is torch.matmul and args[0].ndim == 4:
+      if args[0].size(-1) == 192:
+        self.products.append((args[0], args[1], out))
+      elif args[1].size(-1) == 128:
+        self.values.append(args[1])
+    if func is torch.Tensor.mul and self.products and args[0] is self.products[-1][2]:
+      self.scores.append((args[1], out))
+    return out
+
+
+@torch.no_grad()
+def wide_measurements(model, weights, ids, grid):
+  import attention_numerics as a
+  from transformers.cache_utils import DynamicLayer
+
+  positions = torch.tensor([tuple(range(163830, 163840)), YARN_SPARSE])
+  gain = 1 + 0.1 * weights.config.rope_parameters["mscale_all_dim"] * math.log(40)
+  cache = a.ObservedCache(model.config)
+  history = {}
+  errors = {}
+  start = 0
+  for step, end in enumerate((3, 5, 8, 9, 10)):
+    stage = f"decode.{step}" if step else "prefill"
+    mask = torch.ones_like(ids[:, :end])
+    with pytest.MonkeyPatch.context() as patch:
+      use_rounded_phases(patch, grid)
+      expected = a.reference(
+        weights, ids[:, :end], mask, positions[:, :end], start, include_queries=True
+      )
+    with WideScores() as trace:
+      output = model(
+        input_ids=ids[:, start:end],
+        position_ids=positions[:, start:end],
+        attention_mask=mask,
+        cache=cache,
+        use_cache=True,
+        output_attentions=True,
+      )
+    assert output.cache is cache and len(cache.layers) == len(output.attentions) == 2
+    assert len(trace.products) == len(trace.scores) == len(trace.values) == 2, f"{stage}.scores"
+    observed = {"logits": output.logits}
+    for i, layer in enumerate(cache.layers):
+      assert isinstance(layer, DynamicLayer)
+      observed[f"kv_latent_{i}"] = layer.keys
+      observed[f"k_rope_{i}"] = layer.values
+      observed[f"probabilities_{i}"] = output.attentions[i]
+    cache.check_chunk(stage, history, observed, end - start, 2)
+    history = {name: t.clone() for name, t in a.cache_states(observed).items()}
+    for i, (query, transposed_key, _) in enumerate(trace.products):
+      scale, scores = trace.scores[i]
+      field = f"{stage}.score_{i}"
+      assert scale == 192**-0.5 * gain * gain, f"{field}.scale"
+      key = transposed_key.transpose(-2, -1)
+      assert torch.equal(key[..., 128:], history[f"k_rope_{i}"].expand(-1, 4, -1, -1))
+      observed[f"query_{i}"] = query
+      observed[f"expanded_key_{i}"] = key
+      observed[f"expanded_value_{i}"] = trace.values[i]
+      # Independently score the two blocks, including the gain on static channels.
+      q = expected[f"query_{i}"]
+      k = expected[f"expanded_key_{i}"]
+      static = q[..., :128] @ k[..., :128].transpose(-1, -2)
+      rotary = q[..., 128:] @ k[..., 128:].transpose(-1, -2)
+      target = (static + rotary) * (gain**2 / math.sqrt(192))
+      errors[field] = a.compare_tokens(field, scores, target, mask, model.dtype)
+    assert observed.keys() == expected.keys()
+    for name, value in observed.items():
+      field = f"{stage}.{name}"
+      errors[field] = a.compare_tokens(field, value, expected[name], mask, model.dtype)
+    start = end
+  return errors
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V2", "V3"], indirect=True)
+@torch.no_grad()
+def test_yarn_wide_decoder(pinned_yarn, monkeypatch):
+  import attention_numerics as a
+  from recurrent_numerics import NumericalConflict
+
+  model, weights, ids, grid = wide_decoder(pinned_yarn, 770)
+
+  def run():
+    return wide_measurements(model, weights, ids, grid)
+
+  clean = run()
+  assert len(clean) == 75 and max(clean.values()) < 1e-5
+  attn = model.model.layers[0].self_attn
+  with monkeypatch.context() as patch:
+    patch.setattr(attn, "scaling", 192**-0.5)
+    with pytest.raises(AssertionError, match="prefill.score_0.scale"):
+      run()
+
+  expand = attn.expand_kv
+
+  def dropped_static(*args, **kwargs):
+    k, v = expand(*args, **kwargs)
+    if k.size(-2) == 9:
+      k[..., :128] = 0
+    return k, v
+
+  with monkeypatch.context() as patch:
+    patch.setattr(attn, "expand_kv", dropped_static)
+    with pytest.raises(NumericalConflict, match="decode.3.score_0"):
+      run()
+
+  record = WideScores.__torch_function__
+
+  def missing_score(trace, *args, **kwargs):
+    out = record(trace, *args, **kwargs)
+    trace.scores.clear()
+    return out
+
+  with monkeypatch.context() as patch:
+    patch.setattr(WideScores, "__torch_function__", missing_score)
+    with pytest.raises(AssertionError, match="prefill.scores"):
+      run()
+
+  update = a.ObservedCache.update
+
+  def corrupt_history(cache, key, value, layer, *args, **kwargs):
+    if layer == 0 and cache.get_seq_length() == 8:
+      cache.layers[0].values[..., 0, 18] += 1
+    return update(cache, key, value, layer, *args, **kwargs)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a.ObservedCache, "update", corrupt_history)
+    with pytest.raises(NumericalConflict, match="decode.3.k_rope_0: changed history"):
+      run()
+  assert run() == clean

@@ -3534,6 +3534,112 @@ def test_llama3_offset_precision(seed, offset, dtype, native, monkeypatch):
     assert rounded["prefill.key_0"]["relative"] < ideal["prefill.key_0"]["relative"]
 
 
+@torch.no_grad()
+def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
+  """Compare each live single-token export to both full-prefix phase conventions."""
+  import attention_numerics as a
+
+  case = "llama3_scaled"
+  model, weights, ids, grid = llama3_precision_fixture(seed, dtype, native)
+  mask = torch.ones_like(ids)
+  assert positions.shape == ids.shape and positions.dtype == torch.long
+
+  def prefix():
+    return a.eager_prefix(model, weights, ids, mask, positions, (3, 2, 3), dtype=dtype)
+
+  ideal, history = prefix()
+  with monkeypatch.context() as patch:
+    use_llama3_phases(patch, grid.float())
+    rounded, repeated = prefix()
+  assert repeated.keys() == history.keys()
+  assert all(torch.equal(repeated[k], v) for k, v in history.items())
+
+  for step, start in enumerate((8, 9), 3):
+    stage = f"decode.{step}"
+    end = start + 1
+    prepared = a.prepare_export(case, model, stage, 2, 3, start)
+    table = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
+    assert table.dtype == grid.dtype and torch.equal(table, grid)
+    visible = mask[:, :end]
+    pos = positions[:, start:end]
+    inputs = {
+      "input_ids": ids[:, start:end],
+      "attention_mask": visible,
+      "position_ids": pos,
+      **{f"past_{k}": v for k, v in history.items()},
+    }
+    with RotaryAttention() as attention:
+      outputs = a.replay_program(prepared, inputs, stage, model.config.vocab_size)
+    phases = [(name, x) for name, x in attention.phases if not a.is_fake(x)]
+    check_rotary_angles(stage, case, grid.dtype, pos, phases, grid=grid)
+    results = dict(zip(prepared.output_names, outputs, strict=True))
+    assert len(results) == len(outputs)
+    assert results.keys() == {"logits", *(f"present_{k}" for k in history)}
+    args = (weights, ids[:, :end], visible, positions[:, :end], start)
+    exact = a.reference(*args, include_sdpa=True)
+    with monkeypatch.context() as patch:
+      use_llama3_phases(patch, grid.float())
+      adjusted = a.reference(*args, include_sdpa=True)
+    for measurements, expected in ((ideal, exact), (rounded, adjusted)):
+      measurements.update(attention.errors(stage, expected, visible, dtype, 2))
+      for name, tensor in results.items():
+        target = expected[name.removeprefix("present_")]
+        field = f"{stage}.{name}"
+        measurements[field] = a.compare_tokens(field, tensor, target, visible, dtype)
+    attention.check_cache(stage, history, results)
+    history = {k: results[f"present_{k}"] for k in history}
+  return ideal, rounded
+
+
+@pytest.mark.parametrize("offset", [0, 8188, 131062])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+def test_llama3_scaled_handoff(offset, dtype, native, monkeypatch):
+  import attention_numerics as a
+
+  positions = torch.arange(offset, offset + 10).repeat(2, 1)
+  ideal, rounded = llama3_export_measurements(741, positions, dtype, native, monkeypatch)
+  required = a.sdpa_fields("llama3_scaled", (2, 3, 1, 1))
+  assert ideal.keys() == rounded.keys() == required
+  for stage in ("decode.3", "decode.4"):
+    assert ideal[f"{stage}.sdpa_0.value"] == rounded[f"{stage}.sdpa_0.value"]
+    if offset and not native:
+      for role in ("query", "key"):
+        field = f"{stage}.sdpa_0.{role}"
+        assert rounded[field]["relative"] < ideal[field]["relative"]
+
+
+@pytest.mark.parametrize("fault", ["phase", "cache"])
+def test_llama3_scaled_handoff_fault(fault, monkeypatch):
+  import attention_numerics as a
+
+  replay = a.replay_program
+
+  def edit(prepared, inputs, stage, vocab):
+    if stage != "decode.4":
+      return replay(prepared, inputs, stage, vocab)
+    if fault == "phase":
+      grid = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
+      grid.copy_(grid.bfloat16())
+    outputs = replay(prepared, inputs, stage, vocab)
+    if fault == "cache":
+      key = outputs[prepared.output_names.index("present_key_1")].clone()
+      key[1, 0, 0, 0] += 1
+      return tuple(
+        key if n == "present_key_1" else x
+        for n, x in zip(prepared.output_names, outputs, strict=True)
+      )
+    return outputs
+
+  positions = torch.arange(131062, 131072).repeat(2, 1)
+  message = "rope.cos: wrong phase" if fault == "phase" else "present_key_1: wrong cache suffix"
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "replay_program", edit)
+    with pytest.raises(NumericalConflict, match=f"decode.4.{message}"):
+      llama3_export_measurements(741, positions, torch.bfloat16, True, patch)
+  llama3_export_measurements(741, positions, torch.bfloat16, True, monkeypatch)
+
+
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
 def test_llama3_export_phases(native, monkeypatch):

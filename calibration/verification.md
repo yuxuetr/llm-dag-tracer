@@ -31785,3 +31785,31 @@ Both [T985 builds](#t985-results) passed all 18 selected
 tests and focused Pyright. The six altered lengths, offsets
 and grid casts failed, and all restorations passed. T989
 will reconcile the complete fresh collections.
+
+### T986 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3_scaled_handoff or llama3_export or sdpa_precision_scope'`.
+Use seed 741, two rows of ten positions starting at 0,
+8188 or 131062, BF16 and FP16 and both [T985](#t985-results)
+construction paths. The two runs of the native 3 + 2 + 3
+prefix must return identical histories. The first export
+receives those eight tokens. The second receives the nine
+tokens returned by the first. Check the live FP32 cosine
+and sine operands against independently reconstructed phases
+and verify exact reads, head copies and cache suffixes.
+
+Use only one execution of each exported program for both
+references. Recompute the entire prefix in FP64 and repeat
+with just the phase product rounded. Each reference has
+21 native measurements and 13 per export. All 12 requests
+supplied all 47 fields per reference on both builds.
+For both cast dtypes at the two higher starts the adjusted
+reference reduced the first layer's Q and K errors on both
+exports. The first layer's V errors were unchanged.
+
+On the second export, substituting a BF16-rounded grid
+in a directly constructed decoder failed at the cosine
+input. Editing one returned layer-one history slot failed
+the suffix check. Restored runs and all 19 selected tests
+passed on both builds. This measurement path is separate
+from the ordinary calibrated report.

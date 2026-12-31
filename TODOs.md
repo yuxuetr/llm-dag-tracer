@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P733](#p733--verify-the-frequency-source-on-split-half-paths) — **0/1 tasks complete** (T984).
+[P733](#p733--verify-the-frequency-source-on-split-half-paths) — **1/1 tasks complete** (T984).
 
 [P728–P732](#p728p732-design-and-acceptance) — **5/5 tasks complete** (T979–T983).
 
@@ -7243,6 +7243,6 @@ and OLMo 3's named grids while preserving its full-model
 layer selection check. Keep unsupported policies and stacks
 without rotary attention outside this change.
 
-**Progress** — **0/1 engine tasks complete** (T984). **P0**
+**Progress** — **1/1 engine tasks complete** (T984). **P0**
 
-- [ ] **T984** *(TODO)* T983. Reject coordinated BF16 and FP16 frequency substitutions, missing buffers and changed position products. Check both modes on dense, routed, partial and mixed stacks. Recheck all 63 public SDPA pairs, the native matrix and adjacent regressions in both environments.
+- [x] **T984** *(DONE)* T983. Reject coordinated BF16 and FP16 frequency substitutions, missing buffers and changed position products. Check both modes on dense, routed, partial and mixed stacks. Recheck all 63 public SDPA pairs, the native matrix and adjacent regressions in both environments. — Both builds rejected all 720 edits, passed all restorations and reconciled 6,091 Python tests. [T984](calibration/verification.md#t984-results).

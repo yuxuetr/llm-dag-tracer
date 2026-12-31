@@ -2432,3 +2432,45 @@ def test_native_moe_precision_edit(fault, field, monkeypatch):
   with pytest.raises(ValueError, match=field) as err:
     a.eager_prefix(model, weights, ids, *a.layout("moe", ids), (3, 2, 3), dtype=torch.bfloat16)
   assert isinstance(err.value, NumericalConflict) == (fault != "missing")
+
+
+@pytest.mark.parametrize("case", ["moe", "moe_raw"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_export_moe_consumption(case, dtype):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7, 717)
+  block = model.model.layers[1].mlp
+  x = model.model.embed_tokens(ids[:, :3])
+  weights = deepcopy(block).double()
+  terms = a.mixture(weights, model.config, x.double(), include_selected=True)
+  expected = {f"{key}_1": value for key, value in terms.items()}
+  block.config._experts_implementation = "batched_mm"
+  inputs = x.to(dtype)
+  program = torch.export.export(block.to(dtype), (inputs,), strict=False).module()
+  with a.ExportMixture() as route:
+    program(inputs)
+  mask = torch.ones_like(ids[:, :3])
+
+  def check():
+    return route.errors("prefill", weights, expected, mask, dtype)
+
+  clean = check()
+  assert clean["prefill.expert_ids_1"] == 0
+  assert clean["prefill.router_logits_1"]["dtype"] == "torch.float32"
+  assert clean["prefill.expert_weights_1"]["dtype"] == "torch.float32"
+  assert clean["prefill.selected_1"]["dtype"] == str(dtype)
+  for name in ("router", "topk", "index", "bmm", "scale"):
+    calls = route.calls[name]
+    last = calls.pop()
+    with pytest.raises(ValueError, match=f"prefill.*missing.*{name}") as err:
+      check()
+    assert not isinstance(err.value, NumericalConflict)
+    calls.extend([last, last])
+    with pytest.raises(NumericalConflict, match=f"prefill.*extra.*{name}"):
+      check()
+    calls.pop()
+  assert check() == clean

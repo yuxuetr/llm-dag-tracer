@@ -29974,3 +29974,25 @@ including all 192 token selections in the 12 native 3 + 2 + 3 chains,
 two wrong dtypes, changed selections, misdirected and missing dispatch.
 The random correction bias and both normalization settings are intact.
 These observations alone do not validate the exported experts.
+
+### T936 results
+
+In both [T935 environments](#t935-results), run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k export_moe_consumption`.
+Export the second layer's batched MoE block with seed 717. Run two
+rows of three tokens in both precisions and both normalization modes.
+The FP64 reference computes all 12 experts. Retain the three selected
+outputs before scaling so opposite errors cannot cancel in the sum.
+
+The last of three ATen top-k calls selects the expert IDs. Check its
+sorted result against FP64. Check both projection index vectors in
+slot order, then compare the actual batched matrices exactly with the
+corresponding slices of the original parameters cast to input dtype.
+The values being scaled must match the down product. Recompute each
+FP32 multiplier from live logits in slot order. Sort ID, multiplier
+and output together only for the FP64 comparison.
+
+All four new tests initially lacked the selected reference. Both
+builds now pass 41 related tests, including removal and duplication
+of each of the five observation types for all four block runs.
+Full decoder limits are still pending at this step.

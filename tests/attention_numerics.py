@@ -208,7 +208,7 @@ def ranked(scores: Tensor, count: int, name: str) -> Tensor:
   return indices[..., :count]
 
 
-def mixture(mlp, cfg, x: Tensor) -> dict[str, Tensor]:
+def mixture(mlp, cfg, x: Tensor, *, include_selected: bool = False) -> dict[str, Tensor]:
   logits = x @ mlp.gate.weight.T
   scores = logits.sigmoid()
   choice = scores + mlp.gate.e_score_correction_bias
@@ -231,6 +231,7 @@ def mixture(mlp, cfg, x: Tensor) -> dict[str, Tensor]:
   routed = (selected * weights.unsqueeze(-1)).sum(2)
   shared = dense(mlp.shared_experts, x)
   return {
+    **({"selected": selected.flatten(2)} if include_selected else {}),
     "router_logits": logits,
     "expert_ids": ids,
     "expert_weights": weights,
@@ -470,6 +471,88 @@ def eager_prefix(
         raise ValueError(f"{stage}: padded assignments not checked")
       routing[stage] = expert_work(model.model.layers[1].mlp, observed["dispatch"])
   return errors, cache_states(observed)
+
+
+class ExportMixture(TorchFunctionMode):
+  """Check the one routed block in the two-layer batched MLA export."""
+
+  def __init__(self):
+    super().__init__()
+    self.calls = {name: [] for name in ("router", "topk", "index", "bmm", "scale")}
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    result = func(*args, **(kwargs or {}))
+    if not args or not isinstance(args[0], Tensor) or is_fake(args[0]):
+      return result
+    aten = torch.ops.aten
+    if func is aten.sigmoid.default:
+      self.calls["router"].append(args[0])
+    elif func is aten.topk.default:
+      self.calls["topk"].append(result[1])
+    elif func is aten.index.Tensor and args[0].ndim == 3:
+      self.calls["index"].append(args[1])
+    elif func is aten.bmm.default:
+      self.calls["bmm"].append((args[0], result))
+    elif (
+      func is aten.mul.Tensor
+      and args[0].ndim == 3
+      and self.calls["topk"]
+      and args[0].shape[:2] == self.calls["topk"][-1].shape
+      and isinstance(args[1], Tensor)
+      and args[1].ndim == 3
+    ):
+      self.calls["scale"].append(args)
+    return result
+
+  def errors(self, stage, block, expected, mask, dtype):
+    # The first two top-k calls score groups and select candidate groups.
+    for name, count in (("router", 1), ("topk", 3), ("index", 2), ("bmm", 2), ("scale", 1)):
+      if len(self.calls[name]) < count:
+        raise ValueError(f"{stage}: missing MoE {name}")
+      if len(self.calls[name]) > count:
+        raise NumericalConflict(f"{stage}: extra MoE {name}")
+
+    def exact(role, value, target):
+      if value.dtype != target.dtype or not torch.equal(value, target):
+        raise NumericalConflict(f"{stage}.{role}: misaligned expert dispatch")
+
+    logits = self.calls["router"][0]
+    chosen = self.calls["topk"][-1]
+    batch, length, k = expected["expert_ids_1"].shape
+    tokens = batch * length
+    if chosen.shape != (tokens, k) or logits.shape != (tokens, block.config.n_routed_experts):
+      raise NumericalConflict(f"{stage}.router_logits_1: wrong routing geometry")
+    ids, order = chosen.sort(-1)
+    exact("expert_ids_1", ids, expected["expert_ids_1"].flatten(0, 1))
+    for i, name in enumerate(("gate_up_proj", "down_proj")):
+      indices = self.calls["index"][i]
+      if len(indices) != 1 or not isinstance(indices[0], Tensor):
+        raise NumericalConflict(f"{stage}.{name}: wrong index operands")
+      exact(f"{name}.ids", indices[0], chosen.flatten())
+      matrix, _ = self.calls["bmm"][i]
+      exact(f"{name}.matrix", matrix, getattr(block.experts, name)[chosen.flatten()].to(dtype))
+
+    projected, scales = self.calls["scale"][0]
+    down = self.calls["bmm"][1][1]
+    exact("selected_1", projected, down.squeeze(-1).unflatten(0, (tokens, k)))
+    # Recompute the multiplier in the actual slot order before sorting for FP64.
+    weights = logits.sigmoid().gather(1, chosen)
+    if block.config.norm_topk_prob:
+      weights = weights / weights.sum(-1, keepdim=True)
+    exact("expert_weights_1", scales, (weights * block.config.routed_scaling_factor).unsqueeze(-1))
+    selected = projected.gather(1, order.unsqueeze(-1).expand_as(projected))
+    observed = {
+      "router_logits_1": logits,
+      "expert_weights_1": scales.squeeze(-1).gather(1, order),
+      "selected_1": selected.flatten(1),
+    }
+    errors: dict = {f"{stage}.expert_ids_1": 0.0}
+    for name, actual in observed.items():
+      field = f"{stage}.{name}"
+      errors[field] = compare_tokens(
+        field, actual.unflatten(0, (batch, length)), expected[name], mask, dtype
+      )
+    return errors
 
 
 class ExportAttention(TorchFunctionMode):

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P746–P750](#p746p750-design-and-acceptance) — **0/5 tasks complete** (T997–T1001).
+
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
 [P745](#p745--check-the-mla-latent-input-before-projection) — **1/1 tasks complete** (T996, before T995).
@@ -7407,3 +7409,63 @@ attention. Preserve the calibrated bounds and field counts.
 **Progress** — **1/1 engine tasks complete** (T996). **P0**
 
 - [x] **T996** *(DONE)* T994. Reject a one-step change at the MLA projection input even when the returned history is restored. Confirm diagnostics for absent, extra and altered reads and rerun the clean controls. — Both builds passed 52 cache tests and 330 MLA and routed regressions. [T996](calibration/verification.md#t996-results).
+
+
+## P746–P750 design and acceptance
+
+At `5251377` the CPU YaRN buffer and a new official module
+both pass the FP64 tolerance after a one-step edit to the
+live buffer. Both builds still return `mla` on a V3 decode.
+The five pinned DeepSeek configurations use 32 frequency
+pairs. Rounding the ideal grid once disagrees with the
+official FP32 constructor on ten entries. The four-pair
+decoder does not exercise the blend between bins 10 and 23.
+
+Follow the [T995 priorities](calibration/verification.md#priorities-after-t995).
+Keep the independent FP64 check and require identical static
+YaRN tables for comparable CPU observations. Leave meta
+values unknown. Use the digest-checked configurations already
+in the repository for V2, V2-Lite, V3, R1 and V3.2. Derive
+the correction bands by counting rotations over the original
+context and reproduce the FP32 rounding before either cast.
+Verify all phase inputs and returned coordinates at zero,
+around 4096 and through 163839. Perturb one band and restore it.
+
+Rotate fixed synthetic query and key vectors with the official
+main attention helpers. Compare adjacent and sparse keys for
+the same final query against both ideal relative angles and
+independently rounded absolute angles. Calibrate component
+and dot product errors on seeds 761–763, freeze limits before
+764–766 and record the complete holdout. Keep V3.2 index
+selection, checkpoint quality and unmeasured kernels separate.
+Recheck public evidence if a digest or native result changes.
+
+## P746 — Detect one-step drift in static YaRN grids
+
+**Progress** — **0/1 engine tasks complete** (T997). **P0**
+
+- [ ] **T997** *(TODO)* T995. Reject a changed CPU table or a mutation during reference replay. Preserve meta verification, independent FP64 checks and clean prefill and decode on all three DeepSeek families.
+
+## P747 — Check all 32 frequency pairs on pinned configurations
+
+**Progress** — **0/1 engine tasks complete** (T998). **P0**
+
+- [ ] **T998** *(TODO)* T997. Verify digests, resolved dimensions, gains, correction bounds, FP32 and cast tables, phase inputs and complex or duplicated trigonometric outputs. Exercise one-bin edits, missing evidence and restoration.
+
+## P748 — Measure relative rotation at the released width
+
+**Progress** — **0/1 engine tasks complete** (T999). **P0**
+
+- [ ] **T999** *(TODO)* T998. Apply official V2, V3 and V3.2 main rotations to fixed vectors and independently reconstruct coordinates and dot products for both position layouts. Reject swapped pairs and wrong histories.
+
+## P749 — Validate error limits on disjoint vectors
+
+**Progress** — **0/1 engine tasks complete** (T1000). **P1**
+
+- [ ] **T1000** *(TODO)* T999. Freeze bounds for the rounded reference, reject missing, nonfinite and excessive errors, evaluate all held-out vectors and report ideal drift separately by spacing and construction.
+
+## P750 — Reconcile evidence and regression
+
+**Progress** — **0/1 engine tasks complete** (T1001). **P1**
+
+- [ ] **T1001** *(TODO)* T1000. Reconcile fresh test IDs on both builds, check numerical baselines and native public coverage, document limitations and prioritize the next reproducible gap.

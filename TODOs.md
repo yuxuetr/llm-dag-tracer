@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P721–P725](#p721p725-design-and-acceptance) — **4/5 tasks complete** (T972–T976).
+[P721–P725](#p721p725-design-and-acceptance) — **5/5 tasks complete** (T972–T976).
 
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
@@ -7134,6 +7134,6 @@ new evidence directly supports changing them.
 
 ## P725 — Reconcile scaled rotary evidence
 
-**Progress** — **0/1 engine tasks complete** (T976). **P1**
+**Progress** — **1/1 engine tasks complete** (T976). **P1**
 
-- [ ] **T976** *(TODO)* T975. Rebuild native evidence, replay both numerical reports, reconcile test IDs on both builds and document remaining limits and next priorities.
+- [x] **T976** *(DONE)* T975. Rebuild native evidence, replay both numerical reports, reconcile test IDs on both builds and document remaining limits and next priorities. — Both builds passed 5,989 Python and 93 Rust tests. Native and numerical reports reproduced exactly. [T976](calibration/verification.md#t976-results).

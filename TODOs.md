@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P751](#p751--check-the-v32-index-cutoff) — **0/1 tasks complete** (T1002).
+[P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
 [P746–P750](#p746p750-design-and-acceptance) — **5/5 tasks complete** (T997–T1001).
 
@@ -7489,6 +7489,6 @@ all 2049 scores before top-k. Compare selected physical sets
 without imposing an order among the 2047 tied leaders. Keep
 the third-party kernel costs and checkpoint accuracy unknown.
 
-**Progress** — **0/1 engine tasks complete** (T1002). **P0**
+**Progress** — **1/1 engine tasks complete** (T1002). **P0**
 
-- [ ] **T1002** *(TODO)* T1001. Reproduce the cutoff under both table paths, reject changed scores that preserve ranking, swapped physical IDs and missing observations. Verify restoration and reconcile the expanded suite.
+- [x] **T1002** *(DONE)* T1001. Reproduce the cutoff under both table paths, reject changed scores that preserve ranking, swapped physical IDs and missing observations. Verify restoration and reconcile the expanded suite. — Both builds passed all four cutoff cases and 6,865 unique Python tests. [T1002](calibration/verification.md#t1002-results).

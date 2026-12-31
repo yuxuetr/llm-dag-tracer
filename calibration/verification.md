@@ -31829,7 +31829,8 @@ export rejects a one-row position shift or one hidden key,
 as well as the two T986 interventions. All restorations pass.
 
 For each of seeds 741–743, both dtypes and both constructions
-call `llama3_export_measurements` with two rows containing
+call `scaled_export_measurements` with `"llama3_scaled"` as
+the first argument and two rows containing
 each of the three T986 ranges or `LLAMA3_SPARSE`.
 The sparse positions are 0, 1, 2, 8188, 8189, 8191, 8192,
 8193, 131070 and 131071. Compare with the range starting
@@ -32008,3 +32009,32 @@ buffer, the native polar or cosine and sine inputs and the
 ordinary low-precision request guard. A changed row, wrong
 grid value, shape or dtype and absent evidence all failed
 at the expected boundary.
+
+### T992 results
+
+On both [T991 builds](#t991-results) run the attention file
+with `-k 'mla_yarn_scaled_phases or mla_yarn_scaled_fault or llama3_scaled_handoff_fault or llama3_offset_exports'`.
+All 27 tests passed. The sparse two-row cases use seed 751
+and positions 0, 1, 2, 4092, 4093, 4095, 4096, 4097, 163838
+and 163839. The twelve cases cover two dtypes and all six
+gain pairs after casting. The fault controls use a direct
+FP16 constructor and adjacent positions from 163830.
+
+The reference computes the full prefix twice. Only the
+phase product changes between the ideal and rounded runs.
+V2 uses adjacent real and imaginary channels, V3 interleaves
+pairs before the split-half rotation. Compare the native
+history across both runs and verify each exported prefix
+against its previous compressed cache. The three native
+chunks contribute 3 × 11 fields. Each export adds 12 SDPA
+operands and outputs across two layers, four compressed
+caches and logits. Reconstruct four further score tensors
+from observed Q, K and scale for 71 comparisons per reference.
+
+For each coefficient x use g(x) = 1 + 0.1 x ln(40). Verify
+the rotary gain g(mscale) / g(mscale_all_dim) separately
+from the full attention scale g(mscale_all_dim)² / √14.
+Derive the FP64 reference scores from four expanded key
+heads. Both builds rejected a change to the rotary gain,
+second-layer scale or either of the two second-layer cache
+histories on the final step. Restoring the inputs passed.

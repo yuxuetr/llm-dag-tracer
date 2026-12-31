@@ -3318,17 +3318,17 @@ def llama3_fp32_grid():
   return checked_llama3_grid("offset", grid, torch.float32)
 
 
-def use_llama3_phases(monkeypatch, grid):
+def use_rounded_phases(monkeypatch, grid):
   import attention_numerics as a
 
-  rotate = a.rotate_complex
+  original = a.scaled_phases
 
-  def rounded_rotation(x, angle, pairs):
-    # Bin zero has unit frequency. Keep the reference's exact position rows.
-    phase = angle[..., :1].float() * grid
-    return rotate(x, phase.double(), pairs)
+  def rounded(cfg, width, positions, kind):
+    _, amplitude = original(cfg, width, positions, kind)
+    phase = positions[:, None, :, None].float() * grid.float()
+    return phase.double(), amplitude
 
-  monkeypatch.setattr(a, "rotate_complex", rounded_rotation)
+  monkeypatch.setattr(a, "scaled_phases", rounded)
 
 
 @pytest.mark.parametrize("offset", [0, 8188, 131063])
@@ -3344,7 +3344,7 @@ def test_llama3_offset_rounding(offset, monkeypatch):
   grid = llama3_fp32_grid()
   table = model.model.rotary_emb.inv_freq
   assert torch.equal(table, grid)
-  use_llama3_phases(monkeypatch, grid)
+  use_rounded_phases(monkeypatch, grid)
 
   def run():
     return a.eager_prefix(model, weights, ids, torch.ones_like(ids), positions, (7, 1, 1))[0]
@@ -3419,7 +3419,7 @@ def test_llama3_offset_exports(offsets, monkeypatch):
   positions = starts + torch.arange(10)
   monkeypatch.setattr(a, "layout", lambda _, ids: (torch.ones_like(ids), positions))
   grid = llama3_fp32_grid()
-  use_llama3_phases(monkeypatch, grid)
+  use_rounded_phases(monkeypatch, grid)
   weights, ids = a.fixture(case, 3, 7, 721)
   weights.double()
 
@@ -3521,7 +3521,7 @@ def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
   ideal, history = run()
   with monkeypatch.context() as patch:
     observed = record_native_phases(model.model.rotary_emb, patch)
-    use_llama3_phases(patch, grid.float())
+    use_rounded_phases(patch, grid.float())
     rounded, repeated = run()
   for i, (pos, (actual, phases)) in enumerate(
     zip(positions.split((3, 2, 3, 1, 1), dim=1), observed, strict=True)
@@ -3553,11 +3553,19 @@ def test_llama3_offset_precision(seed, offset, dtype, native, monkeypatch):
 
 
 @torch.no_grad()
-def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
+def scaled_export_measurements(case, seed, positions, dtype, native, monkeypatch):
   """Compare each live single-token export to both full-prefix phase conventions."""
+  import math
+
   import attention_numerics as a
 
-  case = "llama3_scaled"
+  mla = "_yarn" in case
+  gain = amplitude = 1.0
+  if mla:
+    # Use the coefficients from the fixture specification, independent of the model.
+    ((mscale, all_dim),) = [(m, d) for name, m, d in MLA_YARN_CASES if name == case]
+    gain = 1 + 0.1 * all_dim * math.log(40)
+    amplitude = (1 + 0.1 * mscale * math.log(40)) / gain
   model, weights, ids, grid = scaled_precision_fixture(case, seed, dtype, native)
   mask = torch.ones_like(ids)
   assert positions.shape == ids.shape and positions.dtype == torch.long
@@ -3565,10 +3573,18 @@ def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
   def prefix():
     return a.eager_prefix(model, weights, ids, mask, positions, (3, 2, 3), dtype=dtype)
 
+  if mla and model.model.rotary_emb.attention_scaling != amplitude:
+    raise NumericalConflict("prefill.rope.gain: wrong rotary amplitude")
   ideal, history = prefix()
   with monkeypatch.context() as patch:
-    use_llama3_phases(patch, grid.float())
+    observed = record_native_phases(model.model.rotary_emb, patch)
+    use_rounded_phases(patch, grid)
     rounded, repeated = prefix()
+  for step, (pos, (_, phases)) in enumerate(
+    zip(positions[:, :8].split((3, 2, 3), dim=1), observed, strict=True)
+  ):
+    stage = f"decode.{step}" if step else "prefill"
+    check_rotary_angles(stage, case, grid.dtype, pos, phases, grid=grid)
   assert repeated.keys() == history.keys()
   assert all(torch.equal(repeated[k], v) for k, v in history.items())
 
@@ -3576,6 +3592,9 @@ def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
     stage = f"decode.{step}"
     end = start + 1
     prepared = a.prepare_export(case, model, stage, 2, 3, start)
+    rotary = prepared.wrapper.get_submodule("m.model.rotary_emb")
+    if mla and getattr(rotary, "attention_scaling", None) != amplitude:
+      raise NumericalConflict(f"{stage}.rope.gain: wrong rotary amplitude")
     table = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
     assert table.dtype == grid.dtype and torch.equal(table, grid)
     visible = mask[:, :end]
@@ -3596,24 +3615,31 @@ def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
     args = (weights, ids[:, :end], visible, positions[:, :end], start)
     exact = a.reference(*args, include_sdpa=True)
     with monkeypatch.context() as patch:
-      use_llama3_phases(patch, grid.float())
+      use_rounded_phases(patch, grid.float())
       adjusted = a.reference(*args, include_sdpa=True)
     for measurements, expected in ((ideal, exact), (rounded, adjusted)):
-      measurements.update(attention.errors(stage, expected, visible, dtype, 2))
+      measurements.update(attention.errors(stage, expected, visible, dtype, 2, gain=gain))
       for i, (operands, options, _) in enumerate(attention.calls):
         # Reconstruct pre-softmax scores from the SDPA boundary in FP64.
-        # The reference groups four queries over the two original KV heads.
+        # The reference keeps each original KV head, before any GQA repetition.
         q, k = operands[:2]
         scores = (q.double() @ k.double().transpose(-1, -2)) * options["scale"]
-        queries = expected[f"sdpa_{i}.query"].unflatten(1, (2, 2))
-        target = torch.einsum("bngtd,bnsd->bngts", queries, expected[f"key_{i}"])
+        keys = expected[f"expanded_key_{i}" if mla else f"key_{i}"]
+        queries = expected[f"sdpa_{i}.query"].unflatten(1, (keys.size(1), -1))
+        target = torch.einsum("bngtd,bnsd->bngts", queries, keys).flatten(1, 2)
+        target = target * gain**2 / keys.size(-1) ** 0.5
         field = f"{stage}.sdpa_{i}.scores"
-        measurements[field] = a.precision_error(scores, target.flatten(1, 2) / 128**0.5, field)
+        measurements[field] = a.precision_error(scores, target, field)
       for name, tensor in results.items():
         target = expected[name.removeprefix("present_")]
         field = f"{stage}.{name}"
         measurements[field] = a.compare_tokens(field, tensor, target, visible, dtype)
-    attention.check_cache(stage, history, results)
+    if mla:
+      for name, past in history.items():
+        if not torch.equal(results[f"present_{name}"][:, :, :-1], past):
+          raise NumericalConflict(f"{stage}.present_{name}: changed history")
+    else:
+      attention.check_cache(stage, history, results)
     history = {k: results[f"present_{k}"] for k in history}
   return ideal, rounded
 
@@ -3650,7 +3676,9 @@ def test_llama3_scaled_limits(dtype, relative, monkeypatch):
   import math
 
   positions = torch.tensor(LLAMA3_SPARSE).repeat(2, 1)
-  ideal, rounded = llama3_export_measurements(741, positions, dtype, False, monkeypatch)
+  ideal, rounded = scaled_export_measurements(
+    "llama3_scaled", 741, positions, dtype, False, monkeypatch
+  )
   eps = torch.finfo(dtype).eps
   for field, absolute, limit in (
     ("decode.3.sdpa_0.scores", 0.25, 4),
@@ -3686,7 +3714,9 @@ def test_llama3_scaled_limits(dtype, relative, monkeypatch):
 def test_llama3_scaled_handoff(seed, offset, dtype, native, monkeypatch):
   row = LLAMA3_SPARSE if offset == "sparse" else range(offset, offset + 10)
   positions = torch.tensor(row).repeat(2, 1)
-  ideal, rounded = llama3_export_measurements(seed, positions, dtype, native, monkeypatch)
+  ideal, rounded = scaled_export_measurements(
+    "llama3_scaled", seed, positions, dtype, native, monkeypatch
+  )
   check_llama3_measurements(dtype, ideal, rounded)
   for stage in ("decode.3", "decode.4"):
     assert ideal[f"{stage}.sdpa_0.value"] == rounded[f"{stage}.sdpa_0.value"]
@@ -3702,8 +3732,10 @@ def test_llama3_scaled_distance(dtype, native, monkeypatch):
   dense = torch.arange(131062, 131072).repeat(2, 1)
   sparse = torch.tensor(LLAMA3_SPARSE).repeat(2, 1)
   assert torch.equal(dense[:, -2:], sparse[:, -2:])
-  close, _ = llama3_export_measurements(741, dense, dtype, native, monkeypatch)
-  far, adjusted = llama3_export_measurements(741, sparse, dtype, native, monkeypatch)
+  close, _ = scaled_export_measurements("llama3_scaled", 741, dense, dtype, native, monkeypatch)
+  far, adjusted = scaled_export_measurements(
+    "llama3_scaled", 741, sparse, dtype, native, monkeypatch
+  )
   for stage in ("decode.3", "decode.4"):
     assert far[f"{stage}.sdpa_0.query"] == close[f"{stage}.sdpa_0.query"]
     assert far[f"{stage}.sdpa_0.value"] == close[f"{stage}.sdpa_0.value"]
@@ -3755,8 +3787,8 @@ def test_llama3_scaled_handoff_fault(fault, monkeypatch):
   with monkeypatch.context() as patch:
     patch.setattr(a, "replay_program", edit)
     with pytest.raises(NumericalConflict, match=f"decode.4.{message}"):
-      llama3_export_measurements(741, positions, torch.bfloat16, True, patch)
-  llama3_export_measurements(741, positions, torch.bfloat16, True, monkeypatch)
+      scaled_export_measurements("llama3_scaled", 741, positions, torch.bfloat16, True, patch)
+  scaled_export_measurements("llama3_scaled", 741, positions, torch.bfloat16, True, monkeypatch)
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -3842,6 +3874,65 @@ def test_mla_yarn_scaled_grid(case, dtype, native):
   check(grid, attention.phases)
   with pytest.raises(ValueError, match="unsupported SDPA precision"):
     a.check_export(case, 3, (2, 3, 1, 1), dtype=dtype)
+
+
+YARN_SPARSE = (0, 1, 2, 4092, 4093, 4095, 4096, 4097, 163838, 163839)
+
+
+@pytest.mark.parametrize("case", [row[0] for row in MLA_YARN_CASES])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_mla_yarn_scaled_phases(case, dtype, monkeypatch):
+  import attention_numerics as a
+
+  positions = torch.tensor(YARN_SPARSE).repeat(2, 1)
+  ideal, rounded = scaled_export_measurements(case, 751, positions, dtype, False, monkeypatch)
+  ports = a.sdpa_fields(case, (2, 3, 1, 1))
+  assert len(ports) == 67
+  assert (
+    ideal.keys()
+    == rounded.keys()
+    == ports | {f"decode.{step}.sdpa_{i}.scores" for step in (3, 4) for i in range(2)}
+  )
+  for stage in ("decode.3", "decode.4"):
+    for role in ("value", "query_nope", "key_nope"):
+      key = f"{stage}.sdpa_0.{role}"
+      assert ideal[key] == rounded[key]
+    for role in ("query_rope", "key_rope", "scores"):
+      key = f"{stage}.sdpa_0.{role}"
+      assert rounded[key]["relative"] < ideal[key]["relative"]
+
+
+@pytest.mark.parametrize("case", ["mla_complex_yarn_rotary", "mla_rank_pairs_yarn_all"])
+@pytest.mark.parametrize("fault", ["gain", "scale", "kv_latent", "k_rope"])
+def test_mla_yarn_scaled_fault(case, fault, monkeypatch):
+  import attention_numerics as a
+
+  prepare, replay = a.prepare_export, a.replay_program
+
+  def change_gain(*args):
+    prepared = prepare(*args)
+    if args[2] == "decode.4":
+      live = prepared.wrapper.get_submodule("m.model")
+      if fault == "gain":
+        patch.setattr(live.get_submodule("rotary_emb"), "attention_scaling", 1.0)
+      if fault == "scale":
+        patch.setattr(live.get_submodule("layers.1.self_attn"), "scaling", 14**-0.5)
+    return prepared
+
+  def change_cache(prepared, inputs, stage, vocab):
+    outputs = replay(prepared, inputs, stage, vocab)
+    if stage == "decode.4" and fault in ("kv_latent", "k_rope"):
+      outputs[prepared.output_names.index(f"present_{fault}_1")][1, 0, 0, 0] += 1
+    return outputs
+
+  positions = torch.arange(163830, 163840).repeat(2, 1)
+  field = {"gain": "rope.gain", "scale": "sdpa_1.scale"}.get(fault, f"present_{fault}_1")
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "prepare_export", change_gain)
+    patch.setattr(a, "replay_program", change_cache)
+    with pytest.raises(NumericalConflict, match=f"decode.4.{field}"):
+      scaled_export_measurements(case, 751, positions, torch.float16, True, patch)
+  scaled_export_measurements(case, 751, positions, torch.float16, True, monkeypatch)
 
 
 @pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)

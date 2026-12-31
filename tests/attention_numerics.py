@@ -191,6 +191,15 @@ def rotate_complex(x: Tensor, angle: Tensor, pairs: bool) -> Tensor:
   return torch.cat((z.real, z.imag), -1)
 
 
+def scaled_phases(cfg, width: int, positions: Tensor, kind: str):
+  from llm_dag_tracer.verify import _rotary_grid
+
+  _, grid, amplitude = _rotary_grid(
+    cfg.rope_parameters, width, cfg.max_position_embeddings, positions.size(1), kind
+  )
+  return positions[:, None, :, None] * grid, amplitude
+
+
 def grouped_qkv(attn, cfg, x: Tensor, positions: Tensor):
   width = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
   q = project(attn.q_proj, x).unflatten(-1, (cfg.num_attention_heads, width))
@@ -202,10 +211,7 @@ def grouped_qkv(attn, cfg, x: Tensor, positions: Tensor):
   q, k = q.transpose(1, 2), k.transpose(1, 2)
   params = cfg.rope_parameters
   if params["rope_type"] == "llama3":
-    from llm_dag_tracer.verify import _rotary_grid
-
-    _, grid, _ = _rotary_grid(params, width, cfg.max_position_embeddings, positions.size(1), "GQA")
-    angle = positions[:, None, :, None] * grid
+    angle, _ = scaled_phases(cfg, width, positions, "GQA")
     q, k = rotate_complex(q, angle, False), rotate_complex(k, angle, False)
   else:
     theta = params["rope_theta"]
@@ -218,12 +224,7 @@ def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):
   split = cfg.qk_nope_head_dim
   params = cfg.rope_parameters
   if params["rope_type"] == "yarn":
-    from llm_dag_tracer.verify import _rotary_grid
-
-    _, grid, amplitude = _rotary_grid(
-      params, cfg.qk_rope_head_dim, cfg.max_position_embeddings, positions.size(1), "MLA"
-    )
-    angle = positions[:, None, :, None] * grid
+    angle, amplitude = scaled_phases(cfg, cfg.qk_rope_head_dim, positions, "MLA")
   else:
     n = cfg.qk_rope_head_dim // 2
     powers = torch.arange(n, dtype=torch.float64) / n
@@ -755,7 +756,7 @@ class ExportAttention(TorchFunctionMode):
       self.calls.append((args, options, result))
     return result
 
-  def errors(self, stage, expected, mask, dtype, layers):
+  def errors(self, stage, expected, mask, dtype, layers, *, gain=1.0):
     if len(self.calls) < layers:
       raise ValueError(f"{stage}: missing SDPA call")
     if len(self.calls) > layers:
@@ -764,7 +765,7 @@ class ExportAttention(TorchFunctionMode):
     for i, (args, options, result) in enumerate(self.calls):
       name = f"sdpa_{i}"
       width = expected[f"{name}.query"].size(-1)
-      if options.get("scale") != width**-0.5:
+      if options.get("scale") != width**-0.5 * gain * gain:
         raise NumericalConflict(f"{stage}.{name}.scale: unexpected attention scale")
       if len(args) > 4 or options.keys() - {"scale"}:
         raise NumericalConflict(f"{stage}.{name}: unexpected SDPA options")
@@ -824,7 +825,7 @@ class ExportAttention(TorchFunctionMode):
 
 def sdpa_fields(case: str, chunks: tuple[int, ...]) -> set[str]:
   """Required observations for the two-layer fixtures, independent of recorder output."""
-  mla = case in DENSE_MLA or case in ROUTED_MLA
+  mla = case.partition("_yarn")[0] in DENSE_MLA or case in ROUTED_MLA
   cache = ("kv_latent", "k_rope") if mla else ("key", "value")
   operands = ("query_nope", "query_rope", "key_nope", "key_rope") if mla else ("query", "key")
   fields = set()

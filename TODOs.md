@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P758–P762](#p758p762-design-and-acceptance) — **4/5 tasks complete** (T1009–T1013).
 
-[P763](#p763--require-integer-mla-dimensions-and-index-settings) — **0/1 tasks complete** (T1014, before T1013).
+[P763](#p763--require-integer-mla-dimensions-and-index-settings) — **1/1 tasks complete** (T1014, before T1013).
 
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
@@ -7660,6 +7660,6 @@ original layer, including both selector layouts. Verify control
 inputs, isolated edits and restoration in prefill and decode.
 Repeat the affected regressions and public matrix afterwards.
 
-**Progress** — **0/1 engine tasks complete** (T1014). **P0**
+**Progress** — **1/1 engine tasks complete** (T1014). **P0**
 
-- [ ] **T1014** *(TODO)* T1012. Close the observed MLA and V3.2 type checks, preserving both projection paths, neighboring decoders and the public schema.
+- [x] **T1014** *(DONE)* T1012. Close the observed MLA and V3.2 type checks, preserving both projection paths, neighboring decoders and the public schema. — Both builds now reject 21 previously accepted edits. All 28 targeted checks passed. [T1014](calibration/verification.md#t1014-results).

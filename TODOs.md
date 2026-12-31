@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P720](#p720--check-dense-attention-score-scales) — **0/1 tasks complete** (T971).
+[P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
 [P715–P719](#p715p719-design-and-acceptance) — **5/5 tasks complete** (T966–T970).
 
@@ -7078,6 +7078,6 @@ that relation at each original layer. Keep custom multipliers
 such as Granite's outside this rule. Confirm the 22 public
 pairs, check the shared error and restore all altered values.
 
-**Progress** — **0/1 engine tasks complete** (T971). **P0**
+**Progress** — **1/1 engine tasks complete** (T971). **P0**
 
-- [ ] **T971** *(TODO)* T970. Reject shared scale changes for Llama, Qwen2, Qwen3 and Mistral in both modes. Recheck pinned geometry, custom scales and public evidence on both builds.
+- [x] **T971** *(DONE)* T970. Reject shared scale changes for Llama, Qwen2, Qwen3 and Mistral in both modes. Recheck pinned geometry, custom scales and public evidence on both builds. — Both builds rejected 44 shared edits over 22 pins and passed all 5,964 Python IDs. The native rebuild matched T914. [T971](calibration/verification.md#t971-results).

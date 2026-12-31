@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P734–P738](#p734p738-design-and-acceptance) — **2/5 tasks complete** (T985–T989).
+[P734–P738](#p734p738-design-and-acceptance) — **3/5 tasks complete** (T985–T989).
 
 [P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
 
@@ -7291,9 +7291,9 @@ new evidence from the pinned releases.
 
 ## P736 — Compare widely separated keys
 
-**Progress** — **0/1 engine tasks complete** (T987). **P1**
+**Progress** — **1/1 engine tasks complete** (T987). **P1**
 
-- [ ] **T987** *(TODO)* T986. Hold tokens, physical lengths and final positions fixed. Compare dense and sparse histories on the same inputs. Measure per-layer scaled scores and logits, check masks and reject single-row interventions.
+- [x] **T987** *(DONE)* T986. Hold tokens, physical lengths and final positions fixed. Compare dense and sparse histories on the same inputs. Measure per-layer scaled scores and logits, check masks and reject single-row interventions. — Both builds reproduced 4,896 measurements and passed 20 selected tests. [T987](calibration/verification.md#t987-results).
 
 ## P737 — Validate scaled export bounds
 

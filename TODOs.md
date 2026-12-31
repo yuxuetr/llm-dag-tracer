@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P684–P688](#p684p688-design-and-acceptance) — **1/5 tasks complete** (T935–T939).
+[P684–P688](#p684p688-design-and-acceptance) — **2/5 tasks complete** (T935–T939).
 
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
@@ -6651,9 +6651,9 @@ Record any changed selections or holdout failures without retuning.
 
 ## P685 — Trace actual batched expert consumption
 
-**Progress** — **0/1 engine tasks complete** (T936). **P0**
+**Progress** — **1/1 engine tasks complete** (T936). **P0**
 
-- [ ] **T936** *(TODO)* T935. Observe final top-k, both matrix selections, batched products and applied weights. Require aligned experts and compare the live route with FP64. Reject missing and duplicate observations.
+- [x] **T936** *(DONE)* T935. Observe final top-k, both matrix selections, batched products and applied weights. Require aligned experts and compare the live route with FP64. Reject missing and duplicate observations. — Four live block exports per build verified both projections, scales and 40 missing or duplicate controls. [T936](calibration/verification.md#t936-results).
 
 ## P686 — Calibrate routed MLA exports
 

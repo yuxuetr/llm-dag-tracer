@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P728–P732](#p728p732-design-and-acceptance) — **4/5 tasks complete** (T979–T983).
+[P728–P732](#p728p732-design-and-acceptance) — **5/5 tasks complete** (T979–T983).
 
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
@@ -7226,6 +7226,6 @@ current protocol, offline inputs and public denominators.
 
 ## P732 — Reconcile the high-offset checks
 
-**Progress** — **0/1 engine tasks complete** (T983). **P1**
+**Progress** — **1/1 engine tasks complete** (T983). **P1**
 
-- [ ] **T983** *(TODO)* T982. Rebuild the native evidence, compare both saved numerical reports, reconcile both test collections and document the limits, outstanding fields and next priorities.
+- [x] **T983** *(DONE)* T982. Rebuild the native evidence, compare both saved numerical reports, reconcile both test collections and document the limits, outstanding fields and next priorities. — Both builds passed 6,081 Python and 93 Rust tests and reproduced the three baselines. [T983](calibration/verification.md#t983-results).

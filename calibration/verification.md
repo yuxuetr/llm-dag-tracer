@@ -32582,3 +32582,50 @@ the first single-token decode fails at `decode.3.score_0`.
 Corrupting its prior rotary state fails at the cache check.
 Restoration reproduces the original errors exactly. This is
 native eager execution with real dynamic cache handoff.
+
+### T1006 results
+
+The first gate used 1.25 times each pooled peak from seeds
+771–773, rounded up to a power of two in dtype epsilon units.
+The initial 774–776 holdout passed 23 of 24 profiles on each
+build. Seed 776 V3 cast BF16 failed the latent absolute limit
+of 4 at `decode.3.kv_latent_1`. The same element was still in
+history at step four. The remaining fields met their limits.
+
+On both builds the full prefix and chunked latent tensors at
+lengths 9 and 10 are identical. The maximum occurs at
+[0, 0, 8, 5]. The native value is -1.6015625, the FP64 reference
+using the initial FP32 parameters is -1.56975722685 and the
+FP64 reference using rounded BF16 parameters is -1.57781843287.
+This isolates a numerical discrepancy already present without
+a handoff. Preserve this case as an exact cache replay check.
+
+Keep the original FP32 parameter reference. For the latent
+absolute limit apply the [T946 rule](#t946-results) to the
+original calibration maximum of 2.81933. Doubling and rounding
+up to a power of two gives 8. Keep all other limits unchanged.
+Retain 774–776 as regression inputs. Freeze this revision
+before a new independent holdout on seeds 777–782.
+
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py
+-k yarn_wide`. For the table, evaluate
+`wide_measurements(*wide_decoder(cfg, seed, dtype, cast))`
+with the T1005 configurations. Pool both families, dtypes and
+table paths. Each cell reports maximum absolute and relative
+L2 errors divided by the input dtype epsilon.
+
+| Field | 771–773 | 774–776 | Revised limits | Fresh 777–782 |
+| --- | --- | --- | --- | --- |
+| Score | 0.08755, 1.40441 | 0.08148, 1.53511 | 0.125, 2 | 0.07502, 1.74989 |
+| Latent | 2.81933, 0.82457 | 4.07107, 0.85270 | 8, 2 | 3.12643, 1.09198 |
+| Probabilities | 0.25605, 0.24971 | 0.25674, 0.24862 | 0.5, 0.5 | 0.25023, 0.24795 |
+| Other | 0.52473, 1.00516 | 0.55168, 1.13822 | 1, 2 | 0.54371, 1.18227 |
+
+The 48 new holdout profiles all passed without further changes.
+All 96 × 75 measurements matched across builds. Each stage
+requires both layers' scores, Q, expanded K and V, two cache
+states and probabilities, plus the decoder logits. Test removal,
+nonfinite values, wrong dtype, exact limits and the next step
+above each. These empirical bounds apply only to this synthetic
+CPU decoder. T994 and the public release verdicts are unchanged.

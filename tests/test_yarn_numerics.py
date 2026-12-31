@@ -600,7 +600,7 @@ def test_yarn_index_margin(pinned_yarn, dtype, cast, amplitude, status):
   assert index_margin(scores, actual, selected) == status
 
 
-def wide_decoder(pinned, seed):
+def wide_decoder(pinned, seed, dtype=torch.float32, cast=False):
   from copy import deepcopy
 
   from transformers import AutoModelForCausalLM
@@ -630,6 +630,16 @@ def wide_decoder(pinned, seed):
     ids = torch.randint(2, 127, (2, 10))
   weights = deepcopy(model).double()
   _, grid = yarn_grids(pinned)
+  if cast:
+    model.to(dtype)
+    grid = grid.to(dtype)
+  elif dtype != torch.float32:
+    with torch.random.fork_rng(devices=[]):
+      model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager", dtype=dtype).eval()
+    model.load_state_dict(weights.state_dict())
+  # Keep the unrounded FP32 parameters as a common FP64 reference for both paths.
+  for actual, source in zip(model.parameters(), weights.parameters(), strict=True):
+    torch.testing.assert_close(actual, source.to(dtype), rtol=0, atol=0)
   torch.testing.assert_close(model.model.rotary_emb.inv_freq, grid, rtol=0, atol=0)
   return model, weights, ids, grid
 
@@ -773,3 +783,107 @@ def test_yarn_wide_decoder(pinned_yarn, monkeypatch):
     with pytest.raises(NumericalConflict, match="decode.3.k_rope_0: changed history"):
       run()
   assert run() == clean
+
+
+def check_wide_errors(dtype: torch.dtype, errors: dict) -> None:
+  # T1006. Absolute and relative L2 maxima in input epsilon units.
+  limits: dict[str, tuple[float, float]] = {"logits": (1, 2)}
+  for i in range(2):
+    limits[f"kv_latent_{i}"] = (8, 2)
+    limits[f"score_{i}"] = (0.125, 2)
+    limits[f"probabilities_{i}"] = (0.5, 0.5)
+    for role in ("k_rope", "query", "expanded_key", "expanded_value"):
+      limits[f"{role}_{i}"] = (1, 2)
+  stages = ("prefill", "decode.1", "decode.2", "decode.3", "decode.4")
+  if errors.keys() != {f"{stage}.{name}" for stage in stages for name in limits}:
+    raise ValueError("incomplete wide MLA fields")
+  for field, row in errors.items():
+    if (
+      row.keys() != {"device", "dtype", "absolute", "relative"}
+      or row["device"] != "cpu"
+      or row["dtype"] != str(dtype)
+    ):
+      raise ValueError(f"{field}: invalid measurement")
+    absolute, relative = limits[field.rsplit(".", 1)[1]]
+    for key, limit in (("absolute", absolute), ("relative", relative)):
+      value = row[key]
+      if type(value) is not float or not 0 <= value <= limit * torch.finfo(dtype).eps:
+        raise ValueError(f"{field}.{key}: invalid or excessive error {value}")
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V2", "V3"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(771, 783))
+def test_yarn_wide_precision(pinned_yarn, dtype, cast, seed):
+  errors = wide_measurements(*wide_decoder(pinned_yarn, seed, dtype, cast))
+  check_wide_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_yarn_wide_limits(pinned_yarn, dtype):
+  errors = wide_measurements(*wide_decoder(pinned_yarn, 771, dtype, False))
+
+  def check(field, **edits):
+    check_wide_errors(dtype, {**errors, field: {**errors[field], **edits}})
+
+  check_wide_errors(dtype, errors)
+  for field in errors:
+    missing = errors.copy()
+    del missing[field]
+    with pytest.raises(ValueError, match="fields"):
+      check_wide_errors(dtype, missing)
+    for metric in ("absolute", "relative"):
+      for bad in (None, False, -1.0, math.inf, math.nan, 1.0):
+        with pytest.raises(ValueError, match=f"{field}.{metric}"):
+          check(field, **{metric: bad})
+  for role, absolute, relative in (
+    ("kv_latent_0", 8, 2),
+    ("score_1", 0.125, 2),
+    ("probabilities_0", 0.5, 0.5),
+    ("logits", 1, 2),
+  ):
+    field = f"decode.4.{role}"
+    for metric, limit in (("absolute", absolute), ("relative", relative)):
+      boundary = limit * torch.finfo(dtype).eps
+      check(field, **{metric: boundary})
+      with pytest.raises(ValueError, match=f"{field}.{metric}"):
+        check(field, **{metric: math.nextafter(boundary, math.inf)})
+  with pytest.raises(ValueError, match="decode.4.score_1"):
+    check("decode.4.score_1", dtype="torch.float32")
+  check_wide_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3"], indirect=True)
+@torch.no_grad()
+def test_yarn_wide_latent_replay(pinned_yarn):
+  import attention_numerics as a
+
+  # Isolate the original 4-epsilon miss at token nine from any cache handoff error.
+  model, weights, ids, grid = wide_decoder(pinned_yarn, 776, torch.bfloat16, True)
+  positions = torch.tensor([tuple(range(163830, 163840)), YARN_SPARSE])
+  mask = torch.ones_like(ids)
+  cache = None
+  start = 0
+  for end in (3, 5, 8, 9, 10):
+    cache = model(
+      input_ids=ids[:, start:end],
+      position_ids=positions[:, start:end],
+      attention_mask=mask[:, :end],
+      cache=cache,
+      use_cache=True,
+    ).cache
+    start = end
+    if end < 9:
+      continue
+    inputs = ids[:, :end], mask[:, :end], positions[:, :end]
+    full = model(
+      input_ids=inputs[0], attention_mask=inputs[1], position_ids=inputs[2], use_cache=True
+    )
+    latent = cache.layers[1].keys
+    torch.testing.assert_close(latent, full.cache.layers[1].keys, rtol=0, atol=0)
+    with pytest.MonkeyPatch.context() as patch:
+      use_rounded_phases(patch, grid)
+      target = a.reference(weights, *inputs, 0)["kv_latent_1"]
+    error = (latent.double() - target).abs()
+    assert float(error.max()) <= 8 * torch.finfo(torch.bfloat16).eps

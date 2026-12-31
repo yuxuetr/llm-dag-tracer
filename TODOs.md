@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P721–P725](#p721p725-design-and-acceptance) — **2/5 tasks complete** (T972–T976).
+[P721–P725](#p721p725-design-and-acceptance) — **3/5 tasks complete** (T972–T976).
 
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
@@ -7122,9 +7122,9 @@ new evidence directly supports changing them.
 
 ## P723 — Check Llama 3 grouped numerics
 
-**Progress** — **0/1 engine tasks complete** (T974). **P1**
+**Progress** — **1/1 engine tasks complete** (T974). **P1**
 
-- [ ] **T974** *(TODO)* T973. Model the width-128 three-band grid in the grouped reference. Verify short native and exported requests, cache handoff, probabilities and logits. Reject missing interpolation without changing default fixtures.
+- [x] **T974** *(DONE)* T973. Model the width-128 three-band grid in the grouped reference. Verify short native and exported requests, cache handoff, probabilities and logits. Reject missing interpolation without changing default fixtures. — Both builds passed 63 comparisons. All six missing interpolation controls failed at the first key. [T974](calibration/verification.md#t974-results).
 
 ## P724 — Observe Llama 3 phase inputs
 

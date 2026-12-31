@@ -1842,6 +1842,12 @@ of the compressed history. The limits apply only to these synthetic
 CPU requests. Internal accumulation precision remains unknown.
 The default 74-profile report covers FP32 only.
 
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_yarn`
+for separate [DeepSeek V2 and V3 YaRN checks](calibration/verification.md#t969-results).
+They compare short FP32 runs against full-prefix FP64 calculations
+and check the four frequency bands and both exported score scales.
+These tiny fixtures do not measure long-context accuracy.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

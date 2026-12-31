@@ -3159,6 +3159,75 @@ def test_native_sdpa_precision_positions(case, dtype, monkeypatch):
   check()
 
 
+@pytest.mark.parametrize("case", ["mla_complex_yarn", "mla_rank_pairs_yarn"])
+@torch.no_grad()
+def test_mla_yarn_native(case, monkeypatch):
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 7, 2, 721)
+  monkeypatch.setattr(a, "fixture", lambda *_: (model, ids))
+
+  # The reference is cloned after each edit. It must be independent of both values.
+  def run():
+    return a.check_decoder(case, 7)
+
+  clean = run()
+  assert len(clean) == 33 and max(clean.values()) < 1e-5
+  attn = model.model.layers[0].self_attn
+  with monkeypatch.context() as patch:
+    patch.setattr(attn, "scaling", 14**-0.5)
+    with pytest.raises(NumericalConflict, match="prefill.probabilities_0"):
+      run()
+  assert run() == clean
+  rotary = model.model.rotary_emb
+  # Remove only the interpolation in the third band.
+  original = rotary.inv_freq[2].clone()
+  try:
+    rotary.inv_freq[2] = 0.01
+    with pytest.raises(NumericalConflict, match="prefill.k_rope_0"):
+      run()
+  finally:
+    rotary.inv_freq[2] = original
+  assert run() == clean
+
+
+@pytest.mark.parametrize("case", ["mla_complex_yarn", "mla_rank_pairs_yarn"])
+@pytest.mark.parametrize("native", [False, True])
+@torch.no_grad()
+def test_mla_yarn_export(case, native, monkeypatch):
+  import math
+
+  from attention_numerics import check_export
+
+  v2 = case == "mla_complex_yarn"
+  # Truncated correction bounds 1 and 3 leave exactly one interpolated band.
+  grid = torch.tensor([1.0, 0.1, (0.01 + 0.01 / 40) / 2, 0.001 / 40])
+  if not v2:
+    grid = grid.repeat(2)
+  gain = 1 + (0.707 if v2 else 1.0) * math.log(40) / 10
+  stages = []
+  for ep, (stage, names, inputs) in precision_exports(case, torch.float32, native, monkeypatch):
+    stages.append(stage)
+    module = ep.module()
+    with RotaryAttention() as attention:
+      module(*(inputs[name] for name in names))
+    assert len(attention.calls) == 2
+    for _, kwargs, _ in attention.calls:
+      assert kwargs["scale"] == pytest.approx(gain**2 / math.sqrt(14), rel=1e-14)
+    if stage == "prefill":
+      pos = torch.arange(7)[None, :]
+    else:
+      length = inputs["attention_mask"].size(1)
+      pos = torch.tensor([[length - 1], [length - 1]] if native else [[length], [length + 3]])
+      assert torch.equal(inputs["position_ids"], pos)
+    assert sorted(name for name, _ in attention.phases) == (["polar"] if v2 else ["cos", "sin"])
+    for _, angle in attention.phases:
+      torch.testing.assert_close(angle, pos[..., None] * grid, rtol=2e-7, atol=0)
+  assert stages == (["decode.3", "decode.4"] if native else ["prefill", "decode.1", "decode.2"])
+  with pytest.raises(ValueError, match="unsupported"):
+    check_export(case, 7, dtype=torch.bfloat16)
+
+
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])

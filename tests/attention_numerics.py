@@ -57,6 +57,9 @@ SDPA_LIMITS = {
 
 
 def config(case: str):
+  yarn = case in ("mla_complex_yarn", "mla_rank_pairs_yarn")
+  if yarn:
+    case = case.removesuffix("_yarn")
   if case in PADDED:
     case = case.removesuffix("_padded")
   options: dict = {"num_key_value_heads": 2, "head_dim": 16}
@@ -101,6 +104,18 @@ def config(case: str):
       case = "deepseek_v3"
   elif case not in ("llama", "qwen3"):
     raise ValueError(f"Unsupported decoder fixture {case}")
+  rope = {"rope_type": "default", "rope_theta": 4096.0}
+  if yarn:
+    gain = 0.707 if case == "deepseek_v2" else 1.0
+    options["max_position_embeddings"] = 163840
+    rope = {
+      "rope_type": "yarn",
+      "rope_theta": 10000.0,
+      "factor": 40.0,
+      "original_max_position_embeddings": 4096,
+      "mscale": gain,
+      "mscale_all_dim": gain,
+    }
   return AutoConfig.for_model(
     case,
     vocab_size=128,
@@ -108,7 +123,7 @@ def config(case: str):
     intermediate_size=96,
     num_hidden_layers=2,
     num_attention_heads=4,
-    rope_parameters={"rope_type": "default", "rope_theta": 4096.0},
+    rope_parameters=rope,
     **options,
   )
 
@@ -151,10 +166,14 @@ def layout(case: str, ids: Tensor):
   return mask, positions
 
 
-def rotate(x: Tensor, positions: Tensor, theta: float, pairs: bool = False) -> Tensor:
+def rotate(x: Tensor, positions: Tensor, theta: float) -> Tensor:
+  n = x.size(-1) // 2
+  powers = torch.arange(n, dtype=torch.float64) / n
+  return rotate_complex(x, positions[:, None, :, None] / theta**powers, False)
+
+
+def rotate_complex(x: Tensor, angle: Tensor, pairs: bool) -> Tensor:
   real, imag = (x[..., ::2], x[..., 1::2]) if pairs else x.chunk(2, dim=-1)
-  powers = torch.arange(real.size(-1), dtype=torch.float64) / real.size(-1)
-  angle = positions[:, None, :, None] / theta**powers
   z = torch.complex(real, imag) * torch.polar(torch.ones_like(angle), angle)
   return torch.cat((z.real, z.imag), -1)
 
@@ -178,16 +197,26 @@ def grouped_qkv(attn, cfg, x: Tensor, positions: Tensor):
 def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):
   heads = cfg.num_attention_heads
   split = cfg.qk_nope_head_dim
-  theta = cfg.rope_parameters["rope_theta"]
+  params = cfg.rope_parameters
+  if params["rope_type"] == "yarn":
+    from llm_dag_tracer.verify import _rotary_grid
+
+    _, grid, amplitude = _rotary_grid(
+      params, cfg.qk_rope_head_dim, cfg.max_position_embeddings, positions.size(1), "MLA"
+    )
+    angle = positions[:, None, :, None] * grid
+  else:
+    n = cfg.qk_rope_head_dim // 2
+    powers = torch.arange(n, dtype=torch.float64) / n
+    angle = positions[:, None, :, None] / params["rope_theta"] ** powers
+    amplitude = 1.0
 
   def rotary(coords):
     if cfg.model_type == "deepseek_v3":
-      return rotate(coords, positions, theta, cfg.rope_interleave)
+      return rotate_complex(coords, angle, cfg.rope_interleave) * amplitude
     # V2 preserves adjacent real/imaginary pairs. Use real arithmetic for the reference.
     even, odd = coords[..., ::2], coords[..., 1::2]
-    powers = torch.arange(even.size(-1), dtype=torch.float64) / even.size(-1)
-    angle = positions[:, None, :, None] / theta**powers
-    cos, sin = angle.cos(), angle.sin()
+    cos, sin = angle.cos() * amplitude, angle.sin() * amplitude
     return torch.stack((even * cos - odd * sin, even * sin + odd * cos), -1).flatten(-2)
 
   if cfg.q_lora_rank is None:
@@ -290,6 +319,12 @@ def reference(
   index = torch.arange(ids.size(1))
   age = index[:, None] - index
   causal = (age >= 0) & mask[:, None, None, None, :].bool()
+  mla = cfg.model_type in ("deepseek_v2", "deepseek_v3")
+  # YaRN stretches the complete MLA score, including the non-rotary coordinates.
+  score_gain = 1.0
+  if mla and cfg.rope_parameters["rope_type"] == "yarn":
+    params = cfg.rope_parameters
+    score_gain = (1 + params["mscale_all_dim"] * math.log(params["factor"]) / 10) ** 2
   expected = {}
   for i, layer in enumerate(model.model.layers):
     attn = layer.self_attn
@@ -298,7 +333,7 @@ def reference(
     allowed = causal & (age < cfg.sliding_window) if sliding else causal
     # During decode the current token joins the retained window before eviction.
     keep = 1 - cfg.sliding_window if sliding else 0
-    if cfg.model_type in ("deepseek_v2", "deepseek_v3"):
+    if mla:
       q, k, v, latent, shared = latent_qkv(attn, cfg, x, positions)
       expected[f"kv_latent_{i}"] = latent
       expected[f"k_rope_{i}"] = shared
@@ -310,7 +345,8 @@ def reference(
       expected[f"value_{i}"] = v[:, :, keep:]
     if include_queries:
       expected[f"query_{i}"] = q[:, :, start:]
-    output, probs = attend(q, k, v, allowed)
+    score_query = q if score_gain == 1.0 else q * score_gain
+    output, probs = attend(score_query, k, v, allowed)
     first = max(0, start + keep) if sliding else 0
     expected[f"probabilities_{i}"] = probs[:, :, start:, first:]
     if include_sdpa:

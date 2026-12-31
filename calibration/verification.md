@@ -31050,3 +31050,42 @@ one prefill phase observation and changing a final frequency
 channel in decode.1 failed at the expected sites on every
 fixture. Clean replays matched. Count these chunks separately
 from the 140 default exports.
+
+### T969 results
+
+Use the [T946 environments](#t946-results) with seed 721 and
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_yarn`.
+The initial six cases were unsupported. With only the two new
+configurations, the unscaled reference missed prefill logits
+by up to 0.00204 and rotary keys by up to 0.00956.
+
+Use dense V2 complex rotation and V3 interleaved pairs with
+query rank 20 on V3. Keep the [T966 gains](#t966-results)
+and original context 4096. The small Q/K head width is 14,
+including eight rotary channels. With base 10000 and default
+fast and slow rotation counts 32 and 1, round the correction
+bounds outward to indices 1 and 3. The four frequencies are
+1, 0.1, 0.005125 and 0.000025. Only the third interpolates.
+Check the exported FP32 phase inputs against these values at
+relative tolerance 2e-7 and zero absolute tolerance. Check the
+score scale separately in both layers of all ten exports.
+
+The full-prefix reference uses the independent FP64 frequency
+grid and applies the squared gain to the query for scoring.
+It never reads the framework frequency buffer or score scale.
+Replacing the third band with 0.01 failed at prefill.k_rope_0.
+Removing only the score gain failed at prefill.probabilities_0.
+Both clean replays matched. All six tests passed on both builds.
+
+| FP32 path | Comparisons per fixture | V2 max absolute error | V3 max absolute error |
+| --- | ---: | ---: | ---: |
+| Native 7 + 1 + 1 | 33 | 6.981e-7 | 6.604e-7 |
+| Direct export 7 + 1 + 1 | 11 | 3.070e-7 | 3.833e-7 |
+| Native 3 + 2 + 3 then two exports | 43 | 7.306e-7 | 5.452e-7 |
+
+Both builds matched on 174 comparisons. Include the native
+probabilities, expanded and compressed caches, exported cache
+outputs and logits where available. The direct prefill returns
+only logits. These two synthetic fixtures do not enter the
+FP32 or reduced precision reports. They do not evaluate V3.2
+numerics, trained checkpoints or full-length contexts.

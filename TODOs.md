@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P659–P663](#p659p663-design-and-acceptance) — **2/5 tasks complete** (T910–T914).
+[P659–P663](#p659p663-design-and-acceptance) — **3/5 tasks complete** (T910–T914).
 
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
@@ -6313,9 +6313,9 @@ protocols and never promote fields from unchanged counters alone.
 
 ## P661 — Verify the SDPA mask from request geometry
 
-**Progress** — **0/1 engine tasks complete** (T912). **P0**
+**Progress** — **1/1 engine tasks complete** (T912). **P0**
 
-- [ ] **T912** *(TODO)* T911. Verify causal and sliding visibility, padding input and the mask consumed by SDPA. Reject changed bounds, substituted masks and missing evidence in both modes. Test a window smaller than the prefix.
+- [x] **T912** *(DONE)* T911. Verify causal and sliding visibility, padding input and the mask consumed by SDPA. Reject changed bounds, substituted masks and missing evidence in both modes. Test a window smaller than the prefix. — Each build passed 109 checks, including 46 mask edits and restoration. [T912](calibration/verification.md#t912-results).
 
 ## P662 — Extend the measured checks to dense Qwen3
 

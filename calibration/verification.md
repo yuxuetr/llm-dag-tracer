@@ -29482,3 +29482,32 @@ builds passed 114 tests, including 189 Llama holdout comparisons
 (54 new queries). The first-layer Q and V checks each caught all
 27 affected stages. On all nine BF16 stages with Q erased, all four
 cache checks and logits still passed. All restored reports matched.
+
+### T922 results
+
+Run the [T916 command](#t916-results) and the T919 audit. The three
+padded cases use explicit rotary positions and a separate copy of the
+live mask. Unflatten the query batch and head axes before comparison.
+Check the physical dimensions first. Then select valid tokens using
+the matching suffix of the mask for logits, queries and each layer's
+cache. Qwen2 also retains the T915 nonzero initialization.
+
+The 60 new tests failed before the change. Both builds then passed
+all 436 attention tests, full Pyright and Ruff. Both repeated the
+74-profile reports and all 1,539 original T717 measurements. The
+[limits committed in fd756fb](../TODOs.md#p670p671-design-and-acceptance)
+held for all 567 new observations on seeds 720–722. The 81 stages
+for each of Q, K and V erasure all failed the corresponding direct
+check. Across padded Qwen2 and Mistral the BF16 cache and logits
+alone missed all 18 stages with Q erased. Exposing a masked key
+changed valid logits in all three fixtures. Dropping even one
+physical key slot raised a conflict before filtering.
+
+**Remaining precision gap.** On both builds, double the first layer's
+`self_attn.scaling` at construction in the T916 protocol on seeds
+717–719. The reference uses head width independently. Despite this
+change, all 63 BF16 tensors per family passed on Llama, Qwen2 and
+Mistral. Qwen3 failed all nine stages. For each clean dense fixture on
+seed 717 the input of FP32 softmax at visible positions exactly
+matched the observed batched score product multiplied by the inverse
+square root of the width in the requested dtype.

@@ -1548,20 +1548,41 @@ def test_duplicate_expert_work(monkeypatch, branch):
     a.check_decoder("moe", 7)
 
 
-@pytest.mark.parametrize("case", ["llama", "moe", "bamba", "qwen2", "mistral", "qwen3"])
+@pytest.mark.parametrize(
+  "case",
+  [
+    "llama",
+    "moe",
+    "bamba",
+    "qwen2",
+    "mistral",
+    "qwen3",
+    "qwen2_padded",
+    "mistral_padded",
+    "qwen3_window",
+  ],
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
 def test_causal_precision(case, dtype, seed):
   from attention_numerics import causal_precision
 
   report = causal_precision(case, seed, dtype)
-  assert report["positions"] == [[[0, 1, 2, 3]] * 2, [[4]] * 2, [[5]] * 2]
+  padded = case in ("qwen2_padded", "mistral_padded", "qwen3_window")
+  if padded:
+    other = [10, 11, 11, 12] if case == "qwen3_window" else [10, 11, 12, 12]
+    assert report["positions"] == [[[2, 3, 4, 5], other], [[6], [13]], [[7], [14]]]
+  else:
+    assert report["positions"] == [[[0, 1, 2, 3]] * 2, [[4]] * 2, [[5]] * 2]
   # Frozen from the 717–719 maxima before measuring 720–722.
   limits = {
     "llama": {torch.float32: (4, 4), torch.bfloat16: (2, 2), torch.float16: (1, 2)},
     "qwen2": {torch.float32: (4, 4), torch.bfloat16: (2, 2), torch.float16: (1, 2)},
     "mistral": {torch.float32: (4, 4), torch.bfloat16: (1, 2), torch.float16: (1, 2)},
     "qwen3": {torch.float32: (16, 4), torch.bfloat16: (8, 2), torch.float16: (8, 2)},
+    "qwen2_padded": {torch.float32: (2, 4), torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+    "mistral_padded": {torch.float32: (4, 4), torch.bfloat16: (1, 2), torch.float16: (1, 2)},
+    "qwen3_window": {torch.float32: (16, 4), torch.bfloat16: (8, 2), torch.float16: (8, 4)},
     "moe": {torch.float32: (16, 4), torch.bfloat16: (4, 2), torch.float16: (8, 2)},
     "bamba": {torch.float32: (8, 16), torch.bfloat16: (4, 4), torch.float16: (4, 4)},
   }
@@ -1572,7 +1593,7 @@ def test_causal_precision(case, dtype, seed):
     return row["absolute"] <= absolute * eps and row["relative"] <= relative * eps
 
   rows = report["errors"]
-  dense = case in ("llama", "qwen2", "mistral", "qwen3")
+  dense = padded or case in ("llama", "qwen2", "mistral", "qwen3")
   if dense:
     assert set(rows) == {
       f"{stage}.{field}"
@@ -1590,7 +1611,7 @@ def test_causal_precision(case, dtype, seed):
       assert observed[op] == ["torch.float32"]
     assert set(observed["mm"]) == ({str(dtype), "torch.float32"} if case == "moe" else {str(dtype)})
     assert str(dtype) in observed["bmm"]
-    if case == "qwen2":
+    if case in ("qwen2", "qwen2_padded"):
       assert observed["addmm"] == [str(dtype)]
   if seed >= 720:
     changed = causal_precision(case, seed, dtype, erase=True)["errors"]
@@ -1598,7 +1619,9 @@ def test_causal_precision(case, dtype, seed):
     for step in ("prefill", "decode.1", "decode.2"):
       assert not within(changed[f"{step}.{cache}"])
     # The final logits miss these BF16 erasures even though every key check fails.
-    missed = case in ("llama", "qwen2", "mistral") and dtype == torch.bfloat16
+    missed = (
+      case.removesuffix("_padded") in ("llama", "qwen2", "mistral") and dtype == torch.bfloat16
+    )
     assert within(changed["decode.2.logits"]) == missed
     if dense:
       for field in ("query", "value"):
@@ -1612,6 +1635,44 @@ def test_causal_precision(case, dtype, seed):
               for name in ("key_0", "value_0", "key_1", "value_1", "logits")
             )
     assert report == causal_precision(case, seed, dtype)
+
+
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded", "qwen3_window"])
+@pytest.mark.parametrize("fault", ["mask", "length"])
+def test_causal_precision_padding(case, fault, monkeypatch):
+  from attention_numerics import causal_precision
+  from transformers import MistralForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM
+
+  cls = {
+    "qwen2_padded": Qwen2ForCausalLM,
+    "mistral_padded": MistralForCausalLM,
+    "qwen3_window": Qwen3ForCausalLM,
+  }[case]
+  forward = cls.forward
+  clean = causal_precision(case, 717, torch.float32)
+
+  def change(module, *args, **kwargs):
+    mask = kwargs["attention_mask"]
+    gap = 2 if case == "qwen3_window" else 3
+    assert (mask == 0).nonzero().tolist() == [[0, 0], [1, gap]]
+    if mask.size(1) == 5 and fault == "mask":
+      mask[1, gap] = 1
+    out = forward(module, *args, **kwargs)
+    if mask.size(1) == 5 and fault == "length":
+      layer = out.cache.layers[0]
+      layer.keys = layer.keys[:, :, 1:]
+    return out
+
+  with monkeypatch.context() as patch:
+    patch.setattr(cls, "forward", change)
+    if fault == "length":
+      with pytest.raises(NumericalConflict, match="decode.1.key_0"):
+        causal_precision(case, 717, torch.float32)
+    else:
+      changed = causal_precision(case, 717, torch.float32)["errors"]
+      assert changed["decode.1.logits"]["absolute"] > 1e-4
+      assert changed["decode.1.key_0"] == clean["errors"]["decode.1.key_0"]
+  assert causal_precision(case, 717, torch.float32) == clean
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "shift"])

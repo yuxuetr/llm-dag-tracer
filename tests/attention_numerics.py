@@ -266,7 +266,7 @@ def reference(
     else:
       q, k, v = grouped_qkv(attn, cfg, x, positions)
       if include_queries:
-        expected[f"query_{i}"] = q[:, :, start:].flatten(0, 1)
+        expected[f"query_{i}"] = q[:, :, start:]
       expected[f"key_{i}"] = k[:, :, keep:]
       expected[f"value_{i}"] = v[:, :, keep:]
     output, probs = attend(q, k, v, allowed)
@@ -284,11 +284,17 @@ def reference(
   return expected
 
 
+def valid_tokens(field: str, actual: Tensor, target: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
+  if actual.shape != target.shape:
+    raise NumericalConflict(f"{field}: expected {tuple(target.shape)}, got {tuple(actual.shape)}")
+  # A retained window occupies the physical suffix, including any masked slots.
+  valid = mask[:, -target.size(-2) :].bool()
+  return actual.movedim(-2, 1)[valid], target.movedim(-2, 1)[valid]
+
+
 def compare_tokens(field: str, actual: Tensor | None, target: Tensor, mask: Tensor) -> float:
-  if isinstance(actual, Tensor) and actual.shape == target.shape:
-    valid = mask[:, -target.size(-2) :].bool()
-    actual = actual.movedim(-2, 1)[valid]
-    target = target.movedim(-2, 1)[valid]
+  if isinstance(actual, Tensor):
+    actual, target = valid_tokens(field, actual, target, mask)
   dtype = torch.long if target.dtype == torch.long else torch.float32
   return compare(field, actual, target, dtype)
 
@@ -819,7 +825,8 @@ def causal_precision(
   from recurrent_numerics import native_states, tiny_config
   from torch.utils._python_dispatch import TorchDispatchMode
 
-  check_queries = case in ("llama", "qwen2", "mistral", "qwen3")
+  padded = case == "qwen3_window" or case in PADDED
+  check_queries = padded or case in ("llama", "qwen2", "mistral", "qwen3")
   score_inputs: list[Tensor] = []
 
   class Observe(TorchDispatchMode):
@@ -843,7 +850,7 @@ def causal_precision(
       raise ValueError(f"{stage}.{name}: missing score product")
     if len(score_inputs) != 1 or name in observed:
       raise NumericalConflict(f"{stage}.{name}: duplicate score product")
-    observed[name] = score_inputs.pop()
+    observed[name] = score_inputs.pop().unflatten(0, (ids.size(0), -1))
 
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(seed)
@@ -851,7 +858,7 @@ def causal_precision(
     if case == "moe":
       cfg._experts_implementation = "eager"
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval().float()
-    if case == "qwen2":
+    if model.config.model_type == "qwen2":
       randomize_qwen2_bias(model)
     if case == "moe":
       # Guarantee an unambiguous selection across precision changes.
@@ -913,6 +920,8 @@ def causal_precision(
         if case == "moe":
           observe_mixture(hooks, model.model.layers[1].mlp, tokens, observed)
         supplied = {} if implicit else {"position_ids": pos[:, start:end].clone()}
+        if padded:
+          supplied["attention_mask"] = mask[:, :end].clone()
         out = model(input_ids=tokens, cache=cache, use_cache=True, **supplied)
       if case == "moe":
         assert torch.equal(observed["dispatch"], terms["expert_ids_1"].flatten(0, 1))
@@ -934,6 +943,8 @@ def causal_precision(
         value = actual.get(key)
         if value is None:
           raise ValueError(f"{stage}.{key}: missing measurement")
+        if padded:
+          value, target = valid_tokens(f"{stage}.{key}", value, target, mask[:, :end])
         rows[f"{stage}.{key}"] = precision_error(value, target)
   return {"errors": rows, "operators": operators, "positions": positions}
 

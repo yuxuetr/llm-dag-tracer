@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P679–P683](#p679p683-design-and-acceptance) — **1/5 tasks complete** (T930–T934).
+[P679–P683](#p679p683-design-and-acceptance) — **2/5 tasks complete** (T930–T934).
 
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
@@ -6596,9 +6596,9 @@ separate evidence of stable expert selection across precisions.
 
 ## P680 — Challenge live MLA operands
 
-**Progress** — **0/1 engine tasks complete** (T931). **P0**
+**Progress** — **1/1 engine tasks complete** (T931). **P0**
 
-- [ ] **T931** *(TODO)* T930. Run untouched holdouts and isolated edits to both blocks of Q and K, V, mask and scale. Confirm the failing stage, layer and role and restore each chain.
+- [x] **T931** *(DONE)* T930. Run untouched holdouts and isolated edits to both blocks of Q and K, V, mask and scale. Confirm the failing stage, layer and role and restore each chain. — Both builds passed 684 held-out measurements and located 84 changes across 12 chains. [T931](calibration/verification.md#t931-results).
 
 ## P681 — Test compressed cache continuity
 

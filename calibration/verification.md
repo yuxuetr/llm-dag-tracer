@@ -29597,3 +29597,35 @@ per cell were as follows.
 
 These numbers cover the exported outputs and any eager prefix only.
 T925 adds observations inside the exported program.
+
+### T925 results
+
+Repeat the [T924 calibration](#t924-results) with the same seeds
+and select `sdpa_precision or mla_live_rotary_scale` in pytest.
+Both builds initially missed every ATen call measurement and
+accepted all four edits. The 19 selected tests now pass. Changing
+the second exported node's scale or removing its mask is a conflict.
+A numerically equivalent replacement through the functional API
+leaves the ATen observation missing. An extra call is a conflict.
+
+Observe the exported program at `aten.scaled_dot_product_attention`
+on real CPU tensors. Compare Q, expanded K/V and the context before
+the output projection. Compare the single boolean mask against the
+positive FP64 probabilities on valid query rows, as in T923. Check
+the explicit scale against the independent query width. Both builds
+dispatched to the CPU flash operator in the initial seed 717 probe.
+These measurements do not reveal internal softmax or accumulation.
+
+Both builds agreed on all 984 measurements including the unchanged
+504 from T924. For each fixture and dtype the two paths contribute
+35 and 47 measurements per seed. Freeze the following before T926,
+using [the planned rule](../TODOs.md#p673p677-design-and-acceptance).
+Each pair is maximum absolute error and relative L2 error in units
+of the requested dtype epsilon.
+
+| Fixture | Dtype | Calibration maxima | Frozen limits |
+| --- | --- | --- | --- |
+| Padded Qwen2 | BF16 | 0.4612, 0.8142 | 1, 2 |
+| Padded Qwen2 | FP16 | 0.6005, 0.8874 | 2, 2 |
+| Padded Mistral | BF16 | 0.4475, 0.8235 | 1, 2 |
+| Padded Mistral | FP16 | 0.4715, 0.9046 | 1, 2 |

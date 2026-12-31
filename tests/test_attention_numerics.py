@@ -710,8 +710,8 @@ def test_mla_live_rotary_scale(monkeypatch, case):
   targets = []
   rejected = []
 
-  def observe(*args):
-    expected = reference(*args)
+  def observe(*args, **kwargs):
+    expected = reference(*args, **kwargs)
     targets.append(expected["logits"])
     return expected
 
@@ -1951,7 +1951,14 @@ def test_sdpa_precision_handoff(case, dtype, native, monkeypatch):
   prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
   rows = a.check_export(case, prefix, chunks, seed=717, dtype=dtype)
   assert stages == (["decode.3", "decode.4"] if native else ["prefill", "decode.1", "decode.2"])
-  assert len(rows) == (31 if native else 11)
+  calls = {
+    f"{stage}.sdpa_{layer}.{role}"
+    for stage in stages
+    for layer in (0, 1)
+    for role in ("query", "key", "value", "context")
+  }
+  assert {name for name in rows if ".sdpa_" in name} == calls
+  assert len(rows) == (31 if native else 11) + len(calls)
   assert sum("probabilities_" in name for name in rows) == (6 if native else 0)
   for row in rows.values():
     assert row["dtype"] == str(dtype) and row["device"] == "cpu"
@@ -1983,3 +1990,37 @@ def test_sdpa_precision_output(fault, monkeypatch):
   with pytest.raises(ValueError, match="decode.3.present_key_1") as error:
     a.check_export("mistral_padded", 3, (2, 3, 1, 1), seed=717, dtype=torch.bfloat16)
   assert isinstance(error.value, NumericalConflict) == (fault in ("dtype", "length"))
+
+
+@pytest.mark.parametrize("fault", ["scale", "mask", "missing", "extra"])
+def test_sdpa_precision_calls(fault, monkeypatch):
+  import recurrent_numerics as shared
+  from attention_numerics import check_export
+
+  export = shared._export_program
+  op = torch.ops.aten.scaled_dot_product_attention.default
+
+  def edit(prepared):
+    ep, strategy, warnings = export(prepared)
+    nodes = [n for n in ep.graph.nodes if n.target == op]
+    assert len(nodes) == 2
+    node = nodes[1]
+    if fault == "scale":
+      node.kwargs = {"scale": 0.5}
+    elif fault == "mask":
+      # Expose both padded keys and future positions.
+      node.update_arg(3, None)
+    elif fault == "missing":
+      node.target = torch.nn.functional.scaled_dot_product_attention
+    else:
+      with ep.graph.inserting_before(node):
+        extra = ep.graph.call_function(op, node.args, dict(node.kwargs))
+        node.update_arg(0, extra)
+    ep.graph_module.recompile()
+    return ep, strategy, warnings
+
+  monkeypatch.setattr(shared, "_export_program", edit)
+  field = f"sdpa_1.{fault}" if fault in ("scale", "mask") else f"{fault} SDPA"
+  with pytest.raises(ValueError, match=f"prefill.*{field}") as error:
+    check_export("qwen2_padded", 7, seed=717, dtype=torch.bfloat16)
+  assert isinstance(error.value, NumericalConflict) == (fault != "missing")

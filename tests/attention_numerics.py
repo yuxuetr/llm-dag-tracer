@@ -3,14 +3,16 @@
 import hashlib
 import json
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 
 import torch
 import transformers
 from recurrent_numerics import NumericalConflict, compare, measure, project, replay_program, rms
 from torch import Tensor
+from torch._subclasses.fake_tensor import is_fake
 from torch.nn import functional as F
+from torch.overrides import TorchFunctionMode
 from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
 
 from llm_dag_tracer.meta_loader import prepare_meta_model
@@ -241,7 +243,14 @@ def sliding_layer(cfg, index: int) -> bool:
 
 
 def reference(
-  model, ids: Tensor, mask: Tensor, positions: Tensor, start: int, *, include_queries: bool = False
+  model,
+  ids: Tensor,
+  mask: Tensor,
+  positions: Tensor,
+  start: int,
+  *,
+  include_queries: bool = False,
+  include_sdpa: bool = False,
 ) -> dict[str, Tensor]:
   """Recompute the full prefix, retaining the observations visible at this step."""
   cfg = model.config
@@ -270,7 +279,17 @@ def reference(
       expected[f"key_{i}"] = k[:, :, keep:]
       expected[f"value_{i}"] = v[:, :, keep:]
     output, probs = attend(q, k, v, allowed)
-    expected[f"probabilities_{i}"] = probs[:, :, start:, max(0, start + keep) if sliding else 0 :]
+    first = max(0, start + keep) if sliding else 0
+    expected[f"probabilities_{i}"] = probs[:, :, start:, first:]
+    if include_sdpa:
+      # SDPA sees expanded heads and the current key before window eviction.
+      copies = q.size(1) // k.size(1)
+      expected[f"sdpa_{i}.query"] = q[:, :, start:]
+      expected[f"sdpa_{i}.key"] = k[:, :, first:].repeat_interleave(copies, dim=1)
+      expected[f"sdpa_{i}.value"] = v[:, :, first:].repeat_interleave(copies, dim=1)
+      expected[f"sdpa_{i}.context"] = (
+        output[:, start:].unflatten(-1, (q.size(1), -1)).transpose(1, 2)
+      )
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
     if cfg.model_type == "deepseek_v3" and i >= cfg.first_k_dense_replace:
@@ -445,6 +464,52 @@ def eager_prefix(
   return errors, cache_states(observed)
 
 
+class ExportAttention(TorchFunctionMode):
+  """Observe the live ATen boundary, excluding export's fake tensor execution."""
+
+  def __init__(self):
+    super().__init__()
+    self.calls = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    options = kwargs or {}
+    result = func(*args, **options)
+    if func is torch.ops.aten.scaled_dot_product_attention.default and not is_fake(args[0]):
+      self.calls.append((args, options, result))
+    return result
+
+  def errors(self, stage, expected, mask, dtype, layers):
+    if len(self.calls) < layers:
+      raise ValueError(f"{stage}: missing SDPA call")
+    if len(self.calls) > layers:
+      raise NumericalConflict(f"{stage}: extra SDPA call")
+    errors = {}
+    for i, (args, options, result) in enumerate(self.calls):
+      name = f"sdpa_{i}"
+      width = expected[f"{name}.query"].size(-1)
+      if options.get("scale") != width**-0.5:
+        raise NumericalConflict(f"{stage}.{name}.scale: unexpected attention scale")
+      if len(args) > 4 or options.keys() - {"scale"}:
+        raise NumericalConflict(f"{stage}.{name}: unexpected SDPA options")
+      visible = expected[f"probabilities_{i}"][:, :1] > 0
+      valid = mask[:, -visible.size(-2) :].bool()
+      if (
+        len(args) != 4
+        or not isinstance(args[3], Tensor)
+        or args[3].dtype != torch.bool
+        or args[3].shape != visible.shape
+        or not torch.equal(args[3][:, 0][valid], visible[:, 0][valid])
+      ):
+        raise NumericalConflict(f"{stage}.{name}.mask: wrong visible keys")
+      for role, value in zip(
+        ("query", "key", "value", "context"), (*args[:3], result), strict=True
+      ):
+        key = f"{name}.{role}"
+        field = f"{stage}.{key}"
+        errors[field] = compare_tokens(field, value, expected[key], mask, dtype)
+    return errors
+
+
 @torch.no_grad()
 def check_export(
   case: str,
@@ -457,6 +522,9 @@ def check_export(
   """Check FP32 exports or return per-tensor low precision errors for calibration."""
   if chunks[-2:] != (1, 1) or min(prefix, *chunks) <= 0:
     raise ValueError("expected positive lengths ending in two single-token exports")
+  low = dtype != torch.float32
+  if low and (case not in PADDED or dtype not in (torch.bfloat16, torch.float16)):
+    raise ValueError(f"unsupported SDPA precision fixture {case} {dtype}")
   model, ids = fixture(case, prefix, sum(chunks), seed)
   weights = deepcopy(model).double()
   model.to(dtype)
@@ -476,7 +544,9 @@ def check_export(
     end = prefix + sum(native) + offset
     start = end - 1 if step else 0
     stage = f"decode.{step}" if step else "prefill"
-    expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
+    expected = reference(
+      weights, ids[:, :end], mask[:, :end], positions[:, :end], start, include_sdpa=low
+    )
     states = cache_states(expected)
     prepared = prepare_meta_model(
       config(case),
@@ -510,7 +580,12 @@ def check_export(
       inputs.update({f"past_{k}": v for k, v in history.items()})
       targets.update({f"present_{k}": v for k, v in states.items()})
     targets["logits"] = expected["logits"]
-    outputs = replay_program(prepared, inputs, stage, model.config.vocab_size)
+    with ExportAttention() if low else nullcontext() as attention:
+      outputs = replay_program(prepared, inputs, stage, model.config.vocab_size)
+    if attention is not None:
+      errors.update(
+        attention.errors(stage, expected, mask[:, :end], dtype, model.config.num_hidden_layers)
+      )
     values = outputs if isinstance(outputs, tuple) else (outputs,)
     if (
       len(values) != len(targets)

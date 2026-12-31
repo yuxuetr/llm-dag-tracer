@@ -30182,3 +30182,32 @@ power of two independently per column across both builds.
 All 13 tests passed on both builds. Applying the limits reproduced
 all 492 calibration measurements exactly on each build. The limits
 were frozen before running the Qwen3 export holdouts.
+
+### T942 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k '(sdpa_precision and (qwen3_window or mixed or scope))'`
+on the [T940 builds](#t940-results). All 45 tests passed. The 12
+additional requests on seeds 720–722 gave identical results across
+builds. All 492 measurements met the [T941 limits](#t941-results)
+from 5804121. No limit changed.
+
+| Dtype | Group | Maximum absolute in eps | Maximum relative L2 in eps |
+| --- | --- | ---: | ---: |
+| BF16 | Normalized Q/K | 3.285023 | 0.939175 |
+| BF16 | Other tensors | 1.164732 | 1.212505 |
+| FP16 | Normalized Q/K | 3.807848 | 0.914248 |
+| FP16 | Other tensors | 0.736733 | 1.085306 |
+
+At seed 721 substitute the sliding mask for the full prefill mask,
+negate Q and K together, expose the oldest sliding key on the last
+decode, or roll the full value heads. Both dtypes detected all four
+live edits at the affected port and replayed cleanly. The separate
+cache checks distinguish a missing or nonfinite observation from
+wrong length, dtype or content.
+
+For each of the 12 holdouts, modify one returned K or V entry at
+the final decode by one representable step toward positive infinity.
+In row one (zero-based), head and channel zero, select slot zero of
+the sliding output or slot −4 of the full output. The former is valid
+and the latter masked. Both builds caught all 48 edits at the precise
+cache output. This checks copies on these CPU requests only.

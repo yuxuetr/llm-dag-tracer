@@ -2002,7 +2002,10 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
 
 
 @pytest.mark.parametrize("fault", ["missing", "dtype", "length", "nonfinite"])
-@pytest.mark.parametrize("case,role", [("mistral_padded", "key_1"), ("mla_rank_pairs", "k_rope_1")])
+@pytest.mark.parametrize(
+  "case,role",
+  [("mistral_padded", "key_1"), ("mla_rank_pairs", "k_rope_1"), ("qwen3_window", "value_0")],
+)
 def test_sdpa_precision_output(fault, case, role, monkeypatch):
   import attention_numerics as a
 
@@ -2587,7 +2590,7 @@ def test_sdpa_precision_moe_edit(case, dtype, fault, port, monkeypatch):
   assert run() == clean
 
 
-@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded", "qwen3_window"])
 @pytest.mark.parametrize("role", ["key", "value"])
 @pytest.mark.parametrize("fault", ["copy", "past", "retained", "append"])
 def test_gqa_sdpa_precision_copies(case, role, fault, monkeypatch):
@@ -2596,6 +2599,7 @@ def test_gqa_sdpa_precision_copies(case, role, fault, monkeypatch):
   replay, errors = a.replay_program, a.ExportAttention.errors
   stage = "prefill" if fault == "copy" else "decode.3"
   port = f"present_{role}_0"
+  gap = -3 if case == "qwen3_window" else -2
 
   def drift(x):
     x.copy_(torch.nextafter(x, torch.full_like(x, torch.inf)))
@@ -2610,8 +2614,8 @@ def test_gqa_sdpa_precision_copies(case, role, fault, monkeypatch):
         drift(heads[0, 1, 0, 0])
       else:
         # Keep both copies aligned while changing a masked history slot.
-        assert not operands[3][1, 0, 0, -2]
-        drift(heads[1, :2, -2, 0])
+        assert not operands[3][1, 0, 0, gap]
+        drift(heads[1, :2, gap, 0])
       operands[index] = heads
       self.calls[0] = (tuple(operands), options, context)
     return errors(self, current, *args)
@@ -2623,8 +2627,8 @@ def test_gqa_sdpa_precision_copies(case, role, fault, monkeypatch):
     outputs = list(results)
     slot = prepared.output_names.index(port)
     cache = outputs[slot].clone()
-    assert not inputs["attention_mask"][1, -2]
-    drift(cache[1, 0, -2 if fault == "retained" else -1, 0])
+    assert not inputs["attention_mask"][1, gap]
+    drift(cache[1, 0, gap if fault == "retained" else -1, 0])
     outputs[slot] = cache
     return tuple(outputs)
 
@@ -2637,3 +2641,59 @@ def test_gqa_sdpa_precision_copies(case, role, fault, monkeypatch):
   prefix, chunks = (7, (1, 1)) if fault == "copy" else (3, (2, 3, 1, 1))
   with pytest.raises(NumericalConflict, match=f"{stage}.{field}:"):
     a.check_export(case, prefix, chunks, seed=717, dtype=torch.bfloat16)
+
+
+@pytest.mark.parametrize(
+  "fault,layer,role",
+  [("window", 1, "mask"), ("gap", 0, "mask"), ("negate", 0, "query"), ("heads", 1, "value")],
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_mixed_sdpa_precision_edit(fault, layer, role, dtype, monkeypatch):
+  import recurrent_numerics as shared
+  from attention_numerics import check_export
+
+  export = shared._export_program
+  aten = torch.ops.aten
+  decode = fault in ("gap", "heads")
+  stage = "decode.4" if decode else "prefill"
+
+  def edit(prepared):
+    ep, strategy, warnings = export(prepared)
+    if prepared.example_inputs[prepared.input_names.index("attention_mask")].size(1) != (
+      10 if decode else 7
+    ):
+      return ep, strategy, warnings
+    graph = ep.graph
+    sliding, full = [
+      n for n in graph.nodes if n.target == aten.scaled_dot_product_attention.default
+    ]
+    if fault == "window":
+      # Equal shapes at prefill hide a sliding mask on the full layer.
+      full.update_arg(3, sliding.args[3])
+    elif fault == "negate":
+      with graph.inserting_before(sliding):
+        for index in (0, 1):
+          original = sliding.args[index]
+          sliding.update_arg(index, graph.call_function(aten.neg.default, (original,)))
+    elif fault == "gap":
+      # The only hidden slot is the second row's oldest retained key.
+      with graph.inserting_before(sliding):
+        mask = sliding.args[3]
+        sliding.update_arg(3, graph.call_function(aten.ones_like.default, (mask,)))
+    else:
+      with graph.inserting_before(full):
+        value = full.args[2]
+        full.update_arg(2, graph.call_function(aten.roll.default, (value, [1], [1])))
+    ep.graph_module.recompile()
+    return ep, strategy, warnings
+
+  def run():
+    prefix, chunks = (3, (2, 3, 1, 1)) if decode else (7, (1, 1))
+    return check_export("qwen3_window", prefix, chunks, seed=721, dtype=dtype)
+
+  clean = run()
+  with monkeypatch.context() as patch:
+    patch.setattr(shared, "_export_program", edit)
+    with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_{layer}.{role}:"):
+      run()
+  assert run() == clean

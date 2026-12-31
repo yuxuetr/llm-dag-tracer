@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P746–P750](#p746p750-design-and-acceptance) — **2/5 tasks complete** (T997–T1001).
+[P746–P750](#p746p750-design-and-acceptance) — **3/5 tasks complete** (T997–T1001).
 
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
@@ -7454,9 +7454,9 @@ Recheck public evidence if a digest or native result changes.
 
 ## P748 — Measure relative rotation at the released width
 
-**Progress** — **0/1 engine tasks complete** (T999). **P0**
+**Progress** — **1/1 engine tasks complete** (T999). **P0**
 
-- [ ] **T999** *(TODO)* T998. Apply official V2, V3 and V3.2 main rotations to fixed vectors and independently reconstruct coordinates and dot products for both position layouts. Reject swapped pairs and wrong histories.
+- [x] **T999** *(DONE)* T998. Apply official V2, V3 and V3.2 main rotations to fixed vectors and independently reconstruct coordinates and dot products for both position layouts. Reject swapped pairs and wrong histories. — undefined [T999](calibration/verification.md#t999-results).
 
 ## P749 — Validate error limits on disjoint vectors
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P715–P719](#p715p719-design-and-acceptance) — **1/5 tasks complete** (T966–T970).
+[P715–P719](#p715p719-design-and-acceptance) — **2/5 tasks complete** (T966–T970).
 
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
@@ -7043,9 +7043,9 @@ field counts and protocols. Use no trained weights.
 
 ## P716 — Check implicit prefill positions
 
-**Progress** — **0/1 engine tasks complete** (T967). **P0**
+**Progress** — **1/1 engine tasks complete** (T967). **P0**
 
-- [ ] **T967** *(TODO)* T966. Check every FP32 phase input on 28 direct prefills. Verify shared physical positions through padding and detect an edited live operand even when logits agree.
+- [x] **T967** *(DONE)* T966. Check every FP32 phase input on 28 direct prefills. Verify shared physical positions through padding and detect an edited live operand even when logits agree. — Both builds detected all 28 altered prefills with unchanged logits. All 58 selected tests passed. [T967](calibration/verification.md#t967-results).
 
 ## P717 — Check native history positions
 

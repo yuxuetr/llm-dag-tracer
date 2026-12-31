@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P679–P683](#p679p683-design-and-acceptance) — **4/5 tasks complete** (T930–T934).
+[P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
@@ -6614,6 +6614,6 @@ separate evidence of stable expert selection across precisions.
 
 ## P683 — Recheck dense MLA coverage
 
-**Progress** — **0/1 engine tasks complete** (T934). **P1**
+**Progress** — **1/1 engine tasks complete** (T934). **P1**
 
-- [ ] **T934** *(TODO)* T933. Validate the new holdouts and changed operands, repeat nearby regressions and the FP32 report on both builds, and reassess the outstanding public evidence.
+- [x] **T934** *(DONE)* T933. Validate the new holdouts and changed operands, repeat nearby regressions and the FP32 report on both builds, and reassess the outstanding public evidence. — Both builds passed 3,420 held-out measurements across five fixtures, 180 mutation checks, 5,434 Python tests and 93 Rust tests each. Public evidence is unchanged. [T934](calibration/verification.md#t934-results).

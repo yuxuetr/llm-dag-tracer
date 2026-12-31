@@ -3300,16 +3300,23 @@ def test_full_conv_weight(family, mode, monkeypatch):
   assert matrix.expanded_products(model, graph) == clean
 
 
+@pytest.fixture(scope="module", params=["Qwen2", "Llama", "Mistral"])
+def decoder_pair(request):
+  from test_archive_graphs import tiny_causal_capture
+
+  return tiny_causal_capture(request.param)
+
+
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["attention", "mlp", "swap", "duplicate", "detached"])
-def test_full_qwen2_producers(capture, mode, site):  # noqa: F811
+def test_full_decoder_producers(decoder_pair, mode, site):
   from llm_dag_tracer import trace_model
 
-  model = matrix.full_model(json.loads(capture[0]))
+  model = matrix.full_model(json.loads(decoder_pair[0]))
   graph = (
     trace_model(model.config, mode=mode, dtype="bfloat16", seq_len=4, cache_len=5, enrich=False)
     if site in ("duplicate", "mlp")
-    else matrix.GraphIR.model_validate_json(capture[3][mode])
+    else matrix.GraphIR.model_validate_json(decoder_pair[3][mode])
   )
   clean = matrix.expanded_products(model, graph)
   last = model.model.layers[-1]
@@ -3346,10 +3353,10 @@ def test_full_qwen2_producers(capture, mode, site):  # noqa: F811
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
-def test_full_qwen2_equal_heads(capture, mode):  # noqa: F811
+def test_full_decoder_equal_heads(decoder_pair, mode):
   from llm_dag_tracer import trace_model
 
-  cfg = dict(json.loads(capture[0]), num_key_value_heads=4)
+  cfg = dict(json.loads(decoder_pair[0]), num_key_value_heads=4)
   model = matrix.full_model(cfg)
   graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
   clean = matrix.expanded_products(model, graph)
@@ -3366,9 +3373,9 @@ def test_full_qwen2_equal_heads(capture, mode):  # noqa: F811
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["q_proj", "k_proj", "cos", "sin"])
-def test_full_qwen2_rotary_layout(capture, mode, site):  # noqa: F811
-  model = matrix.full_model(json.loads(capture[0]))
-  graph = matrix.GraphIR.model_validate_json(capture[3][mode])
+def test_full_decoder_rotary_layout(decoder_pair, mode, site):
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = matrix.GraphIR.model_validate_json(decoder_pair[3][mode])
   clean = matrix.expanded_products(model, graph)
   attn = model.model.layers[-1].self_attn
 
@@ -3395,14 +3402,14 @@ def test_full_qwen2_rotary_layout(capture, mode, site):  # noqa: F811
 @pytest.mark.parametrize(
   "site", ["q", "k", "v", "gate", "up", "residual", "weight", "variance", "cast"]
 )
-def test_full_qwen2_norm(capture, mode, site):  # noqa: F811
+def test_full_decoder_norm(decoder_pair, mode, site):
   from types import MethodType
 
   import torch
 
   from llm_dag_tracer import trace_model
 
-  model = matrix.full_model(json.loads(capture[0]))
+  model = matrix.full_model(json.loads(decoder_pair[0]))
   dtype = "bfloat16" if site in ("k", "up", "weight", "cast") else "float32"
   graph = trace_model(model.config, mode=mode, dtype=dtype, seq_len=4, cache_len=5, enrich=False)
   clean = matrix.expanded_products(model, graph)
@@ -3442,15 +3449,17 @@ def test_full_qwen2_norm(capture, mode, site):  # noqa: F811
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["offset", "sign", "order", "missing", "sum", "other"])
-def test_full_qwen2_rotation(capture, mode, site, monkeypatch):  # noqa: F811
+def test_full_decoder_rotation(decoder_pair, mode, site, monkeypatch):
+  from importlib import import_module
+
   import torch
-  from transformers.models.qwen2 import modeling_qwen2 as backend
 
   from llm_dag_tracer import trace_model
 
-  model = matrix.full_model(dict(json.loads(capture[0]), num_key_value_heads=4))
+  model = matrix.full_model(dict(json.loads(decoder_pair[0]), num_key_value_heads=4))
   graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
   clean = matrix.expanded_products(model, graph)
+  backend = import_module(type(model).__module__)
   original = backend.apply_rotary_pos_emb
   calls = 0
 
@@ -3483,9 +3492,10 @@ def test_full_qwen2_rotation(capture, mode, site, monkeypatch):  # noqa: F811
   "site, kv_heads",
   [("swap", 4), ("value", 4), ("value", 2), ("key", 1), ("repeat", 2), ("order", 2)],
 )
-def test_full_qwen2_sdpa(capture, mode, site, kv_heads, monkeypatch):  # noqa: F811
+def test_full_decoder_sdpa(decoder_pair, mode, site, kv_heads, monkeypatch):
+  from importlib import import_module
+
   from transformers.integrations import sdpa_attention
-  from transformers.models.qwen2 import modeling_qwen2 as backend
 
   from llm_dag_tracer import trace_model
 
@@ -3493,10 +3503,11 @@ def test_full_qwen2_sdpa(capture, mode, site, kv_heads, monkeypatch):  # noqa: F
     monkeypatch.setattr(sdpa_attention, "use_gqa_in_sdpa", lambda *args: False)
   if site == "value" and kv_heads == 2:
     monkeypatch.setenv("TRANSFORMERS_SDPA_FORCE_GQA", "1")
-  model = matrix.full_model(dict(json.loads(capture[0]), num_key_value_heads=kv_heads))
+  model = matrix.full_model(dict(json.loads(decoder_pair[0]), num_key_value_heads=kv_heads))
   graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
   clean = matrix.expanded_products(model, graph)
   last = model.model.layers[-1].self_attn
+  backend = import_module(type(model).__module__)
   rotate = backend.apply_rotary_pos_emb
   repeat = sdpa_attention.repeat_kv
   target = False
@@ -3543,9 +3554,9 @@ def test_full_qwen2_sdpa(capture, mode, site, kv_heads, monkeypatch):  # noqa: F
 
 
 @pytest.mark.parametrize("site", ["layer", "role", "detached"])
-def test_full_qwen2_history(capture, site):  # noqa: F811
-  model = matrix.full_model(json.loads(capture[0]))
-  graph = matrix.GraphIR.model_validate_json(capture[3]["decode"])
+def test_full_decoder_history(decoder_pair, site):
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = matrix.GraphIR.model_validate_json(decoder_pair[3]["decode"])
   clean = matrix.expanded_products(model, graph)
 
   def replace(_, args, kwargs):

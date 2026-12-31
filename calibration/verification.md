@@ -28968,3 +28968,26 @@ broken variance and detached cast input at the last original layer.
 All 65 Qwen2 cases passed with clean recovery, Ruff and focused
 Pyright. The eight public pairs exercised 340 layers per mode.
 The final model norm and output head are outside this check.
+
+### T907 results
+
+The T906 probe enabled the same checks in memory for the six
+pinned Llama and three Mistral pairs alongside the eight Qwen2
+pairs. Each build observed 158 Llama, 112 Mistral and 340 Qwen2
+SDPA calls in each mode. The clean results matched in all cases.
+The 130 synthetic Llama and Mistral edits passed undetected
+before enabling these checks in the replay.
+
+Keep the per-request tensor references together in `_DecoderOperands`.
+Only these three families create it. Reuse the same two-layer
+configuration and 65 tests per family. All 195 cases now reject
+the targeted edits and recover the original subtotals. Each build
+passed 209 focused tests including adjacent Linear and norm
+checks. Ruff and Pyright passed. To reproduce the family tests, run
+`python tests/check_warnings.py -q tests/test_verification_matrix.py -k full_decoder`
+with the [T902 environment](#t902-results).
+
+These checks apply to the observed Transformers paths on Torch meta.
+The 17 public pairs used equal heads or explicit repeats. Native
+grouped SDPA was exercised separately with a synthetic configuration.
+No new field status or protocol follows from these controls.

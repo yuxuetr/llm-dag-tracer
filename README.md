@@ -1636,10 +1636,13 @@ The replay also checks [direct Linear weights](calibration/verification.md#t898-
 [router casts](calibration/verification.md#t899-results) and
 [convolution views](calibration/verification.md#t900-results).
 Bias-free projections participate in the same call comparison.
-For [Qwen2](calibration/verification.md#t901-results) it follows the
-live skip and branch tensors into both residual joins. At rotary
-products it checks the [view layouts](calibration/verification.md#t903-results)
-of the original query, key, cosine and sine operands.
+For [Qwen2, Llama and Mistral](calibration/verification.md#t907-results)
+the replay follows each original layer's residuals through both
+[RMSNorms](calibration/verification.md#t906-results) into the attention
+and MLP projections. It checks the rotary [views](calibration/verification.md#t903-results),
+[signed halves and sums](calibration/verification.md#t904-results)
+and the actual [Q, K and V inputs to SDPA](calibration/verification.md#t905-results),
+including cache concatenation and grouped head order.
 These checks establish selected tensor origins on meta. They do
 not verify checkpoint values or every intermediate activation.
 Scalar-base powers, floating clamps and elementwise maxima have

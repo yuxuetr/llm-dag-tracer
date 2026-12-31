@@ -14,9 +14,13 @@ def digest(data):
 
 @pytest.fixture
 def capture():
+  return tiny_causal_capture("Qwen2")
+
+
+def tiny_causal_capture(family):
   cfg = {
-    "architectures": ["Qwen2ForCausalLM"],
-    "model_type": "qwen2",
+    "architectures": [f"{family}ForCausalLM"],
+    "model_type": family.lower(),
     "hidden_size": 32,
     "num_hidden_layers": 2,
     "intermediate_size": 64,

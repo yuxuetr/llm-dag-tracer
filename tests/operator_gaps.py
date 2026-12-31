@@ -524,6 +524,171 @@ def _same_operand(actual, expected) -> bool:
   return actual._base is expected._base and _same_layout(actual, expected)
 
 
+class _DecoderOperands:
+  """Follow live residual, normalization and attention tensors through each original layer."""
+
+  def __init__(self, model):
+    self.model = model
+    self.skip = None
+    self.projections = {}
+    self.angles = {}
+    self.producers = {}
+    self.normalized = {}
+    self.history_by_role = {}
+    self.repeats = {}
+
+  def projection(self, owner, input, output):
+    if owner.endswith(
+      (".q_proj", ".k_proj", ".v_proj", ".gate_proj", ".up_proj")
+    ) and input is not self.normalized.pop(owner, None):
+      raise ValueError(f"wrong normalized input at {owner}")
+    if owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj")):
+      self.projections[owner] = output
+    elif owner.endswith(".v_proj"):
+      self.projections[owner.removesuffix("_proj")] = self.heads_of(
+        owner.rpartition(".")[0], output
+      )
+
+  def heads_of(self, owner, projection):
+    width = self.model.get_submodule(owner.partition(".")[2]).head_dim
+    return projection.unflatten(-1, (-1, width)).transpose(1, 2)
+
+  def inputs(self, tensor, op, error):
+    actual, operands = self.producers.pop(tensor, (None, ()))
+    if actual != op:
+      raise ValueError(error)
+    return operands
+
+  def norm_output(self, owner, args, result):
+    import torch
+
+    weight, scaled = args
+    error = f"wrong norm operands at {owner}"
+    module = self.model.get_submodule(owner.partition(".")[2])
+    if self.skip is None or weight is not module.weight or scaled.dtype != self.skip.dtype:
+      raise ValueError(error)
+    # The two casts disappear for FP32. Follow both branches back to the same skip.
+    if self.skip.dtype != torch.float32:
+      (scaled,) = self.inputs(scaled, "aten._to_copy.default", error)
+    data, inverse = self.inputs(scaled, "aten.mul.Tensor", error)
+    (adjusted,) = self.inputs(inverse, "aten.rsqrt.default", error)
+    variance, eps = self.inputs(adjusted, "aten.add.Tensor", error)
+    square, axes, keep = self.inputs(variance, "aten.mean.dim", error)
+    source, power = self.inputs(square, "aten.pow.Tensor_Scalar", error)
+    if (
+      data is not source
+      or data.dtype != torch.float32
+      or power != 2
+      or axes != [-1]
+      or not keep
+      or eps != module.variance_epsilon
+    ):
+      raise ValueError(error)
+    if self.skip.dtype != torch.float32:
+      (source,) = self.inputs(source, "aten._to_copy.default", error)
+    if source is not self.skip:
+      raise ValueError(error)
+    layer, _, name = owner.rpartition(".")
+    if name == "input_layernorm":
+      for role in ("q", "k", "v"):
+        self.normalized[f"{layer}.self_attn.{role}_proj"] = result
+    else:
+      for role in ("gate", "up"):
+        self.normalized[f"{layer}.mlp.{role}_proj"] = result
+
+  def rotary_sum(self, owner, args, result):
+    error = f"wrong rotary operands at {owner}"
+    head, cos = self.inputs(args[0], "aten.mul.Tensor", error)
+    rotated, sin = self.inputs(args[1], "aten.mul.Tensor", error)
+    for table, expected in ((cos, "aten.cos.default"), (sin, "aten.sin.default")):
+      base = getattr(table, "_base", None)
+      if (
+        base is None
+        or self.angles.get(base) != expected
+        or not _same_layout(table, base.unsqueeze(1))
+      ):
+        raise ValueError(f"wrong rotary table at {owner} for {expected}")
+
+    for key in (owner + ".q_proj", owner + ".k_proj"):
+      if key in self.projections and head._base is self.projections[key]:
+        projection = self.projections.pop(key)
+        heads = self.heads_of(owner, projection)
+        if not _same_layout(head, heads):
+          raise ValueError(f"wrong rotary head layout at {key}")
+        break
+    else:
+      raise ValueError(error)
+
+    # Follow the actual sum back through cat(-second, first), including storage offsets.
+    parts, axis = self.inputs(rotated, "aten.cat.default", error)
+    if axis != -1 or len(parts) != 2:
+      raise ValueError(error)
+    (second,) = self.inputs(parts[0], "aten.neg.default", error)
+    for part, expected in zip((parts[1], second), heads.chunk(2, dim=-1), strict=True):
+      if part._base is not projection or not _same_layout(part, expected):
+        raise ValueError(f"wrong rotary half at {key}")
+    self.projections[key.removesuffix("_proj")] = result
+
+  def check_sdpa(self, owner, args, enable_gqa):
+    if len(args) < 3 or args[0] is not self.projections.pop(owner + ".q", None):
+      raise ValueError(f"wrong SDPA query at {owner}")
+    groups = self.model.get_submodule(owner.partition(".")[2]).num_key_value_groups
+    for role, actual in zip((".k", ".v"), args[1:3], strict=True):
+      key = owner + role
+      expected = self.projections.pop(key, None)
+      if expected is None or key in self.history_by_role:
+        raise ValueError(f"missing SDPA operand or cache at {key}")
+      if groups > 1 and not enable_gqa:
+        # Reshaping can materialize a copy. Compare the expanded view before that copy.
+        b, h, s, d = expected.shape
+        if actual.shape != (b, h * groups, s, d):
+          raise ValueError(f"wrong SDPA head count at {key}")
+        actual = self.repeats.pop(actual, None)
+        expected = expected.unsqueeze(2).expand(b, h, groups, s, d)
+      if not _same_operand(actual, expected):
+        raise ValueError(f"wrong SDPA operand at {key}")
+
+  def observe(self, owner, op, args, result):
+    if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
+      self.skip = result
+    elif owner.endswith((".input_layernorm", ".post_attention_layernorm")):
+      if op == "aten.mul.Tensor" and args[0].ndim == 1:
+        self.norm_output(owner, args, result)
+      elif op in _FULL_CALLS or op in ("aten._to_copy.default", "aten.pow.Tensor_Scalar"):
+        self.producers[result] = op, args
+    elif owner.endswith(".model.rotary_emb"):
+      if op in ("aten.cos.default", "aten.sin.default"):
+        self.angles[result] = op
+      elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in self.angles:
+        # Scaling and the optional cast to the request dtype preserve the table's role.
+        self.angles[result] = self.angles.pop(args[0])
+    elif owner.endswith(".self_attn"):
+      if op == "aten.add.Tensor":
+        self.rotary_sum(owner, args, result)
+      elif op == "aten.cat.default" and args[1:] == (-2,):
+        for key in (owner + ".k", owner + ".v"):
+          if len(args[0]) == 2 and args[0][0] is self.history_by_role.get(key):
+            if not _same_operand(args[0][1], self.projections.get(key)):
+              raise ValueError(f"wrong cache update at {key}")
+            del self.history_by_role[key]
+            self.projections[key] = result
+            break
+        else:
+          raise ValueError(f"wrong cache history at {owner}")
+      elif op in ("aten.mul.Tensor", "aten.neg.default") or (
+        op == "aten.cat.default" and args[1:] == (-1,)
+      ):
+        self.producers[result] = op, args
+    elif op == "aten.add.Tensor" and owner.rpartition(".")[0].endswith(".model.layers"):
+      # The first join consumes attention. Its result becomes the skip for the MLP.
+      branch = self.projections.pop(owner + ".self_attn.o_proj", None)
+      if branch is None:
+        branch = self.projections.pop(owner + ".mlp.down_proj", None)
+      if args[0] is not self.skip or args[1] is not branch:
+        raise ValueError(f"wrong residual operands at {owner}")
+      self.skip = result
+
+
 def _full_products(model, paths: _Paths) -> dict[str, int]:
   """Execute the full official stack. Do not charge history generation to decode."""
   from copy import deepcopy
@@ -539,149 +704,6 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   graph = paths.graph
   observed = Counter()
   casts = {}
-  qwen2 = graph.model.model_type == "qwen2"
-  skip = None
-  projections = {}
-  angles = {}
-  producers = {}
-  normalized = {}
-  history_by_role = {}
-  repeats = {}
-
-  def heads_of(owner, projection):
-    width = model.get_submodule(owner.partition(".")[2]).head_dim
-    return projection.unflatten(-1, (-1, width)).transpose(1, 2)
-
-  def inputs(tensor, op, error):
-    actual, operands = producers.pop(tensor, (None, ()))
-    if actual != op:
-      raise ValueError(error)
-    return operands
-
-  def norm_output(owner, args, result):
-    weight, scaled = args
-    error = f"wrong norm operands at {owner}"
-    module = model.get_submodule(owner.partition(".")[2])
-    if skip is None or weight is not module.weight or scaled.dtype != skip.dtype:
-      raise ValueError(error)
-    # The two casts disappear for FP32. Follow both branches back to the same skip.
-    if skip.dtype != torch.float32:
-      (scaled,) = inputs(scaled, "aten._to_copy.default", error)
-    data, inverse = inputs(scaled, "aten.mul.Tensor", error)
-    (adjusted,) = inputs(inverse, "aten.rsqrt.default", error)
-    variance, eps = inputs(adjusted, "aten.add.Tensor", error)
-    square, axes, keep = inputs(variance, "aten.mean.dim", error)
-    source, power = inputs(square, "aten.pow.Tensor_Scalar", error)
-    if (
-      data is not source
-      or data.dtype != torch.float32
-      or power != 2
-      or axes != [-1]
-      or not keep
-      or eps != module.variance_epsilon
-    ):
-      raise ValueError(error)
-    if skip.dtype != torch.float32:
-      (source,) = inputs(source, "aten._to_copy.default", error)
-    if source is not skip:
-      raise ValueError(error)
-    layer, _, name = owner.rpartition(".")
-    if name == "input_layernorm":
-      for role in ("q", "k", "v"):
-        normalized[f"{layer}.self_attn.{role}_proj"] = result
-    else:
-      for role in ("gate", "up"):
-        normalized[f"{layer}.mlp.{role}_proj"] = result
-
-  def rotary_sum(owner, args, result):
-    error = f"wrong rotary operands at {owner}"
-    head, cos = inputs(args[0], "aten.mul.Tensor", error)
-    rotated, sin = inputs(args[1], "aten.mul.Tensor", error)
-    for table, expected in ((cos, "aten.cos.default"), (sin, "aten.sin.default")):
-      base = getattr(table, "_base", None)
-      if base is None or angles.get(base) != expected or not _same_layout(table, base.unsqueeze(1)):
-        raise ValueError(f"wrong rotary table at {owner} for {expected}")
-
-    for key in (owner + ".q_proj", owner + ".k_proj"):
-      if key in projections and head._base is projections[key]:
-        projection = projections.pop(key)
-        heads = heads_of(owner, projection)
-        if not _same_layout(head, heads):
-          raise ValueError(f"wrong rotary head layout at {key}")
-        break
-    else:
-      raise ValueError(error)
-
-    # Follow the actual sum back through cat(-second, first), including storage offsets.
-    parts, axis = inputs(rotated, "aten.cat.default", error)
-    if axis != -1 or len(parts) != 2:
-      raise ValueError(error)
-    (second,) = inputs(parts[0], "aten.neg.default", error)
-    for part, expected in zip((parts[1], second), heads.chunk(2, dim=-1), strict=True):
-      if part._base is not projection or not _same_layout(part, expected):
-        raise ValueError(f"wrong rotary half at {key}")
-    projections[key.removesuffix("_proj")] = result
-
-  def check_sdpa(owner, args, enable_gqa):
-    if len(args) < 3 or args[0] is not projections.pop(owner + ".q", None):
-      raise ValueError(f"wrong SDPA query at {owner}")
-    groups = model.get_submodule(owner.partition(".")[2]).num_key_value_groups
-    for role, actual in zip((".k", ".v"), args[1:3], strict=True):
-      key = owner + role
-      expected = projections.pop(key, None)
-      if expected is None or key in history_by_role:
-        raise ValueError(f"missing SDPA operand or cache at {key}")
-      if groups > 1 and not enable_gqa:
-        # Reshaping can materialize a copy. Compare the expanded view before that copy.
-        b, h, s, d = expected.shape
-        if actual.shape != (b, h * groups, s, d):
-          raise ValueError(f"wrong SDPA head count at {key}")
-        actual = repeats.pop(actual, None)
-        expected = expected.unsqueeze(2).expand(b, h, groups, s, d)
-      if not _same_operand(actual, expected):
-        raise ValueError(f"wrong SDPA operand at {key}")
-
-  def qwen2_operands(owner, op, args, result):
-    """Check producers on the original Qwen2 path, including layers absent from the trace."""
-    nonlocal skip
-    if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
-      skip = result
-    elif owner.endswith((".input_layernorm", ".post_attention_layernorm")):
-      if op == "aten.mul.Tensor" and args[0].ndim == 1:
-        norm_output(owner, args, result)
-      elif op in _FULL_CALLS or op in ("aten._to_copy.default", "aten.pow.Tensor_Scalar"):
-        producers[result] = op, args
-    elif owner.endswith(".model.rotary_emb"):
-      if op in ("aten.cos.default", "aten.sin.default"):
-        angles[result] = op
-      elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in angles:
-        # Scaling and the optional cast to the request dtype preserve the table's role.
-        angles[result] = angles.pop(args[0])
-    elif owner.endswith(".self_attn"):
-      if op == "aten.add.Tensor":
-        rotary_sum(owner, args, result)
-      elif op == "aten.cat.default" and args[1:] == (-2,):
-        for key in (owner + ".k", owner + ".v"):
-          if len(args[0]) == 2 and args[0][0] is history_by_role.get(key):
-            if not _same_operand(args[0][1], projections.get(key)):
-              raise ValueError(f"wrong cache update at {key}")
-            del history_by_role[key]
-            projections[key] = result
-            break
-        else:
-          raise ValueError(f"wrong cache history at {owner}")
-      elif op in ("aten.mul.Tensor", "aten.neg.default") or (
-        op == "aten.cat.default" and args[1:] == (-1,)
-      ):
-        producers[result] = op, args
-    elif op == "aten.add.Tensor" and owner.rpartition(".")[0].endswith(".model.layers"):
-      # The first join consumes attention. Its result becomes the skip for the MLP.
-      branch = projections.pop(owner + ".self_attn.o_proj", None)
-      if branch is None:
-        branch = projections.pop(owner + ".mlp.down_proj", None)
-      if args[0] is not skip or args[1] is not branch:
-        raise ValueError(f"wrong residual operands at {owner}")
-      skip = result
 
   def record_projection(
     op, output, input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1
@@ -693,16 +715,8 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       source = weight if isinstance(module, torch.nn.Linear) else casts.get(weight, weight)
       if source is not module._parameters.get("weight"):
         raise ValueError(f"wrong projection weight at {owner} for {op}")
-      if (
-        qwen2
-        and owner.endswith((".q_proj", ".k_proj", ".v_proj", ".gate_proj", ".up_proj"))
-        and input is not normalized.pop(owner, None)
-      ):
-        raise ValueError(f"wrong normalized input at {owner}")
-      if qwen2 and owner.endswith((".q_proj", ".k_proj", ".o_proj", ".down_proj")):
-        projections[owner] = output
-      elif qwen2 and owner.endswith(".v_proj"):
-        projections[owner.removesuffix("_proj")] = heads_of(owner.rpartition(".")[0], output)
+      if decoder is not None:
+        decoder.projection(owner, input, output)
     attrs = {}
     if bias is not None:
       # Functional Mamba convolutions run on the parent and read a child's bias.
@@ -731,9 +745,9 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     inside = False
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
-      if qwen2 and func is torch.Tensor.reshape and args[0].ndim == 5:
+      if decoder is not None and func is torch.Tensor.reshape and args[0].ndim == 5:
         result = func(*args, **(kwargs or {}))
-        repeats[result] = args[0]
+        decoder.repeats[result] = args[0]
         return result
       # Meta can lower an SDPA mask or a linear bias to an ordinary ATen add.
       if func not in (
@@ -744,9 +758,9 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         return func(*args, **(kwargs or {}))
       self.inside = True
       try:
-        if qwen2 and func is torch.nn.functional.scaled_dot_product_attention:
+        if decoder is not None and func is torch.nn.functional.scaled_dot_product_attention:
           owner = max(counter.mod_tracker.parents, key=len)
-          check_sdpa(owner, args, (kwargs or {}).get("enable_gqa", False))
+          decoder.check_sdpa(owner, args, (kwargs or {}).get("enable_gqa", False))
         result = func(*args, **(kwargs or {}))
         if func is torch.nn.functional.linear:
           record_projection("aten.linear.default", result, *args, **(kwargs or {}))
@@ -783,14 +797,17 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
             attrs[f"arg_{i}"] = str(value)
         observed[owner, op, tuple(inputs), tuple(sorted(attrs.items()))] += 1
       result = func(*args, **(kwargs or {}))
-      if qwen2 and not fused.inside:
-        qwen2_operands(max(counter.mod_tracker.parents, key=len), op, args, result)
+      if decoder is not None and not fused.inside:
+        decoder.observe(max(counter.mod_tracker.parents, key=len), op, args, result)
       return result
 
   batch, length = graph.trace.batch_size, graph.trace.seq_len
   decode = graph.trace.mode == "decode"
   with torch.device("meta"), torch.no_grad():
     model = deepcopy(model).requires_grad_(False).eval()
+    decoder = (
+      _DecoderOperands(model) if graph.model.model_type in ("qwen2", "llama", "mistral") else None
+    )
     # LFM2 MoE keeps its selection bias in FP32 even for BF16 projections.
     _cast_floating_params_inplace(model, getattr(torch, graph.model.dtype))
     if graph.model.num_experts:
@@ -836,12 +853,12 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         kwargs = {"state": initial.state}
       else:
         kwargs = {"cache": initial.cache, "position_ids": torch.full_like(ids, history)}
-        if qwen2:
+        if decoder is not None:
           # DynamicCache replaces these references during the measured call.
           for i, layer in enumerate(initial.cache.layers):
             owner = f"{type(model).__name__}.model.layers.{i}.self_attn"
-            history_by_role[owner + ".k"] = layer.keys
-            history_by_role[owner + ".v"] = layer.values
+            decoder.history_by_role[owner + ".k"] = layer.keys
+            decoder.history_by_role[owner + ".v"] = layer.values
         if model.config.model_type not in ("mamba", "falcon_mamba"):
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.
@@ -855,10 +872,11 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
     if output.logits.shape != (batch, length, model.config.vocab_size):
       raise ValueError("wrong full-depth output")
   _check_full_calls(paths, type(model).__name__, observed)
-  if normalized:
-    raise ValueError(f"unused normalized input at {next(iter(normalized))}")
-  if projections:
-    raise ValueError(f"unused Qwen2 projection at {next(iter(projections))}")
+  if decoder is not None:
+    if decoder.normalized:
+      raise ValueError(f"unused normalized input at {next(iter(decoder.normalized))}")
+    if decoder.projections:
+      raise ValueError(f"unused decoder projection at {next(iter(decoder.projections))}")
   return {
     name.removeprefix(type(model).__name__ + "."): sum(counts.values())
     for name, counts in counter.get_flop_counts().items()

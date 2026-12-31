@@ -2862,7 +2862,7 @@ def test_native_sdpa_precision_writes(case, step, field, dtype):
   assert run() == clean
 
 
-def unpadded_exports(case, dtype, native, monkeypatch):
+def precision_exports(case, dtype, native, monkeypatch):
   import attention_numerics as a
   import recurrent_numerics as shared
 
@@ -2888,12 +2888,21 @@ def unpadded_exports(case, dtype, native, monkeypatch):
 
 
 @contextmanager
-def edited_input(ep, slot, op, *args):
+def edited_input(ep, slot, op, *args, column=None):
   # Preserve the input signature and restore the same graph after each intervention.
   (node,) = (n for n in ep.graph.nodes if n.name == ep.graph_signature.user_inputs[slot])
   users = list(node.users)
-  with ep.graph.inserting_after(node):
-    edit = ep.graph.call_function(op, (node, *args))
+  extra = []
+  with ep.graph.inserting_before(node.next):
+    if column is None:
+      edit = ep.graph.call_function(op, (node, *args))
+    else:
+      key = ep.graph.call_function(torch.ops.aten.select.int, (node, 1, column))
+      changed = ep.graph.call_function(op, (key, *args))
+      extra = [changed, key]
+      edit = ep.graph.call_function(
+        torch.ops.aten.select_scatter.default, (node, changed, 1, column)
+      )
   for user in users:
     user.replace_input_with(node, edit)
   ep.graph_module.recompile()
@@ -2903,6 +2912,8 @@ def edited_input(ep, slot, op, *args):
     for user in users:
       user.replace_input_with(edit, node)
     ep.graph.erase_node(edit)
+    for part in extra:
+      ep.graph.erase_node(part)
     ep.graph_module.recompile()
 
 
@@ -2922,7 +2933,7 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
       if actual.dtype != torch.bool or not torch.equal(actual, visible):
         raise NumericalConflict(f"{stage}.sdpa_{i}.mask: wrong visible keys")
 
-  for ep, (stage, names, inputs) in unpadded_exports(case, dtype, native, monkeypatch):
+  for ep, (stage, names, inputs) in precision_exports(case, dtype, native, monkeypatch):
     args = [inputs[name] for name in names]
     slot = names.index("attention_mask")
     mask = args[slot].clone()
@@ -2944,6 +2955,62 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
     ):
       check_mask(ep, stage, args, visible)
     check_mask(ep, stage, args, visible)
+
+
+@pytest.mark.parametrize(
+  "case,windows",
+  [("qwen2_padded", (None, None)), ("mistral_padded", (3, 3)), ("qwen3_window", (4, None))],
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [False, True])
+@torch.no_grad()
+def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
+  from attention_numerics import ExportAttention
+
+  def check_key(module, request, row, key):
+    stage, names, inputs = request
+    mask = inputs["attention_mask"]
+    changed = mask.clone()
+    changed[row, key] = 0
+    current = [changed if name == "attention_mask" else inputs[name] for name in names]
+    with ExportAttention() as attention:
+      module(*current)
+    assert len(attention.calls) == 2
+    queries = inputs["input_ids"].size(1)
+    valid = changed[:, -queries:].bool()
+    for i, (operands, _, _) in enumerate(attention.calls):
+      window = windows[i] or mask.size(1)
+      width = window if queries == 1 else mask.size(1)
+      age = torch.arange(-queries, 0)[:, None] - torch.arange(-width, 0)
+      visible = (age >= 0) & (age < window) & changed[:, None, None, -width:].bool()
+      if len(operands) != 4 or not isinstance(operands[3], torch.Tensor):
+        raise ValueError(f"{stage}.sdpa_{i}.mask: missing mask")
+      actual = operands[3]
+      if (
+        actual.dtype != torch.bool
+        or actual.shape != visible.shape
+        or not torch.equal(actual[:, 0][valid], visible[:, 0][valid])
+      ):
+        raise NumericalConflict(
+          f"{stage}.sdpa_{i}.mask: wrong visible keys for row {row} key {key}"
+        )
+
+  for ep, request in precision_exports(case, dtype, native, monkeypatch):
+    stage, names, inputs = request
+    slot = names.index("attention_mask")
+    mask = inputs["attention_mask"]
+    # Choose a key shared by both rows with a valid later query even in a short window.
+    column = -4 if stage == "prefill" else (-2 if mask[:, -2].all() else -3)
+    assert mask[:, column].all() and mask[:, column + 1 :].any(-1).all()
+
+    for row in (0, 1):
+      check_key(ep.module(), request, row, column)
+    with edited_input(ep, slot, torch.ops.aten.flip.default, [0], column=column):
+      for row in (0, 1):
+        with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_0.mask"):
+          check_key(ep.module(), request, row, column)
+    for row in (0, 1):
+      check_key(ep.module(), request, row, column)
 
 
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
@@ -2976,7 +3043,7 @@ def test_unpadded_sdpa_precision_positions(case, dtype, monkeypatch):
           ):
             raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
 
-  for ep, (stage, names, inputs) in unpadded_exports(case, dtype, True, monkeypatch):
+  for ep, (stage, names, inputs) in precision_exports(case, dtype, True, monkeypatch):
     args = [inputs[name] for name in names]
     slot = names.index("position_ids")
     positions = args[slot]

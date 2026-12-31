@@ -30780,3 +30780,31 @@ Two also include searchsorted and one includes index_put_.
 None of these sites reports measured FLOPs. This was a fresh
 config check and a recount of saved graphs and evidence.
 No weights were downloaded or public graphs regenerated.
+
+### T960 results
+
+Run on both [T946 builds](#t946-results).
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'sdpa_precision_mask or sdpa_precision_positions'
+```
+
+At 47c413f capture the 12 seed 721 requests for padded Qwen2,
+padded Mistral and mixed Qwen3. In each exported program select
+a mask column shared by the two rows, flip it along the batch
+axis and write it back with select_scatter. Use column -4 for
+prefill and -2 for decode, falling back to -3 when -2 is masked.
+Both builds returned identical numerical measurements with these
+edits in six prefill and 24 decode graphs.
+
+All 12 new tests initially missed the swap. Hide the selected key
+in just one row, then separately in the other. Compare the actual
+boolean SDPA masks at valid queries in both rows with physical
+key ages in [0, window). Prefill retains full width. Decode uses
+three slots on both Mistral layers and four on the first Qwen3
+layer. Other layers use the full history including the current
+token. Both builds rejected all 60 swapped inputs at the first
+layer and passed all clean and restored checks. All 78 selected
+tests passed. The interventions leave cache values and positions
+fixed and are outside the numerical report.

@@ -2145,6 +2145,35 @@ def test_mla_sdpa_precision_edit(role, monkeypatch):
   assert run() == clean
 
 
+@pytest.mark.parametrize("role", ["kv_latent_0", "kv_latent_1", "k_rope_0", "k_rope_1"])
+@pytest.mark.parametrize("step", [1, 2, 3, 4])
+def test_mla_sdpa_precision_retention(role, step, monkeypatch):
+  import attention_numerics as a
+
+  replay = a.replay_program
+  port = "present_" + role
+
+  def drift(prepared, inputs, stage, vocab):
+    results = replay(prepared, inputs, stage, vocab)
+    if stage != f"decode.{step}":
+      return results
+    outputs = list(results)
+    index = prepared.output_names.index(port)
+    cache = outputs[index].clone()
+    assert torch.equal(cache[:, :, :-1], inputs["past_" + role])
+    # A retained value is copied, so even one representable step is a change.
+    value = cache[1, 0, -2, 0]
+    value.copy_(torch.nextafter(value, torch.full_like(value, torch.inf)))
+    outputs[index] = cache
+    return tuple(outputs)
+
+  monkeypatch.setattr(a, "replay_program", drift)
+  prefix, chunks = (7, (1, 1)) if step <= 2 else (3, (2, 3, 1, 1))
+  dtype = torch.bfloat16 if step % 2 else torch.float16
+  with pytest.raises(NumericalConflict, match=f"decode.{step}.{port}: changed history"):
+    a.check_export("mla_rank_pairs", prefix, chunks, seed=717, dtype=dtype)
+
+
 def test_sdpa_precision_scope():
   from attention_numerics import check_export
 

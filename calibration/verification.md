@@ -29838,3 +29838,21 @@ decode. Zero one Q/K block or all V, set the scale to 1/sqrt(10),
 or clear the last visible key in row zero, one edit per replay.
 Each build located all 84 changes by stage, layer and role and
 reproduced all 12 clean runs.
+
+### T932 results
+
+Run the [T930 tests](#t930-results) selecting
+`(sdpa_precision and mla) or chunked_export or export_vs_reference or export_rejects`. At d1f3c28 both builds
+accepted all 16 changes to retained history. For each exported step
+and each of the two cache roles at each layer, advance one entry in
+row one of the last historical token toward positive infinity via
+`torch.nextafter`. Use seed 717, BF16 on the first export and FP16
+on the second in each path.
+
+After checking the complete result against FP64, require exact
+numeric equality of the retained MLA prefix to the prior state.
+Only the appended token introduces new rounding. This also checks
+FP32 MLA exports. Sliding windows follow a different retention rule
+and are unaffected. Both builds passed all 79 tests and Pyright.
+All 16 edits identified the affected step and returned cache name.
+The 74 FP32 profiles still matched T919 byte for byte in each build.

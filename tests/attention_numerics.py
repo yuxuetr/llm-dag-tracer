@@ -616,6 +616,11 @@ def check_export(
     for name, target in targets.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, results[name], target, mask[:, :end], dtype)
+      # MLA appends one token. Existing latent and rotary entries are copied exactly.
+      if name.startswith(("present_kv_latent_", "present_k_rope_")):
+        past = history[name.removeprefix("present_")]
+        if not torch.equal(results[name][:, :, :-1], past):
+          raise NumericalConflict(f"{field}: changed history")
     # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
   if low:

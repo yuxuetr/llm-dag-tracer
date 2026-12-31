@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P665–P669](#p665p669-design-and-acceptance) — **4/5 tasks complete** (T916–T920).
+[P665–P669](#p665p669-design-and-acceptance) — **5/5 tasks complete** (T916–T920).
 
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
@@ -6409,6 +6409,6 @@ model denominators separate from all new synthetic evidence.
 
 ## P669 — Verify the greedy context boundary
 
-**Progress** — **0/1 engine tasks complete** (T920). **P1**
+**Progress** — **1/1 engine tasks complete** (T920). **P1**
 
-- [ ] **T920** *(TODO)* T919. Verify Qwen2 and Mistral generation in both batch orders through the final pending token. Test wrong retention and swapped state. Run regression gates and review the available independent evidence for open public checks.
+- [x] **T920** *(DONE)* T919. Verify Qwen2 and Mistral generation in both batch orders through the final pending token. Test wrong retention and swapped state. Run regression gates and review the available independent evidence for open public checks. — Both builds passed 22 boundary checks and 1,524 regression tests. All 74 profiles matched T919. Public counts were unchanged. [T920](calibration/verification.md#t920-results).

@@ -1665,14 +1665,58 @@ def test_causal_precision_padding(case, fault, monkeypatch):
 
   with monkeypatch.context() as patch:
     patch.setattr(cls, "forward", change)
-    if fault == "length":
-      with pytest.raises(NumericalConflict, match="decode.1.key_0"):
-        causal_precision(case, 717, torch.float32)
-    else:
-      changed = causal_precision(case, 717, torch.float32)["errors"]
-      assert changed["decode.1.logits"]["absolute"] > 1e-4
-      assert changed["decode.1.key_0"] == clean["errors"]["decode.1.key_0"]
+    field = "key_0" if fault == "length" else "probabilities_0"
+    with pytest.raises(NumericalConflict, match=f"decode.1.{field}"):
+      causal_precision(case, 717, torch.float32)
   assert causal_precision(case, 717, torch.float32) == clean
+
+
+@pytest.mark.parametrize(
+  "case", ["llama", "qwen2", "mistral", "qwen3", "qwen2_padded", "mistral_padded", "qwen3_window"]
+)
+@pytest.mark.parametrize("layer", [0, 1])
+def test_causal_precision_scale(case, layer, monkeypatch):
+  import attention_numerics as a
+
+  build = a.AutoModelForCausalLM.from_config
+  clean = a.causal_precision(case, 717, torch.bfloat16)
+
+  def change(*args, **kwargs):
+    model = build(*args, **kwargs)
+    model.model.layers[layer].self_attn.scaling *= 2
+    return model
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a.AutoModelForCausalLM, "from_config", change)
+    with pytest.raises(NumericalConflict, match=f"prefill.probabilities_{layer}.*scale"):
+      a.causal_precision(case, 717, torch.bfloat16)
+  assert a.causal_precision(case, 717, torch.bfloat16) == clean
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "rescale"])
+def test_causal_precision_softmax(monkeypatch, fault):
+  from attention_numerics import causal_precision
+  from torch.nn import functional as F
+
+  softmax = F.softmax
+  clean = causal_precision("mistral", 720, torch.float16)
+
+  def change(x, *args, **kwargs):
+    if x.size(-2) == 1:
+      if fault == "missing":
+        return x.float().log_softmax(-1).exp()
+      if fault == "duplicate":
+        softmax(x, *args, **kwargs)
+      else:
+        x = x * 2
+    return softmax(x, *args, **kwargs)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(F, "softmax", change)
+    with pytest.raises(ValueError, match="decode.1.probabilities_0") as error:
+      causal_precision("mistral", 720, torch.float16)
+    assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  assert causal_precision("mistral", 720, torch.float16) == clean
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "shift"])

@@ -1772,6 +1772,9 @@ score products of Llama, Qwen2, Mistral and dense Qwen3. The
 [padded precision checks](calibration/verification.md#t922-results)
 validate physical cache shapes before comparing valid tokens.
 Some BF16 query errors pass every cache and logit check in these small fixtures.
+The [eager score check](calibration/verification.md#t923-results)
+also compares visible softmax inputs to the scaled matrix products
+and checks that forbidden keys receive zero probability.
 
 ### Choosing a sequence mode
 

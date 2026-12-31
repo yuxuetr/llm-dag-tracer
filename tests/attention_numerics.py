@@ -827,7 +827,8 @@ def causal_precision(
 
   padded = case == "qwen3_window" or case in PADDED
   check_queries = padded or case in ("llama", "qwen2", "mistral", "qwen3")
-  score_inputs: list[Tensor] = []
+  products: list[tuple[Tensor, Tensor]] = []
+  softmaxes: list[tuple[Tensor, Tensor]] = []
 
   class Observe(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
@@ -841,16 +842,39 @@ def causal_precision(
         # QK contracts over 12 or 16 features. Probability × V contracts
         # over at most six tokens in this fixed 4 + 1 + 1 fixture.
         if name == "bmm" and check_queries and args[0].size(-1) == expected["query_0"].size(-1):
-          score_inputs.append(args[0].clone())
+          products.append((args[0].clone(), result.clone()))
+        if name == "_softmax" and check_queries:
+          softmaxes.append((args[0].clone(), result.clone()))
       return result
 
-  def record_query(module, args, result):
+  def record_attention(module, args, result):
     name = f"query_{module.layer_idx}"
-    if not score_inputs:
+    if not products:
       raise ValueError(f"{stage}.{name}: missing score product")
-    if len(score_inputs) != 1 or name in observed:
+    if len(products) != 1 or name in observed:
       raise NumericalConflict(f"{stage}.{name}: duplicate score product")
-    observed[name] = score_inputs.pop().unflatten(0, (ids.size(0), -1))
+    query, product = products.pop()
+    observed[name] = query.unflatten(0, (ids.size(0), -1))
+
+    field = f"probabilities_{module.layer_idx}"
+    if not softmaxes:
+      raise ValueError(f"{stage}.{field}: missing softmax")
+    if len(softmaxes) != 1:
+      raise NumericalConflict(f"{stage}.{field}: duplicate softmax")
+    scores, probabilities = softmaxes.pop()
+    target = terms[field]
+    if scores.shape != target.shape or product.shape != target.flatten(0, 1).shape:
+      raise NumericalConflict(f"{stage}.{field}: unexpected score layout")
+    # In these short, finite fixtures FP64 probabilities are positive at
+    # every permitted key. Padded queries can have no legal keys at all.
+    valid = mask[:, None, start:end, None].bool()
+    visible = valid & (target > 0)
+    if probabilities[valid & (target == 0)].count_nonzero():
+      raise NumericalConflict(f"{stage}.{field}: forbidden key has nonzero probability")
+    # Scale in the product dtype before the eager softmax promotes to FP32.
+    scaled = (product * expected[name].size(-1) ** -0.5).view_as(scores)
+    if not torch.equal(scores[visible], scaled[visible].float()):
+      raise NumericalConflict(f"{stage}.{field}: incorrect scaled scores")
 
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(seed)
@@ -916,7 +940,7 @@ def causal_precision(
       with ExitStack() as hooks, Observe():
         if check_queries:
           for layer in model.model.layers:
-            hooks.enter_context(layer.self_attn.register_forward_hook(record_query))
+            hooks.enter_context(layer.self_attn.register_forward_hook(record_attention))
         if case == "moe":
           observe_mixture(hooks, model.model.layers[1].mlp, tokens, observed)
         supplied = {} if implicit else {"position_ids": pos[:, start:end].clone()}

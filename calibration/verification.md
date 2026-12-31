@@ -29511,3 +29511,49 @@ Mistral. Qwen3 failed all nine stages. For each clean dense fixture on
 seed 717 the input of FP32 softmax at visible positions exactly
 matched the observed batched score product multiplied by the inverse
 square root of the width in the requested dtype.
+
+### T923 results
+
+Repeat the [T916 command](#t916-results). T922 failed 20 new
+expectations, including all 14 layer scale edits, three altered
+softmax calls and three mask changes previously visible only in
+downstream errors. In the fixed dense CPU fixtures require one score
+product and one FP32 softmax per layer. Scale the observed product
+in its measured dtype by the inverse square root of the independently
+derived query width. Compare visible inputs exactly after promotion.
+For these short finite fixtures, every permitted key has positive
+FP64 probability. Use that pattern only on valid query rows and
+require exact zero probability for forbidden keys. Do not apply this
+assumption to arbitrary trained inputs or fused SDPA kernels.
+
+Both builds passed all 191 selected tests. A missing batched product
+or softmax is unavailable. Repeated calls, changed scores and leaked
+keys are conflicts. The original tolerances stayed fixed. For an
+additional BF16 check, attach a pre-hook to either layer's attention
+module. On exactly one designated call double its scaling and require
+an immediate conflict at the corresponding step and layer. Across
+seven fixtures, six seeds, three stages and two layers, each build
+detected all 252 edits at the correct location. All 42 restored
+chains matched exactly.
+
+All 453 attention tests passed per build. Combined with the other
+1,148 cases rerun at T920, the current branch passed 1,601 distinct
+cases across the nine related test files per build. The remaining
+3,438 IDs matched the T914 test lists, accounting for the 5,039
+collected IDs. The whole suite was not rerun. Ruff and full Pyright
+passed. Each build reproduced its T919 report byte for byte and
+matched the original T717 measurements and direct Bamba calls.
+Public model coverage remains as recorded at T920.
+
+#### Priorities after T923
+
+1. Evaluate BF16 and FP16 on exported SDPA with the same Qwen2 and
+   Mistral inputs. The current export requests FP32 only. Start with
+   one direct request and one native cache handoff. Probe actual input
+   and output dtypes, then calibrate on disjoint seeds before adding
+   checks. Do not assume the eager score product is observable.
+2. For DeepSeek MLA, distinguish the unrotated and rotated query
+   channels before calibrating their errors. The T917 score check
+   currently covers only dense decoders.
+3. Keep public release decisions tied to new independent model,
+   checkpoint or kernel evidence. See the [T920 review](#t920-results).

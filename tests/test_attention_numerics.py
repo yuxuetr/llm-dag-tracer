@@ -1601,7 +1601,7 @@ def test_causal_precision(case, dtype, seed):
       for field in ("logits", "query_0", "key_0", "value_0", "query_1", "key_1", "value_1")
     }
   else:
-    assert len(rows) == 3 * 9
+    assert len(rows) == 3 * (13 if case == "moe" else 9)
   for name, row in rows.items():
     assert row["device"] == "cpu"
     assert row["dtype"] == str(torch.float32 if "recurrent" in name else dtype)
@@ -2125,15 +2125,36 @@ def test_mla_precision(case, dtype, seed):
   report = causal_precision(case, seed, dtype)
   stages = ("prefill", "decode.1", "decode.2")
   fields = {
-    f"{role}_{i}" for i in (0, 1) for role in ("query_nope", "query_rope", "kv_latent", "k_rope")
+    f"{role}_{i}"
+    for i in (0, 1)
+    for role in (
+      "query_nope",
+      "query_rope",
+      "kv_latent",
+      "k_rope",
+      "expanded_key_nope",
+      "expanded_key_rope",
+    )
   }
   assert report["positions"] == [[[0, 1, 2, 3]] * 2, [[4]] * 2, [[5]] * 2]
   assert set(report["errors"]) == {f"{s}.{k}" for s in stages for k in fields | {"logits"}}
   nope, rope, other = MLA_LIMITS[case][dtype]
+  # T929 bounds for the actual transposed key in QK, independent of the cache.
+  key_nope = (1, 4) if dtype == torch.float32 else (0.5, 2)
+  key_rope = (2, 4) if dtype == torch.float32 else (1, 2)
+  if dtype == torch.bfloat16 and case == "mla_rank":
+    key_rope = (0.5, 2)
+  limits = {
+    "query_nope": nope,
+    "query_rope": rope,
+    "expanded_key_nope": key_nope,
+    "expanded_key_rope": key_rope,
+  }
   eps = torch.finfo(dtype).eps
   for name, row in report["errors"].items():
     assert row["device"] == "cpu" and row["dtype"] == str(dtype)
-    absolute, relative = nope if ".query_nope" in name else rope if ".query_rope" in name else other
+    role = name.rsplit(".", 1)[1].rsplit("_", 1)[0]
+    absolute, relative = limits.get(role, other)
     assert row["absolute"] <= absolute * eps and row["relative"] <= relative * eps, (name, row)
   for observed in report["operators"].values():
     assert str(dtype) in observed["bmm"]
@@ -2149,7 +2170,9 @@ def test_mla_precision(case, dtype, seed):
     assert causal_precision(case, seed, dtype) == report
 
 
-@pytest.mark.parametrize("fault", ["missing", "duplicate", "layout", "latent", "rotary"])
+@pytest.mark.parametrize(
+  "fault", ["missing", "duplicate", "layout", "latent", "rotary", "key_length"]
+)
 def test_mla_precision_evidence(monkeypatch, fault):
   import recurrent_numerics as shared
   from attention_numerics import causal_precision
@@ -2164,6 +2187,8 @@ def test_mla_precision_evidence(monkeypatch, fault):
         matmul(x, y)
       if fault == "layout":
         return matmul(x.repeat_interleave(2, 1), y.repeat_interleave(2, 1))[:, ::2]
+      if fault == "key_length":
+        return torch.nn.functional.pad(matmul(x, y[..., :-1]), (0, 1))
     return matmul(x, y)
 
   def drop(output):
@@ -2172,7 +2197,9 @@ def test_mla_precision_evidence(monkeypatch, fault):
       result.pop("key_0" if fault == "latent" else "value_0")
     return result
 
-  field = {"latent": "kv_latent_0", "rotary": "k_rope_0"}.get(fault, "query_0")
+  field = {"latent": "kv_latent_0", "rotary": "k_rope_0", "key_length": "expanded_key_0"}.get(
+    fault, "query_0"
+  )
   with monkeypatch.context() as patch:
     if fault in ("latent", "rotary"):
       patch.setattr(shared, "native_states", drop)
@@ -2180,4 +2207,40 @@ def test_mla_precision_evidence(monkeypatch, fault):
       patch.setattr(torch, "matmul", change)
     with pytest.raises(ValueError, match=f"decode.1.{field}") as error:
       causal_precision("mla_rank_pairs", 717, torch.bfloat16)
-    assert isinstance(error.value, NumericalConflict) == (fault in ("duplicate", "layout"))
+    assert isinstance(error.value, NumericalConflict) == (
+      fault in ("duplicate", "layout", "key_length")
+    )
+
+
+@pytest.mark.parametrize("case", MLA_LIMITS)
+@pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
+def test_mla_precision_expanded_key(case, seed, monkeypatch):
+  from attention_numerics import causal_precision
+
+  matmul = torch.matmul
+
+  def erase(q, k):
+    nonlocal calls
+    if q.ndim == 4 and q.size(-1) == 14:
+      calls += 1
+      if calls % 2 == 1:
+        k = k.clone()
+        k[..., channels, :] = 0
+    return matmul(q, k)
+
+  clean = causal_precision(case, seed, torch.bfloat16)
+  for role, sibling, channels in (
+    ("nope", "rope", slice(None, 6)),
+    ("rope", "nope", slice(6, None)),
+  ):
+    calls = 0
+    with monkeypatch.context() as patch:
+      patch.setattr(torch, "matmul", erase)
+      changed = causal_precision(case, seed, torch.bfloat16)["errors"]
+    assert calls == 6
+    for stage in ("prefill", "decode.1", "decode.2"):
+      assert changed[f"{stage}.expanded_key_{role}_0"]["relative"] == pytest.approx(1.0)
+      for field in ("kv_latent", "k_rope", "query_nope", "query_rope", f"expanded_key_{sibling}"):
+        key = f"{stage}.{field}_0"
+        assert changed[key] == clean["errors"][key]
+  assert causal_precision(case, seed, torch.bfloat16) == clean

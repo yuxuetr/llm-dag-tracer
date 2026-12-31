@@ -933,7 +933,7 @@ def causal_precision(
   padded = case == "qwen3_window" or case in PADDED
   routed = case in ("moe", "moe_raw")
   check_queries = case != "bamba"
-  products: list[tuple[Tensor, Tensor]] = []
+  products: list[tuple[Tensor, Tensor, Tensor]] = []
   softmaxes: list[tuple[Tensor, Tensor]] = []
 
   class Observe(TorchDispatchMode):
@@ -948,7 +948,7 @@ def causal_precision(
         # QK contracts over 12, 14 or 16 features. Probability × V contracts
         # over at most six tokens in this fixed 4 + 1 + 1 fixture.
         if name == "bmm" and check_queries and args[0].size(-1) == expected["query_0"].size(-1):
-          products.append((args[0].clone(), result.clone()))
+          products.append((args[0].clone(), args[1].clone(), result.clone()))
         if name == "_softmax" and check_queries:
           softmaxes.append((args[0].clone(), result.clone()))
       return result
@@ -959,10 +959,15 @@ def causal_precision(
       raise ValueError(f"{stage}.{name}: missing score product")
     if len(products) != 1 or name in observed:
       raise NumericalConflict(f"{stage}.{name}: duplicate score product")
-    query, product = products.pop()
+    query, transposed_key, product = products.pop()
     if query.shape != expected[name].flatten(0, 1).shape:
       raise NumericalConflict(f"{stage}.{name}: unexpected query layout")
     observed[name] = query.unflatten(0, (ids.size(0), -1))
+    if mla:
+      key = f"expanded_key_{module.layer_idx}"
+      if transposed_key.shape != expected[key].flatten(0, 1).transpose(1, 2).shape:
+        raise NumericalConflict(f"{stage}.{key}: unexpected key layout")
+      observed[key] = transposed_key.transpose(1, 2).unflatten(0, (ids.size(0), -1))
 
     field = f"probabilities_{module.layer_idx}"
     if not softmaxes:
@@ -1056,7 +1061,9 @@ def causal_precision(
         )
         expected = {**cache_states(terms), "logits": terms["logits"]}
         if check_queries:
-          expected.update({k: v for k, v in terms.items() if k.startswith("query_")})
+          expected.update(
+            {k: v for k, v in terms.items() if k.startswith(("query_", "expanded_key_"))}
+          )
       seen = {}
       observed = {}
       with ExitStack() as hooks, Observe():
@@ -1076,7 +1083,9 @@ def causal_precision(
       if cache is None:
         raise ValueError(f"{stage}: missing cache")
       actual = native_states(out)
-      actual.update({k: v for k, v in observed.items() if k.startswith("query_")})
+      actual.update(
+        {k: v for k, v in observed.items() if k.startswith(("query_", "expanded_key_"))}
+      )
       if mla:
         for i in range(cfg.num_hidden_layers):
           for slot, role in (("key", "kv_latent"), ("value", "k_rope")):
@@ -1091,14 +1100,14 @@ def causal_precision(
           raise ValueError(f"{stage}.{key}: missing measurement")
         if padded:
           value, target = valid_tokens(f"{stage}.{key}", value, target, mask[:, :end])
-        if mla and key.startswith("query_"):
+        if mla and key.startswith(("query_", "expanded_key_")):
           # The score scale uses the full width. Measure each channel block separately.
           split = cfg.qk_nope_head_dim
-          index = key.removeprefix("query_")
-          rows[f"{stage}.query_nope_{index}"] = precision_error(
+          role, index = key.rsplit("_", 1)
+          rows[f"{stage}.{role}_nope_{index}"] = precision_error(
             value[..., :split], target[..., :split]
           )
-          rows[f"{stage}.query_rope_{index}"] = precision_error(
+          rows[f"{stage}.{role}_rope_{index}"] = precision_error(
             value[..., split:], target[..., split:]
           )
         else:

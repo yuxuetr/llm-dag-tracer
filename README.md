@@ -1788,11 +1788,12 @@ remains unknown. The 74-profile JSON above still covers FP32 only.
 
 For [DeepSeek MLA](calibration/verification.md#t928-results), run
 `python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_precision`.
-These eager tests check the unrotated and rotary query channels
-separately on V2 and V3, including direct and low-rank projections
-and two routed variants. The reference uses the full query width
-for attention scaling. The tests also check the compressed KV and
-shared rotary key in the cache.
+These eager tests check unrotated and rotary channels separately
+in both queries and [expanded keys](calibration/verification.md#t929-results)
+at the actual score product. They cover V2 and V3, including direct
+and low-rank projections and two routed variants. The reference
+uses the full query width for attention scaling. The tests also
+check the compressed KV and shared rotary key in the cache.
 
 ### Choosing a sequence mode
 

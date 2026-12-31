@@ -29730,3 +29730,52 @@ in all three stages. All 63 stages passed. Erasing only the rotary
 part also passed all 63 stages. Erasing the whole expanded V at the
 probability product failed all 63. Both builds agreed. These edits
 occur after the compressed cache has been read.
+
+### T929 results
+
+Repeat the [T928 command](#t928-results). Before the change 29
+selected expectations failed, including a shortened transposed K
+whose product was padded back to the original score shape.
+Observe both operands of the same batched product. Validate physical
+shapes before restoring heads and splitting each expanded key
+into the two channel blocks. This comparison uses the independent
+FP64 latent expansion. It does not infer K from the measured cache.
+
+Both builds reproduced the 756 calibration measurements obtained
+at the four-dimensional matmul input on seeds 717–719. With the
+[bounds frozen in c576995](../TODOs.md#p678--check-expanded-mla-keys)
+all 756 holdout measurements also passed. The two environments agreed
+exactly. All 1,701 other T928 holdout observations, 1,539 T717
+measurements and the Bamba direct calls remained unchanged.
+
+Each BF16 key erasure after expansion gave relative L2 error one
+for the changed first-layer block. The other K block, both Q blocks
+and both compressed cache slots remained unchanged in that layer.
+Both builds detected all 126 previously missed stages and 126 more
+on 720–722. All 42 clean chains reproduced exactly.
+
+Both builds passed 364 selected tests including the 43 new cases.
+Together with the remaining 330 attention tests at T928 and the
+other 1,148 tests this gives 1,842 distinct tests run per build
+on this branch. The other 3,438 IDs match the T914 lists, accounting
+for 5,280 collected tests. The full suite was not rerun. Both full
+Pyright checks passed. Ruff checked and verified formatting on 106
+files. The 74-profile FP32 audits still match T919 byte for byte.
+
+#### Priorities after T929
+
+1. Probe the exported DeepSeek-V3 rank and interleaved fixture on CPU
+   in BF16 and FP16. The existing low precision SDPA checks are
+   limited to padded Qwen2 and Mistral. Establish actual call shapes,
+   including 14 query/key features versus 10 value features, and
+   distinguish compressed history from expanded operands before
+   calibrating. Keep eager and exported error limits independent.
+2. For eager MLA, direct V observation has lower priority for now.
+   Repeating the T928 BF16 probe at the probability product with
+   the first layer's whole V erased, feature zero erased in each
+   head, or the first two heads swapped gave 63/63 detected stages
+   per edit on both builds. This does not prove V correctness.
+   Revisit when a changed V passes all measured checks.
+3. Public decisions still require independent evidence for the
+   [T928 gaps](#t928-results). Retain missing header fields, unknown
+   position limits and opaque kernel costs until that evidence exists.

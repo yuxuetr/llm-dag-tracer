@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P695–P699](#p695p699-design-and-acceptance) — **0/5 tasks complete** (T946–T950).
+[P695–P699](#p695p699-design-and-acceptance) — **1/5 tasks complete** (T946–T950).
 
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
@@ -6778,9 +6778,9 @@ reports, public protocols and evidence decisions.
 
 ## P695 — Calibrate unpadded grouped attention
 
-**Progress** — **0/1 engine tasks complete** (T946). **P0**
+**Progress** — **1/1 engine tasks complete** (T946). **P0**
 
-- [ ] **T946** *(TODO)* T945. Freeze Llama, Qwen2 and Mistral limits for both requests. Check head widths, positions, full and sliding histories and handoff identity.
+- [x] **T946** *(DONE)* T945. Freeze Llama, Qwen2 and Mistral limits for both requests. Check head widths, positions, full and sliding histories and handoff identity. — Both builds reproduced 1,476 measurements and passed 37 tests. The three sets of limits are frozen. [T946](calibration/verification.md#t946-results).
 
 ## P696 — Calibrate full attention Qwen3
 

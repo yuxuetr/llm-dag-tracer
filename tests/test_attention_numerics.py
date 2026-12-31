@@ -1908,21 +1908,26 @@ def test_missing_rotary_boundary(monkeypatch):
   assert not isinstance(err.value, NumericalConflict)
 
 
-@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize(
+  "case,seed",
+  [(c, s) for c in ("qwen2_padded", "mistral_padded") for s in range(717, 723)]
+  + [("mla_rank_pairs", s) for s in range(717, 720)],
+)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
-@pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
 def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
   import attention_numerics as a
 
   fixture, replay = a.fixture, a.replay_program
+  mla = case.startswith("mla_")
+  roles = ("kv_latent", "k_rope") if mla else ("key", "value")
   history = {}
   stages = []
 
   def remember(module, args, output):
     for i, layer in enumerate(output.cache.layers):
-      history[f"key_{i}"] = layer.keys
-      history[f"value_{i}"] = layer.values
+      history[f"{roles[0]}_{i}"] = layer.keys
+      history[f"{roles[1]}_{i}"] = layer.values
 
   def sample(*args):
     model, ids = fixture(*args)
@@ -1933,11 +1938,13 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
   def inspect(prepared, inputs, stage, vocab):
     stages.append(stage)
     if stage != "prefill":
-      for role in ("key_0", "value_0", "key_1", "value_1"):
+      for role in (f"{name}_{i}" for name in roles for i in range(2)):
         past = inputs["past_" + role]
         assert past.dtype == dtype
         length = 2 if case == "mistral_padded" else inputs["attention_mask"].size(1) - 1
         assert past.size(-2) == length
+        if mla:
+          assert past.shape == (2, 1, length, 12 if role.startswith("kv_latent") else 8)
         if native or stage == "decode.2":
           assert past is history[role]
     result = replay(prepared, inputs, stage, vocab)
@@ -1952,14 +1959,19 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
   prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
   rows = a.check_export(case, prefix, chunks, seed=seed, dtype=dtype)
   assert stages == (["decode.3", "decode.4"] if native else ["prefill", "decode.1", "decode.2"])
+  operands = ("query_nope", "query_rope", "key_nope", "key_rope") if mla else ("query", "key")
   calls = {
     f"{stage}.sdpa_{layer}.{role}"
     for stage in stages
     for layer in (0, 1)
-    for role in ("query", "key", "value", "context")
+    for role in (*operands, "value", "context")
   }
   assert {name for name in rows if ".sdpa_" in name} == calls
-  assert len(rows) == (31 if native else 11) + len(calls)
+  native_count = 43 if mla else 31
+  assert len(rows) == (native_count if native else 11) + len(calls)
+  assert {name for name in rows if ".present_" in name} == {
+    f"{stage}.present_{role}_{i}" for stage in stages[-2:] for role in roles for i in range(2)
+  }
   assert sum("probabilities_" in name for name in rows) == (6 if native else 0)
   for row in rows.values():
     assert row["dtype"] == str(dtype) and row["device"] == "cpu"
@@ -1967,7 +1979,8 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
 
 
 @pytest.mark.parametrize("fault", ["missing", "dtype", "length", "nonfinite"])
-def test_sdpa_precision_output(fault, monkeypatch):
+@pytest.mark.parametrize("case,role", [("mistral_padded", "key_1"), ("mla_rank_pairs", "k_rope_1")])
+def test_sdpa_precision_output(fault, case, role, monkeypatch):
   import attention_numerics as a
 
   replay = a.replay_program
@@ -1977,7 +1990,7 @@ def test_sdpa_precision_output(fault, monkeypatch):
     if stage != "decode.3":
       return result
     values = list(result)
-    slot = prepared.output_names.index("present_key_1")
+    slot = prepared.output_names.index("present_" + role)
     key = values[slot]
     values[slot] = {
       "missing": None,
@@ -1988,8 +2001,8 @@ def test_sdpa_precision_output(fault, monkeypatch):
     return tuple(values)
 
   monkeypatch.setattr(a, "replay_program", change)
-  with pytest.raises(ValueError, match="decode.3.present_key_1") as error:
-    a.check_export("mistral_padded", 3, (2, 3, 1, 1), seed=717, dtype=torch.bfloat16)
+  with pytest.raises(ValueError, match=f"decode.3.present_{role}") as error:
+    a.check_export(case, 3, (2, 3, 1, 1), seed=717, dtype=torch.bfloat16)
   assert isinstance(error.value, NumericalConflict) == (fault in ("dtype", "length"))
 
 
@@ -2064,6 +2077,29 @@ def test_sdpa_precision_corruption(case, fault, port, monkeypatch):
     with pytest.raises(NumericalConflict, match=f"decode.3.{port}"):
       run()
   assert run() == clean
+
+
+@pytest.mark.parametrize("fault", ["missing", "width"])
+def test_mla_sdpa_precision_operands(fault, monkeypatch):
+  from attention_numerics import ExportAttention, check_export
+
+  errors = ExportAttention.errors
+
+  def inspect(self, stage, expected, mask, dtype, layers):
+    assert len(self.calls) == 2
+    (q, k, v, visible), options, context = self.calls[1]
+    assert q.shape == k.shape == (2, 4, 7, 14)
+    assert v.shape == context.shape == (2, 4, 7, 10)
+    assert visible.shape == (2, 1, 7, 7)
+    # Losing one channel must fail before either block is compared.
+    key = None if fault == "missing" else k[..., :-1]
+    self.calls[1] = ((q, key, v, visible), options, context)
+    return errors(self, stage, expected, mask, dtype, layers)
+
+  monkeypatch.setattr(ExportAttention, "errors", inspect)
+  with pytest.raises(ValueError, match="prefill.sdpa_1.key:") as err:
+    check_export("mla_rank_pairs", 7, seed=717, dtype=torch.bfloat16)
+  assert isinstance(err.value, NumericalConflict) == (fault == "width")
 
 
 def test_sdpa_precision_scope():

@@ -29779,3 +29779,33 @@ files. The 74-profile FP32 audits still match T919 byte for byte.
 3. Public decisions still require independent evidence for the
    [T928 gaps](#t928-results). Retain missing header fields, unknown
    position limits and opaque kernel costs until that evidence exists.
+
+### T930 results
+
+Run the [T924 loop](#t924-results) with `case = "mla_rank_pairs"`.
+Use Python 3.12.9, PyTorch 2.15.0 and Transformers 5.26.0 or the
+clean 5.28.0.dev0 checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`,
+offline on CPU. Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k '(sdpa_precision and (mla or scope)) or chunked_export_handoff or export_vs_reference'`.
+
+Both builds initially rejected all 16 requests. During implementation
+a missing recorded key raised an attribute error. Now missing and
+nonfinite observations are unavailable, while a changed dtype or
+shape is a conflict. The 37 selected tests and Pyright passed on each
+build. Check the unsplit operand shapes first. Each of two layers
+then contributes six SDPA measurements per export. The two cache
+slots retain a single head each. The first is the normalized latent
+vector and the second holds the shared rotated features. The tests
+check identity across actual handoffs, excluding the first decode
+after a logits-only prefill.
+
+The builds agreed exactly on 684 measurements from seeds 717–719.
+Direct chains gave 47 per run, native handoffs 67. Applying the
+[T930 rule](../TODOs.md#p679p683-design-and-acceptance) gives these
+absolute and relative L2 limits in dtype epsilon units.
+
+| Dtype | Group | Count | Maxima | Frozen limits |
+| --- | --- | --- | --- | --- |
+| BF16 | Latent | 42 | 2.7032, 0.7098 | 8, 2 |
+| BF16 | Remaining | 300 | 0.3948, 0.9553 | 1, 2 |
+| FP16 | Latent | 42 | 2.1373, 0.6349 | 8, 2 |
+| FP16 | Remaining | 300 | 0.4238, 1.0318 | 1, 4 |

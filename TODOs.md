@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P659–P663](#p659p663-design-and-acceptance) — **4/5 tasks complete** (T910–T914).
+[P659–P663](#p659p663-design-and-acceptance) — **5/5 tasks complete** (T910–T914).
 
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
@@ -6325,6 +6325,6 @@ protocols and never promote fields from unchanged counters alone.
 
 ## P663 — Reconcile public replays and field evidence
 
-**Progress** — **0/1 engine tasks complete** (T914). **P1**
+**Progress** — **1/1 engine tasks complete** (T914). **P1**
 
-- [ ] **T914** *(TODO)* T910–T913. Mutate and restore all 22 affected pairs. Compare the 69 paired requests, public matrix and compute exports to T908 in both environments, run regression gates and review unresolved fields against available evidence.
+- [x] **T914** *(DONE)* T910–T913. Mutate and restore all 22 affected pairs. Compare the 69 paired requests, public matrix and compute exports to T908 in both environments, run regression gates and review unresolved fields against available evidence. — Both builds rejected all 132 live changes and 12,332 graph or counter edits. The twelve files reproduced T908. [T914](calibration/verification.md#t914-results).

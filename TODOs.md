@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P689–P693](#p689p693-design-and-acceptance) — **2/5 tasks complete** (T940–T944).
+[P689–P693](#p689p693-design-and-acceptance) — **3/5 tasks complete** (T940–T944).
 
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
@@ -6714,9 +6714,9 @@ decisions. Check pinned local evidence before reporting coverage.
 
 ## P691 — Challenge mixed attention on untouched seeds
 
-**Progress** — **0/1 engine tasks complete** (T942). **P0**
+**Progress** — **1/1 engine tasks complete** (T942). **P0**
 
-- [ ] **T942** *(TODO)* T941. Test the frozen bounds on 720–722. Edit live window and full masks, Q/K, grouped heads and retained slots independently. Verify recovery and missing evidence.
+- [x] **T942** *(DONE)* T941. Test the frozen bounds on 720–722. Edit live window and full masks, Q/K, grouped heads and retained slots independently. Verify recovery and missing evidence. — All 492 holdout measurements passed per build. Eight live graph edits and 48 cache changes were detected. [T942](calibration/verification.md#t942-results).
 
 ## P692 — Check routed reduction after weighting
 

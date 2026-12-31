@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P740–P744](#p740p744-design-and-acceptance) — **0/5 tasks complete** (T991–T995).
+[P740–P744](#p740p744-design-and-acceptance) — **1/5 tasks complete** (T991–T995).
 
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
@@ -7357,9 +7357,9 @@ field counts only with new independent release evidence.
 
 ## P740 — Verify the YaRN grid at construction and replay
 
-**Progress** — **0/1 engine tasks complete** (T991). **P0**
+**Progress** — **1/1 engine tasks complete** (T991). **P0**
 
-- [ ] **T991** *(TODO)* T989. Verify the four-bin declaration and materialized frequencies for both construction paths and both dtypes. Reject missing or edited declarations, grids and phase inputs. Keep the ordinary precision guard.
+- [x] **T991** *(DONE)* T989. Verify the four-bin declaration and materialized frequencies for both construction paths and both dtypes. Reject missing or edited declarations, grids and phase inputs. Keep the ordinary precision guard. — Both builds passed 60 tests including 24 construction controls. [T991](calibration/verification.md#t991-results).
 
 ## P741 — Measure both DeepSeek decode paths
 

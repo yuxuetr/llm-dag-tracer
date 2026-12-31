@@ -79,19 +79,23 @@ def config(case: str):
   )
 
 
+@torch.no_grad()
+def randomize_qwen2_bias(model):
+  # Zero initialization would hide an omitted projection bias.
+  for layer in model.model.layers:
+    attn = layer.self_attn
+    for proj in (attn.q_proj, attn.k_proj, attn.v_proj):
+      proj.bias.uniform_(-0.04, 0.04)
+
+
 def fixture(case: str, prefix: int, continuation: int = 2):
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(609)
     model = (
       AutoModelForCausalLM.from_config(config(case), attn_implementation="eager").eval().float()
     )
-    if case == "qwen2":
-      # Zero initialization would hide an omitted projection bias.
-      with torch.no_grad():
-        for layer in model.model.layers:
-          attn = layer.self_attn
-          for proj in (attn.q_proj, attn.k_proj, attn.v_proj):
-            proj.bias.uniform_(-0.04, 0.04)
+    if model.config.model_type == "qwen2":
+      randomize_qwen2_bias(model)
     if case in ("moe", "moe_raw"):
       gate = model.model.layers[1].mlp.gate
       gate.e_score_correction_bias.uniform_(-0.04, 0.04)
@@ -787,8 +791,10 @@ def causal_precision(
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
       result = func(*args, **(kwargs or {}))
       name = func.overloadpacket.__name__
-      if name in {"mm", "bmm", "_softmax", "mean", "rsqrt"}:
+      if name in {"mm", "addmm", "bmm", "_softmax", "mean", "rsqrt"}:
         assert args[0].dtype == result.dtype and result.device.type == "cpu"
+        if name == "addmm":
+          assert args[1].dtype == args[2].dtype == result.dtype
         seen.setdefault(name, set()).add(str(result.dtype))
       return result
 
@@ -798,6 +804,8 @@ def causal_precision(
     if case == "moe":
       cfg._experts_implementation = "eager"
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval().float()
+    if case == "qwen2":
+      randomize_qwen2_bias(model)
     if case == "moe":
       # Guarantee an unambiguous selection across precision changes.
       bias = model.model.layers[1].mlp.gate.e_score_correction_bias
@@ -852,15 +860,21 @@ def causal_precision(
         assert torch.equal(observed["dispatch"], terms["expert_ids_1"].flatten(0, 1))
       operators[stage] = {key: sorted(values) for key, values in seen.items()}
       cache = out.cache
+      if cache is None:
+        raise ValueError(f"{stage}: missing cache")
       actual = native_states(out)
       if case == "moe":
         for i in range(2):
           actual[f"kv_latent_{i}"] = actual.pop(f"key_{i}")
           actual[f"k_rope_{i}"] = actual.pop(f"value_{i}")
       actual["logits"] = out.logits
-      assert actual.keys() == expected.keys()
-      for key, value in actual.items():
-        rows[f"{stage}.{key}"] = precision_error(value, expected[key])
+      if extra := actual.keys() - expected.keys():
+        raise NumericalConflict(f"{stage}: unexpected states {sorted(extra)}")
+      for key, target in expected.items():
+        value = actual.get(key)
+        if value is None:
+          raise ValueError(f"{stage}.{key}: missing measurement")
+        rows[f"{stage}.{key}"] = precision_error(value, target)
   return {"errors": rows, "operators": operators, "positions": positions}
 
 

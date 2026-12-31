@@ -29302,3 +29302,39 @@ not change public field status or establish trained checkpoint accuracy.
    on the new numerical paths. Keep real and synthetic evidence separate.
 3. Revisit the [476 open native checks](#t914-results) when independent
    header, position or kernel evidence changes.
+
+### T916 results
+
+Use Python 3.12.9, Torch 2.15.0 and Transformers 5.26.0 or the clean
+5.28.0.dev0 source tree at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Run offline with one CPU thread in each [T902 environment](#t902-results).
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'causal_precision or bamba_implicit'
+```
+
+The [frozen limits](../TODOs.md#p665p669-design-and-acceptance)
+in d6173c7 include both layers' post-rotary query calibration for
+T917. T916 first checks all four KV tensors and logits per step.
+Qwen2 uses nonzero biases as in T915, so its calibration differs from
+the T915 default initialization. Take the FP64 copy before rounding
+the measured model. Observe CPU matrix dtypes including Qwen2's
+biased linear products. Check the rotary inputs for both rows.
+
+Both builds initially failed 18 unobserved Qwen2 addmm checks and
+two cache controls. Removing a value now reports the specific missing
+field at decode.1 and an extra key gives a conflict. Both restore
+exactly. The 27 new holdouts passed all 405 comparisons per build.
+Maximum absolute and relative L2 errors in requested epsilon units
+over the 45 holdout observations per cell were as follows.
+
+| Family | FP32 | BF16 | FP16 |
+| --- | --- | --- | --- |
+| Qwen2 | 1.462, 1.512 | 0.431, 0.812 | 0.399, 0.759 |
+| Mistral | 1.201, 1.555 | 0.437, 0.796 | 0.412, 0.811 |
+| Dense Qwen3 | 5.185, 1.903 | 3.492, 1.146 | 3.357, 0.967 |
+
+All 81 affected first-layer keys failed after erasure. Logits alone
+missed 9/9 Qwen2 and 8/9 Mistral BF16 stages including all six final
+steps. Every clean repeat matched. These are synthetic CPU results
+for the specified shapes, seeds and positions.

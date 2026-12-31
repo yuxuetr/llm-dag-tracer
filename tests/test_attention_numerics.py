@@ -1410,7 +1410,7 @@ def test_duplicate_expert_work(monkeypatch, branch):
     a.check_decoder("moe", 7)
 
 
-@pytest.mark.parametrize("case", ["llama", "moe", "bamba"])
+@pytest.mark.parametrize("case", ["llama", "moe", "bamba", "qwen2", "mistral", "qwen3"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("seed", [717, 718, 719, 720, 721, 722])
 def test_causal_precision(case, dtype, seed):
@@ -1421,6 +1421,9 @@ def test_causal_precision(case, dtype, seed):
   # Frozen from the 717–719 maxima before measuring 720–722.
   limits = {
     "llama": {torch.float32: (4, 4), torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+    "qwen2": {torch.float32: (4, 4), torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+    "mistral": {torch.float32: (4, 4), torch.bfloat16: (1, 2), torch.float16: (1, 2)},
+    "qwen3": {torch.float32: (16, 4), torch.bfloat16: (8, 2), torch.float16: (8, 2)},
     "moe": {torch.float32: (16, 4), torch.bfloat16: (4, 2), torch.float16: (8, 2)},
     "bamba": {torch.float32: (8, 16), torch.bfloat16: (4, 4), torch.float16: (4, 4)},
   }
@@ -1432,6 +1435,12 @@ def test_causal_precision(case, dtype, seed):
 
   rows = report["errors"]
   assert len(rows) == 3 * (9 if case == "bamba" else 5)
+  if case in ("qwen2", "mistral", "qwen3"):
+    assert set(rows) == {
+      f"{stage}.{field}"
+      for stage in ("prefill", "decode.1", "decode.2")
+      for field in ("logits", "key_0", "value_0", "key_1", "value_1")
+    }
   for name, row in rows.items():
     assert row["device"] == "cpu"
     assert row["dtype"] == str(torch.float32 if "recurrent" in name else dtype)
@@ -1441,15 +1450,42 @@ def test_causal_precision(case, dtype, seed):
       assert observed[op] == ["torch.float32"]
     assert set(observed["mm"]) == ({str(dtype), "torch.float32"} if case == "moe" else {str(dtype)})
     assert str(dtype) in observed["bmm"]
+    if case == "qwen2":
+      assert observed["addmm"] == [str(dtype)]
   if seed >= 720:
     changed = causal_precision(case, seed, dtype, erase=True)["errors"]
-    cache = {"llama": "key_0", "moe": "kv_latent_0", "bamba": "conv_0"}[case]
+    cache = {"moe": "kv_latent_0", "bamba": "conv_0"}.get(case, "key_0")
     for step in ("prefill", "decode.1", "decode.2"):
       assert not within(changed[f"{step}.{cache}"])
-    # Keep the logits-only false negatives visible. The key check above
-    # still rejects all three BF16 Llama faults at every stage.
-    assert within(changed["decode.2.logits"]) == (case == "llama" and dtype == torch.bfloat16)
+    # The final logits miss these BF16 erasures even though every key check fails.
+    missed = case in ("llama", "qwen2", "mistral") and dtype == torch.bfloat16
+    assert within(changed["decode.2.logits"]) == missed
     assert report == causal_precision(case, seed, dtype)
+
+
+@pytest.mark.parametrize("fault", ["missing", "extra"])
+def test_causal_precision_cache_evidence(monkeypatch, fault):
+  import recurrent_numerics as shared
+  from attention_numerics import causal_precision
+
+  states = shared.native_states
+
+  def change(out):
+    if out.logits.size(1) == 1 and fault == "missing":
+      out.cache.layers[1].values = None
+    observed = states(out)
+    if out.logits.size(1) == 1 and fault == "extra":
+      observed["key_2"] = observed["key_0"]
+    return observed
+
+  clean = causal_precision("mistral", 717, torch.bfloat16)
+  with monkeypatch.context() as patch:
+    patch.setattr(shared, "native_states", change)
+    field = "value_1" if fault == "missing" else "key_2"
+    with pytest.raises(ValueError, match=f"decode.1.*{field}") as error:
+      causal_precision("mistral", 717, torch.bfloat16)
+    assert isinstance(error.value, NumericalConflict) == (fault == "extra")
+  assert causal_precision("mistral", 717, torch.bfloat16) == clean
 
 
 def test_bamba_implicit_decode_positions():

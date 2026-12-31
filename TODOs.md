@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P679–P683](#p679p683-design-and-acceptance) — **0/5 tasks complete** (T930–T934).
+[P679–P683](#p679p683-design-and-acceptance) — **1/5 tasks complete** (T930–T934).
 
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
@@ -6590,9 +6590,9 @@ separate evidence of stable expert selection across precisions.
 
 ## P679 — Verify exported rank and interleaved MLA
 
-**Progress** — **0/1 engine tasks complete** (T930). **P0**
+**Progress** — **1/1 engine tasks complete** (T930). **P0**
 
-- [ ] **T930** *(TODO)* T929. Measure both paths on DeepSeek-V3 `mla_rank_pairs` in BF16 and FP16. Check call geometry, cache identity and incomplete observations. Freeze independent export limits.
+- [x] **T930** *(DONE)* T929. Measure both paths on DeepSeek-V3 `mla_rank_pairs` in BF16 and FP16. Check call geometry, cache identity and incomplete observations. Freeze independent export limits. — Both builds agreed on 684 calibration measurements and passed 37 tests. The bounds are frozen for T931. [T930](calibration/verification.md#t930-results).
 
 ## P680 — Challenge live MLA operands
 

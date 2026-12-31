@@ -1890,7 +1890,13 @@ exports the checker follows the padding lookup and absolute causal
 bounds, including the lower bound for sliding attention. DeepSeek-V3.2
 uses the indexed mask check described above.
 
-For standard KV decode, the same check follows both attention inputs
+The [rotary reference check](../calibration/verification.md#t979-results)
+compares the graph settings, the rotary module's own configuration
+and the live gain against the decoder settings and derived gain.
+Numeric RoPE factors can use equivalent integer and floating-point
+representations. A boolean cannot stand in for a numeric factor.
+
+For standard KV decode, `attention_geometry` follows both attention inputs
 back through head repetition. Each returned tensor must come from the
 same concatenation of that layer's history and current token. A full
 layer returns the entire update. A sliding layer returns its last

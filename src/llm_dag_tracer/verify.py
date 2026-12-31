@@ -4178,14 +4178,19 @@ def _check_rotary_reference(
   if layer_type:
     observed = (observed or {}).get(layer_type)
     policy = policy.get(layer_type) if isinstance(policy, dict) else None
+  owner_tables = getattr(getattr(rotary, "config", None), "rope_parameters", None)
+  gain = getattr(rotary, prefix + "attention_scaling", None)
   if (
-    (layer_type in (None, "full_attention") and graph.model.rope_theta != theta)
-    or observed != scaling
+    (
+      layer_type in (None, "full_attention")
+      and not _same_value(theta, graph.model.rope_theta, "base")
+    )
+    or not _same_value(scaling, observed, "settings")
     or graph.model.max_position_embeddings != limit
     or rotary is None
-    or getattr(getattr(rotary, "config", None), "rope_parameters", None) != tables
+    or not _same_value(tables, owner_tables, "settings")
     or policy != kind
-    or getattr(rotary, prefix + "attention_scaling", None) != scale
+    or not _same_value(scale, gain, "settings", "attention_factor")
     or buffer is None
     or buffer.shape != (width // 2,)
     or buffer.dtype != torch.float32

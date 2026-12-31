@@ -954,6 +954,42 @@ def test_split_half_rotation_on_both_live_ports(family, kv, mode):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("target", ["graph", "owner", "gain"])
+def test_rotary_evidence_types(mode, target, monkeypatch):
+  from copy import deepcopy
+
+  import torch
+  from attention_numerics import config
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = config("llama3_scaled")
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  ir = trace_model(cfg, mode=mode, seq_len=3, cache_len=8192, enrich=False)
+  rotary = model.model.rotary_emb
+  # Isolate the rotary owner's copy from the decoder's reference configuration.
+  monkeypatch.setattr(rotary, "config", deepcopy(model.config))
+
+  def check(value):
+    with monkeypatch.context() as patch:
+      if target == "gain":
+        patch.setattr(rotary, "attention_scaling", value)
+      else:
+        table = ir.model.rope_scaling if target == "graph" else rotary.config.rope_parameters
+        assert table is not None
+        patch.setitem(table, "low_freq_factor", value)
+      return verify.attention_geometry(model, ir)
+
+  assert check(1) == "gqa"
+  for wrong in (None, True):
+    with pytest.raises(ValueError, match=f"{mode} wrong rotary"):
+      check(wrong)
+  assert verify.attention_geometry(model, ir) == "gqa"
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("kind", ["default", "llama3"])
 def test_rotary_angles_follow_positions_and_frequencies(mode, kind, monkeypatch):
   import torch

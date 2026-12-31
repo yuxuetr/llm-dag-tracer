@@ -31475,3 +31475,27 @@ No protocol or calibrated report changed.
 3. Retain the [476 open native fields](#t976-results) until
    additional pinned metadata or independent measurements
    resolve their specific evidence requirements.
+
+### T979 results
+
+Both offline environments used Python 3.12.9, torch 2.15.0
+and Diffusers 0.43.0. The locked Transformers version was
+5.26.0. The source build was 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py -k 'rotary or yarn or rope or longrope'`.
+Before the fix, all six new cases accepted a boolean for
+a numeric one. Each test isolates one observation from
+the source config. Use the existing typed comparisons for
+the graph base and settings, the owner's parameters and
+the live gain. Both builds passed all 54 selected tests and
+the focused type check.
+
+Repeat against the [T975 pin](#t975-results) with both
+saved graphs and the full meta model. Change just
+`low_freq_factor` in the graph or an independent copy of
+the rotary module's config, or just `attention_scaling`
+on the module. In each mode integer one passed. Both builds
+rejected all 12 boolean and missing-value edits and passed
+after each restoration. This exercise changes in-memory
+evidence only and does not read checkpoint weights.

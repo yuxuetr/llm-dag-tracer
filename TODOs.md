@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P728–P732](#p728p732-design-and-acceptance) — **0/5 tasks complete** (T979–T983).
+
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
 [P726](#p726--verify-the-remaining-causal-score-scales) — **1/1 tasks complete** (T977).
@@ -7178,3 +7180,52 @@ context or claiming checkpoint accuracy.
 **Progress** — **1/1 engine tasks complete** (T978). **P1**
 
 - [x] **T978** *(DONE)* T977. Exercise 7 + 1 + 1 tokens at offsets 0, 8188 and 131063 on both builds. Detect an altered interpolation without reading the model buffer as the answer. Record the two reference scopes separately. — Both builds passed 63 comparisons, rejected three altered grids and reconciled 5,992 Python test IDs. [T978](calibration/verification.md#t978-results).
+
+
+## P728–P732 design and acceptance
+
+At `39cc20f` both offline builds accepted a Llama 3 graph
+with a boolean low frequency factor and a rotary module
+with a boolean gain. Both also accepted one representable
+step of drift in retained FP32 keys on Llama 3, padded
+Qwen2, mixed Qwen3 and Mistral. Close these gaps before
+testing the [T978 priorities](calibration/verification.md#priorities-after-t978).
+
+Use the existing typed comparison for rotary settings and
+the existing cache observations for decode. For ten tokens,
+start the far row at 131062 so its last position is 131071.
+Keep absolute positions separate from the physical cache
+length. Use the T978 FP32 operation order inside the FP64
+reference only in the offset tests. Measure low precision
+on disjoint seeds before deciding on limits. Retain the
+current protocol, offline inputs and public denominators.
+
+## P728 — Compare typed rotary evidence
+
+**Progress** — **0/1 engine tasks complete** (T979). **P0**
+
+- [ ] **T979** *(TODO)* T978. Reject boolean substitutions in graph settings, the rotary owner's configuration and the live gain. Preserve numeric equivalents and check missing evidence, restoration and pinned graphs in both modes.
+
+## P729 — Check exact retained decoder history
+
+**Progress** — **0/1 engine tasks complete** (T980). **P0**
+
+- [ ] **T980** *(TODO)* T979. Compare copied K/V entries exactly at both FP32 decode steps, including masked slots and the surviving tail after sliding eviction. Exercise one-step drift, missing outputs, full history and MLA controls.
+
+## P730 — Verify high-offset exported decode
+
+**Progress** — **0/1 engine tasks complete** (T981). **P1**
+
+- [ ] **T981** *(TODO)* T980. Hand native chunks of 3 + 2 + 3 tokens to two single-token exports. Check independent positions, live phases, per-head Q/K changes, retained history, cache writes and logits. Reject graph edits and replay restored graphs.
+
+## P731 — Measure scaled low precision separately
+
+**Progress** — **0/1 engine tasks complete** (T982). **P1**
+
+- [ ] **T982** *(TODO)* T981. Measure native BF16 and FP16 offsets against ideal and rounded phases on two disjoint seed sets. Separate phase error from decoder error, check evidence coverage and leave uncalibrated exports disabled.
+
+## P732 — Reconcile the high-offset checks
+
+**Progress** — **0/1 engine tasks complete** (T983). **P1**
+
+- [ ] **T983** *(TODO)* T982. Rebuild the native evidence, compare both saved numerical reports, reconcile both test collections and document the limits, outstanding fields and next priorities.

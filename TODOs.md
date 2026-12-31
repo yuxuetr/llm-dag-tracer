@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P752–P756](#p752p756-design-and-acceptance) — **4/5 tasks complete** (T1003–T1007).
+[P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
 [P757](#p757--check-the-combined-mla-head-width) — **1/1 tasks complete** (T1008, before T1007).
 
@@ -7554,9 +7554,9 @@ public evidence changes an individual field.
 
 ## P756 — Reconcile regressions and public evidence
 
-**Progress** — **0/1 engine tasks complete** (T1007). **P1**
+**Progress** — **1/1 engine tasks complete** (T1007). **P1**
 
-- [ ] **T1007** *(TODO)* T1006. Match fresh passing test IDs to both collections, recheck numerical baselines and public evidence, and document remaining limitations and the next reproducible gap.
+- [x] **T1007** *(DONE)* T1006. Match fresh passing test IDs to both collections, recheck numerical baselines and public evidence, and document remaining limitations and the next reproducible gap. — Both builds passed 6,988 Python and 93 Rust tests. T914, T919 and T957 matched. [T1007](calibration/verification.md#t1007-results).
 
 
 ## P757 — Check the combined MLA head width

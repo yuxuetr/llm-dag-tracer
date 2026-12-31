@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P758–P762](#p758p762-design-and-acceptance) — **1/5 tasks complete** (T1009–T1013).
+[P758–P762](#p758p762-design-and-acceptance) — **2/5 tasks complete** (T1009–T1013).
 
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
@@ -7617,9 +7617,9 @@ No public coverage increase follows from synthetic tests alone.
 
 ## P759 — Compare exported and eager MLA scores
 
-**Progress** — **0/1 engine tasks complete** (T1010). **P0**
+**Progress** — **1/1 engine tasks complete** (T1010). **P0**
 
-- [ ] **T1010** *(TODO)* T1009. Replay both FP32 decodes, verify phase inputs, SDPA ports, cache reads and outputs, and compare reconstructed scores to both references. Test missing calls and isolated corruptions.
+- [x] **T1010** *(DONE)* T1009. Replay both FP32 decodes, verify phase inputs, SDPA ports, cache reads and outputs, and compare reconstructed scores to both references. Test missing calls and isolated corruptions. — Both builds passed 113 wide checks. The peak FP32 difference from eager scores was below 1.27e-8. [T1010](calibration/verification.md#t1010-results).
 
 ## P760 — Calibrate exported MLA measurements
 

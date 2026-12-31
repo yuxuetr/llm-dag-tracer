@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P752–P756](#p752p756-design-and-acceptance) — **0/5 tasks complete** (T1003–T1007).
+[P752–P756](#p752p756-design-and-acceptance) — **1/5 tasks complete** (T1003–T1007).
 
 [P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
@@ -7528,9 +7528,9 @@ public evidence changes an individual field.
 
 ## P752 — Verify padded V3.2 index selection
 
-**Progress** — **0/1 engine tasks complete** (T1003). **P0**
+**Progress** — **1/1 engine tasks complete** (T1003). **P0**
 
-- [ ] **T1003** *(TODO)* T1002. Verify compact cache, scores, ranks, physical IDs and eager and SDPA mask conversion through repeated counts and chunk boundaries. Reject missing observations, padding leakage and rank substitution.
+- [x] **T1003** *(DONE)* T1002. Verify compact cache, scores, ranks, physical IDs and eager and SDPA mask conversion through repeated counts and chunk boundaries. Reject missing observations, padding leakage and rank substitution. — Both builds passed eight index cases and 164 YaRN tests. Rank one maps to column three. [T1003](calibration/verification.md#t1003-results).
 
 ## P753 — Separate ties from stable index cutoffs
 

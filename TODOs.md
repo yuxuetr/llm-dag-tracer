@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P734–P738](#p734p738-design-and-acceptance) — **4/5 tasks complete** (T985–T989).
+[P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
 [P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
 
@@ -7303,9 +7303,9 @@ new evidence from the pinned releases.
 
 ## P738 — Reconcile numerical and public coverage
 
-**Progress** — **0/1 engine tasks complete** (T989). **P1**
+**Progress** — **1/1 engine tasks complete** (T989). **P1**
 
-- [ ] **T989** *(TODO)* T988. Reproduce the existing reports, reconcile test IDs in both environments, document reproducible measurements and distinguish synthetic controls from the remaining public evidence gaps.
+- [x] **T989** *(DONE)* T988. Reproduce the existing reports, reconcile test IDs in both environments, document reproducible measurements and distinguish synthetic controls from the remaining public evidence gaps. — Each build passed all 6,207 Python and 93 Rust tests. The three baselines matched. [T989](calibration/verification.md#t989-results).
 
 
 ## P739 — Restore implicit parent decode positions

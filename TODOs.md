@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P689–P693](#p689p693-design-and-acceptance) — **4/5 tasks complete** (T940–T944).
+[P689–P693](#p689p693-design-and-acceptance) — **5/5 tasks complete** (T940–T944).
 
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
@@ -6726,6 +6726,6 @@ decisions. Check pinned local evidence before reporting coverage.
 
 ## P693 — Verify regressions and review outstanding evidence
 
-**Progress** — **0/1 engine tasks complete** (T944). **P1**
+**Progress** — **1/1 engine tasks complete** (T944). **P1**
 
-- [ ] **T944** *(TODO)* T943. Reconcile both test suites, prior measurements and report digests. Recount public evidence, check local snapshots and rank reproducible remaining gaps.
+- [x] **T944** *(DONE)* T943. Reconcile both test suites, prior measurements and report digests. Recount public evidence, check local snapshots and rank reproducible remaining gaps. — Both builds passed 5,599 Python and 93 Rust tests. Public coverage is unchanged. A native cache gap was reproduced. [T944](calibration/verification.md#t944-results).

@@ -1970,6 +1970,53 @@ def test_mla_score_scale(family, mode, yarn):
   assert verify.attention_geometry(model, ir) == "mla"
 
 
+@pytest.mark.parametrize("key", ["mscale", "mscale_all_dim"])
+def test_yarn_gain_fallback(key):
+  import math
+
+  from llm_dag_tracer.semantics import rotary_factors
+
+  params = {"rope_type": "yarn", "factor": 40.0, "original_max_position_embeddings": 4096}
+  for override in (None, 1.125):
+    params["attention_factor"] = override
+    for value in (None, 0, 0.0, 0.5):
+      params[key] = value
+      assert rotary_factors(params, 163840) == (40, override or 1 + 0.1 * math.log(40))
+    for bad in (False, True, "", [], -1, math.nan, math.inf):
+      params[key] = bad
+      with pytest.raises(ValueError, match=key):
+        rotary_factors(params, 163840)
+
+
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+def test_mla_yarn_zero_gain(family):
+  from llm_dag_tracer import verify
+
+  params = {
+    "rope_type": "yarn",
+    "rope_theta": 10000.0,
+    "factor": 40.0,
+    "original_max_position_embeddings": 4096,
+    "mscale": 0.0,
+    "mscale_all_dim": 1.0,
+  }
+  model = mla_model(family, 8, rope_parameters=params, max_position_embeddings=163840)
+  ir, _ = mla_graph(model, "prefill")
+  # Python compares False and 0.0 as equal even inside the two config dicts.
+  model.config.rope_parameters["mscale"] = False
+  with pytest.raises(ValueError, match="mscale"):
+    verify.attention_geometry(model, ir)
+  model.config.rope_parameters["mscale"] = 0.0
+  assert ir.model.rope_scaling is not None
+  ir.model.rope_scaling["mscale"] = False
+  assert check_paths(ir)["mla_latent_rope"] == "mismatch"
+  path = "indexer rotary path" if family == "deepseek_v32" else "mla_latent_rope"
+  with pytest.raises(ValueError, match=path):
+    verify.attention_geometry(model, ir)
+  ir.model.rope_scaling["mscale"] = 0.0
+  assert verify.attention_geometry(model, ir) == "mla"
+
+
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 def test_mla_yarn_amplitude(family):
   model = mla_model(

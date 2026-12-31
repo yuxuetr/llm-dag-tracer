@@ -31186,3 +31186,29 @@ unchanged numerical comparisons are from T970.
 3. Keep the [476 open fields](#t970-results) separate. Recheck
    missing headers on new pins and opaque costs with new
    independent measurements.
+
+### T972 results
+
+Use Python 3.12.9 and PyTorch 2.15.0 offline with Transformers
+5.26.0 and 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`
+for T972–T976. Run
+
+```sh
+python tests/check_warnings.py -q tests/test_semantics.py \
+  -k 'yarn or mla_score_scale or dense_score_scale or rotary'
+```
+
+Both builds initially missed five controls. Numeric zero and
+a boolean compare equal in Python dictionaries. Literal
+validation already distinguishes them, but the effective
+configuration and archived paths skipped checks at fallback.
+Both optional YaRN coefficients now require finite, nonnegative
+numbers when supplied, including with an explicit amplitude.
+Omitted, null and numeric zero still select the framework
+fallback when the amplitude is absent.
+
+All 54 tests passed per build after the fix. A false live
+`mscale` fails by name. A false graph value fails the latent
+rotary path. V3.2 reports the indexer first. Restoring zero
+passes V2, V3 and V3.2 again. The scope is validation of
+existing fields. GraphIR and Model Evidence are unchanged.

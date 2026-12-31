@@ -97,6 +97,12 @@ def rotary_factors(params: dict, limit: int | None) -> tuple[float, float]:
     raise ValueError("invalid rotary factor")
   if kind == "dynamic":
     return factor, 1.0
+  if kind == "yarn":
+    # Numeric zero selects the framework fallback. False must not count as zero.
+    for key in ("mscale", "mscale_all_dim"):
+      value = params.get(key)
+      if value is not None and (type(value) not in (int, float) or not 0 <= value < math.inf):
+        raise ValueError(f"invalid rotary {key}")
   scale = params.get("attention_factor")
   if scale is None:
     if kind == "longrope":
@@ -107,8 +113,6 @@ def rotary_factors(params: dict, limit: int | None) -> tuple[float, float]:
       gain = math.log(factor)
       a, b = params.get("mscale"), params.get("mscale_all_dim")
       if a and b:
-        if any(type(x) not in (int, float) or not 0 < x < math.inf for x in (a, b)):
-          raise ValueError("invalid rotary mscale")
         scale = (1 + 0.1 * a * gain) / (1 + 0.1 * b * gain)
       else:
         scale = 1 + 0.1 * gain

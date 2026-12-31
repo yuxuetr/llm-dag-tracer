@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P684–P688](#p684p688-design-and-acceptance) — **3/5 tasks complete** (T935–T939).
+[P684–P688](#p684p688-design-and-acceptance) — **4/5 tasks complete** (T935–T939).
 
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
@@ -6663,9 +6663,9 @@ Record any changed selections or holdout failures without retuning.
 
 ## P687 — Validate untouched routing holdouts
 
-**Progress** — **0/1 engine tasks complete** (T938). **P1**
+**Progress** — **1/1 engine tasks complete** (T938). **P1**
 
-- [ ] **T938** *(TODO)* T937. Run 720–722 against frozen bounds and exact selections. Diagnose any close cutoffs and retain reproducible failures.
+- [x] **T938** *(DONE)* T937. Run 720–722 against frozen bounds and exact selections. Diagnose any close cutoffs and retain reproducible failures. — Both builds passed all 1,728 holdout measurements and 456 selections without changing the limits. [T938](calibration/verification.md#t938-results).
 
 ## P688 — Challenge exported dispatch and review coverage
 

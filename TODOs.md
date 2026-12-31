@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P684–P688](#p684p688-design-and-acceptance) — **2/5 tasks complete** (T935–T939).
+[P684–P688](#p684p688-design-and-acceptance) — **3/5 tasks complete** (T935–T939).
 
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
@@ -6657,9 +6657,9 @@ Record any changed selections or holdout failures without retuning.
 
 ## P686 — Calibrate routed MLA exports
 
-**Progress** — **0/1 engine tasks complete** (T937). **P0**
+**Progress** — **1/1 engine tasks complete** (T937). **P0**
 
-- [ ] **T937** *(TODO)* T936. Measure both requests and normalization policies on 717–719, check selection stability, then freeze bounds for supported paths.
+- [x] **T937** *(DONE)* T936. Measure both requests and normalization policies on 717–719, check selection stability, then freeze bounds for supported paths. — Both builds reproduced 1,728 calibration measurements and 456 exact token selections. Limits are frozen. [T937](calibration/verification.md#t937-results).
 
 ## P687 — Validate untouched routing holdouts
 

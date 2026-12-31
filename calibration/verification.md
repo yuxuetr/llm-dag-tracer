@@ -29338,3 +29338,31 @@ All 81 affected first-layer keys failed after erasure. Logits alone
 missed 9/9 Qwen2 and 8/9 Mistral BF16 stages including all six final
 steps. Every clean repeat matched. These are synthetic CPU results
 for the specified shapes, seeds and positions.
+
+### T917 results
+
+Repeat the [T916 command](#t916-results). The existing FP64 full-prefix
+formula now exposes each layer's rotated queries for the three dense
+precision fixtures. Match the current chunk against the actual left
+operand of the batched score product in layer order. In this CPU eager
+request only, the contracted feature width is 12 or 16, distinct from
+the probability product's one to six keys. Do not infer fused kernels
+from this observation. Replacing the product by independent unbatched
+products makes the observation unavailable. A duplicate is a conflict.
+Switching batch rows after rotary changes the measured query while
+leaving the first key unchanged.
+
+Before the change the three Qwen2 calibration cases at seed 717 lacked
+all six query fields and the three product controls failed. Both builds
+then passed 114 tests. On the same 27 holdouts all 162 added queries
+passed the original limits, bringing the total to 567 tensors per
+build. Independently erase the first-layer Q or V projection with
+`erase="query"` or `erase="value"`. The corresponding direct check
+rejected all 81 stages per edit. Every restored report matched.
+
+With Q erased, checking only the four KV tensors and logits would
+accept 9/9 BF16 Qwen2 stages and 8/9 BF16 Mistral stages. Five of
+these six complete chains would pass, including all twelve cached
+steps across the six chains. The same combined check missed no V
+erasures. This comparison uses fixed bounds from the calibration
+seeds and does not alter public coverage.

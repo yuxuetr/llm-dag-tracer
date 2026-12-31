@@ -1434,13 +1434,14 @@ def test_causal_precision(case, dtype, seed):
     return row["absolute"] <= absolute * eps and row["relative"] <= relative * eps
 
   rows = report["errors"]
-  assert len(rows) == 3 * (9 if case == "bamba" else 5)
   if case in ("qwen2", "mistral", "qwen3"):
     assert set(rows) == {
       f"{stage}.{field}"
       for stage in ("prefill", "decode.1", "decode.2")
-      for field in ("logits", "key_0", "value_0", "key_1", "value_1")
+      for field in ("logits", "query_0", "key_0", "value_0", "query_1", "key_1", "value_1")
     }
+  else:
+    assert len(rows) == 3 * (9 if case == "bamba" else 5)
   for name, row in rows.items():
     assert row["device"] == "cpu"
     assert row["dtype"] == str(torch.float32 if "recurrent" in name else dtype)
@@ -1460,7 +1461,51 @@ def test_causal_precision(case, dtype, seed):
     # The final logits miss these BF16 erasures even though every key check fails.
     missed = case in ("llama", "qwen2", "mistral") and dtype == torch.bfloat16
     assert within(changed["decode.2.logits"]) == missed
+    if case in ("qwen2", "mistral", "qwen3"):
+      for field in ("query", "value"):
+        changed = causal_precision(case, seed, dtype, erase=field)["errors"]
+        for step in ("prefill", "decode.1", "decode.2"):
+          assert not within(changed[f"{step}.{field}_0"])
+          assert changed[f"{step}.key_0"] == rows[f"{step}.key_0"]
+          if missed and field == "query" and step != "prefill":
+            assert all(
+              within(changed[f"{step}.{name}"])
+              for name in ("key_0", "value_0", "key_1", "value_1", "logits")
+            )
     assert report == causal_precision(case, seed, dtype)
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "shift"])
+def test_causal_precision_score_input(monkeypatch, fault):
+  from attention_numerics import causal_precision
+
+  matmul = torch.matmul
+
+  def change(x, y):
+    if x.shape == (2, 4, 1, 12) and y.size(-1) == 5:
+      if fault == "missing":
+        # Equivalent individual products leave no batched score observation.
+        return torch.stack([a @ b for a, b in zip(x.flatten(0, 1), y.flatten(0, 1))]).view(
+          2, 4, 1, 5
+        )
+      if fault == "duplicate":
+        matmul(x, y)
+      else:
+        x = x.flip(0)
+    return matmul(x, y)
+
+  clean = causal_precision("qwen2", 717, torch.bfloat16)
+  with monkeypatch.context() as patch:
+    patch.setattr(torch, "matmul", change)
+    if fault == "shift":
+      changed = causal_precision("qwen2", 717, torch.bfloat16)["errors"]
+      assert changed["decode.1.query_0"]["relative"] > 0.5
+      assert changed["decode.1.key_0"] == clean["errors"]["decode.1.key_0"]
+    else:
+      with pytest.raises(ValueError, match="decode.1.query_0") as error:
+        causal_precision("qwen2", 717, torch.bfloat16)
+      assert isinstance(error.value, NumericalConflict) == (fault == "duplicate")
+  assert causal_precision("qwen2", 717, torch.bfloat16) == clean
 
 
 @pytest.mark.parametrize("fault", ["missing", "extra"])

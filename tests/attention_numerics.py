@@ -226,7 +226,9 @@ def mixture(mlp, cfg, x: Tensor) -> dict[str, Tensor]:
   }
 
 
-def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -> dict[str, Tensor]:
+def reference(
+  model, ids: Tensor, mask: Tensor, positions: Tensor, start: int, *, include_queries: bool = False
+) -> dict[str, Tensor]:
   """Recompute the full prefix, retaining the observations visible at this step."""
   cfg = model.config
   hidden = model.model.embed_tokens.weight[ids]
@@ -252,6 +254,8 @@ def reference(model, ids: Tensor, mask: Tensor, positions: Tensor, start: int) -
       expected[f"expanded_value_{i}"] = v
     else:
       q, k, v = grouped_qkv(attn, cfg, x, positions)
+      if include_queries:
+        expected[f"query_{i}"] = q[:, :, start:].flatten(0, 1)
       expected[f"key_{i}"] = k[:, :, keep:]
       expected[f"value_{i}"] = v[:, :, keep:]
     output, probs = attend(q, k, v, allowed)
@@ -782,10 +786,13 @@ def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
 
 @torch.no_grad()
 def causal_precision(
-  case: str, seed: int, dtype: torch.dtype, *, erase=False, implicit=False
+  case: str, seed: int, dtype: torch.dtype, *, erase: bool | str = False, implicit=False
 ) -> dict:
   from recurrent_numerics import native_states, tiny_config
   from torch.utils._python_dispatch import TorchDispatchMode
+
+  check_queries = case in ("qwen2", "mistral", "qwen3")
+  score_inputs: list[Tensor] = []
 
   class Observe(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
@@ -796,7 +803,19 @@ def causal_precision(
         if name == "addmm":
           assert args[1].dtype == args[2].dtype == result.dtype
         seen.setdefault(name, set()).add(str(result.dtype))
+        # QK contracts over 12 or 16 features. Probability × V contracts
+        # over at most six tokens in this fixed 4 + 1 + 1 fixture.
+        if name == "bmm" and check_queries and args[0].size(-1) == expected["query_0"].size(-1):
+          score_inputs.append(args[0].clone())
       return result
+
+  def record_query(module, args, result):
+    name = f"query_{module.layer_idx}"
+    if not score_inputs:
+      raise ValueError(f"{stage}.{name}: missing score product")
+    if len(score_inputs) != 1 or name in observed:
+      raise NumericalConflict(f"{stage}.{name}: duplicate score product")
+    observed[name] = score_inputs.pop()
 
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(seed)
@@ -831,7 +850,11 @@ def causal_precision(
     stack.enter_context(model.model.rotary_emb.register_forward_pre_hook(rotary, with_kwargs=True))
     if erase:
       first = model.model.layers[0]
-      if case == "bamba":
+      if isinstance(erase, str):
+        if not check_queries or erase not in ("query", "value"):
+          raise ValueError(f"unsupported {case} projection {erase}")
+        target = first.self_attn.q_proj if erase == "query" else first.self_attn.v_proj
+      elif case == "bamba":
         target = first.mamba.in_proj
       elif case == "moe":
         target = first.self_attn.kv_a_proj_with_mqa
@@ -847,11 +870,18 @@ def causal_precision(
       if case == "bamba":
         expected = bamba_reference(weights, prefix, start)
       else:
-        terms = reference(weights, prefix, mask[:, :end], pos[:, :end], start)
+        terms = reference(
+          weights, prefix, mask[:, :end], pos[:, :end], start, include_queries=check_queries
+        )
         expected = {**cache_states(terms), "logits": terms["logits"]}
+        if check_queries:
+          expected.update({k: v for k, v in terms.items() if k.startswith("query_")})
       seen = {}
       observed = {}
       with ExitStack() as hooks, Observe():
+        if check_queries:
+          for layer in model.model.layers:
+            hooks.enter_context(layer.self_attn.register_forward_hook(record_query))
         if case == "moe":
           observe_mixture(hooks, model.model.layers[1].mlp, tokens, observed)
         supplied = {} if implicit else {"position_ids": pos[:, start:end].clone()}
@@ -863,6 +893,8 @@ def causal_precision(
       if cache is None:
         raise ValueError(f"{stage}: missing cache")
       actual = native_states(out)
+      if check_queries:
+        actual.update(observed)
       if case == "moe":
         for i in range(2):
           actual[f"kv_latent_{i}"] = actual.pop(f"key_{i}")

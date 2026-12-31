@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P665–P669](#p665p669-design-and-acceptance) — **0/5 tasks complete** (T916–T920).
+
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
 [P659–P663](#p659p663-design-and-acceptance) — **5/5 tasks complete** (T910–T914).
@@ -6345,3 +6347,68 @@ Test below, at and above the eviction boundary, multi-token chunks,
 exported steps and actual eager history handed to consecutive exports.
 
 - [x] **T915** *(DONE)* T914. Add Qwen2 and Mistral to the offline numerical audit. Detect dropped biases, illegal key visibility, shifted decode positions and missing cache evidence. Reproduce the previous 50 profiles in both builds and keep synthetic results separate from public fields. — Both builds reproduced all 50 prior profiles and passed 12 new ones with 266 tensor comparisons. [T915](calibration/verification.md#t915-results).
+
+
+## P665–P669 design and acceptance
+
+On 65dce26 the [T915 probes](calibration/verification.md#priorities-after-t915)
+left Qwen2, Mistral and dense Qwen3 outside the precision tests.
+Replaying seeds 717–719 with nonzero Qwen2 biases on both builds also
+showed that erasing the first query can pass every BF16 cache and
+logit check for Qwen2 and Mistral. Measure the query entering the
+score product against the full-prefix rotary calculation. Use the
+existing CPU eager 4 + 1 + 1 sequence and independent FP64 weights.
+
+Freeze the following maximum absolute and relative L2 limits in
+units of requested dtype epsilon before opening seeds 720–722.
+Apply the [T717 rule](calibration/verification.md#t717-results) to
+the largest calibration error across query, cache and logits, rounding
+twice each maximum up to a power of two. Do not tune on holdouts.
+
+| Family | FP32 | BF16 | FP16 |
+| --- | --- | --- | --- |
+| Qwen2 | 4, 4 | 2, 2 | 1, 2 |
+| Mistral | 4, 4 | 1, 2 | 1, 2 |
+| Dense Qwen3 | 16, 4 | 8, 2 | 8, 2 |
+
+For padded requests, put nonzero IDs behind a left pad in row zero
+and a gap before the last two steps in row one. Count real tokens
+from different position offsets. A three-slot causal window sees
+the masked key on the first decode but must assign it zero probability.
+Retain two physical slots, including any masked one. An exported
+prefill takes no positions. Use its native range and supply explicit
+decode positions. In greedy generation the current Mistral check
+rejects even a clean prefill because it expects three retained slots.
+Use unpadded, independently recomputed rows through the eighth token.
+Keep the 62 original numerical profiles, public protocols and real
+model denominators separate from all new synthetic evidence.
+
+## P665 — Calibrate dense decoder precision
+
+**Progress** — **0/1 engine tasks complete** (T916). **P0**
+
+- [ ] **T916** *(TODO)* T915. Exercise nonzero Qwen2 biases, Mistral eviction and Qwen3 norms on both builds. Check actual operator dtypes, positions, both layers of KV and logits. Test held-out K erasure, unavailable cache and restoration under the frozen limits.
+
+## P666 — Verify queries at the score product
+
+**Progress** — **0/1 engine tasks complete** (T917). **P0**
+
+- [ ] **T917** *(TODO)* T916. Compare both live post-rotary queries with the FP64 reference at all three stages. Reject missing or duplicate observations and test separate Q and V erasures on holdouts. Quantify cache and logits blind spots.
+
+## P667 — Verify mixed padding across window eviction
+
+**Progress** — **0/1 engine tasks complete** (T918). **P0**
+
+- [ ] **T918** *(TODO)* T917. Add padded Qwen2 and Mistral eager fixtures. Cover prefixes two, three and five plus chunked decode. Check visibility, row positions, cache retention and missing evidence with one change at a time.
+
+## P668 — Replay padded SDPA exports
+
+**Progress** — **0/1 engine tasks complete** (T919). **P1**
+
+- [ ] **T919** *(TODO)* T918. Check direct replay and native cache handoff through two exported steps. Detect live mask, position and history changes. Include padded cases in the offline report and compare all T915 profiles and configuration digests twice per build.
+
+## P669 — Verify the greedy context boundary
+
+**Progress** — **0/1 engine tasks complete** (T920). **P1**
+
+- [ ] **T920** *(TODO)* T919. Verify Qwen2 and Mistral generation in both batch orders through the final pending token. Test wrong retention and swapped state. Run regression gates and review the available independent evidence for open public checks.

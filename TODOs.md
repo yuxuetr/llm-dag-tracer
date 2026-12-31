@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P746–P750](#p746p750-design-and-acceptance) — **0/5 tasks complete** (T997–T1001).
+[P746–P750](#p746p750-design-and-acceptance) — **1/5 tasks complete** (T997–T1001).
 
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
@@ -7442,9 +7442,9 @@ Recheck public evidence if a digest or native result changes.
 
 ## P746 — Detect one-step drift in static YaRN grids
 
-**Progress** — **0/1 engine tasks complete** (T997). **P0**
+**Progress** — **1/1 engine tasks complete** (T997). **P0**
 
-- [ ] **T997** *(TODO)* T995. Reject a changed CPU table or a mutation during reference replay. Preserve meta verification, independent FP64 checks and clean prefill and decode on all three DeepSeek families.
+- [x] **T997** *(DONE)* T995. Reject a changed CPU table or a mutation during reference replay. Preserve meta verification, independent FP64 checks and clean prefill and decode on all three DeepSeek families. — Both builds passed 46 tests including six live and replay interventions. [T997](calibration/verification.md#t997-results).
 
 ## P747 — Check all 32 frequency pairs on pinned configurations
 

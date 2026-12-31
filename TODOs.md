@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P694](#p694--verify-native-cache-retention) — **0/1 tasks complete** (T945).
+[P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
 [P689–P693](#p689p693-design-and-acceptance) — **5/5 tasks complete** (T940–T944).
 
@@ -6743,6 +6743,6 @@ against the preceding physical suffix. Cover masked, full, sliding
 and compressed caches, including chunks that evict all history.
 Preserve missing evidence errors, numerical bounds and handoff identity.
 
-**Progress** — **0/1 engine tasks complete** (T945). **P0**
+**Progress** — **1/1 engine tasks complete** (T945). **P0**
 
-- [ ] **T945** *(TODO)* T944. Reproduce native retention errors before export, check the surviving suffix and repeat the 24 changes and all supported low precision handoffs on both builds.
+- [x] **T945** *(DONE)* T944. Reproduce native retention errors before export, check the surviving suffix and repeat the 24 changes and all supported low precision handoffs on both builds. — Both builds caught 14 in-place and 24 output edits, reproduced 120 handoff reports and passed 5,613 distinct tests. [T945](calibration/verification.md#t945-results).

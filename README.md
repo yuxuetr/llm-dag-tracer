@@ -1870,8 +1870,12 @@ The [rotary module test](calibration/verification.md#t975-results)
 checks positions around 8192 in FP32, BF16 and FP16. A separate
 [high-offset decoder test](calibration/verification.md#t978-results)
 uses FP32 frequency and angle products within the FP64 reference.
-It runs nine tokens starting at 0, 8188 or 131063. Long-context
-model accuracy remains unmeasured.
+It runs nine tokens starting at 0, 8188 or 131063. The
+[exported decode checks](calibration/verification.md#t981-results)
+use eight native tokens and two single-token exports. They
+cross positions 8191 and 8192 and reach 131071 with independent
+batch rows. These are short histories at large absolute offsets.
+Long-context model accuracy remains unmeasured.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

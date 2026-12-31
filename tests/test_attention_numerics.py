@@ -3286,6 +3286,31 @@ def test_llama3_boundary_phases(dtype):
   check(attention.phases)
 
 
+def llama3_fp32_grid():
+  # FP32 rounds each reciprocal power, wavelength and interpolation before
+  # the position product. Rounding only the final FP64 table loses these steps.
+  grid = 1.0 / (500000.0 ** (torch.arange(64, dtype=torch.float32) / 64))
+  mid = grid[29:35]
+  cycles = 8192 / (2 * torch.pi / mid)
+  weight = (cycles - 1) / 3
+  grid[29:35] = (1 - weight) * mid / 8 + weight * mid
+  grid[35:] /= 8
+  return checked_llama3_grid("offset", grid, torch.float32)
+
+
+def use_llama3_phases(monkeypatch, grid):
+  import attention_numerics as a
+
+  rotate = a.rotate_complex
+
+  def rounded_rotation(x, angle, pairs):
+    # Bin zero has unit frequency. Keep the reference's exact position rows.
+    phase = angle[..., :1].float() * grid
+    return rotate(x, phase.double(), pairs)
+
+  monkeypatch.setattr(a, "rotate_complex", rounded_rotation)
+
+
 @pytest.mark.parametrize("offset", [0, 8188, 131063])
 @torch.no_grad()
 def test_llama3_offset_rounding(offset, monkeypatch):
@@ -3296,25 +3321,10 @@ def test_llama3_offset_rounding(offset, monkeypatch):
   model, ids = a.fixture("llama3_scaled", 7, 2, 721)
   weights = deepcopy(model).double()
   positions = torch.arange(offset, offset + 9).expand_as(ids)
-  # FP32 rounds each reciprocal power, wavelength and interpolation before
-  # the position product. Rounding only the final FP64 table loses these steps.
-  grid = 1.0 / (500000.0 ** (torch.arange(64, dtype=torch.float32) / 64))
-  mid = grid[29:35]
-  cycles = 8192 / (2 * torch.pi / mid)
-  weight = (cycles - 1) / 3
-  grid[29:35] = (1 - weight) * mid / 8 + weight * mid
-  grid[35:] /= 8
-  checked_llama3_grid("offset", grid, torch.float32)
+  grid = llama3_fp32_grid()
   table = model.model.rotary_emb.inv_freq
   assert torch.equal(table, grid)
-  rotate = a.rotate_complex
-
-  def rounded_rotation(x, angle, pairs):
-    # Bin zero has unit frequency. Keep the reference's exact position rows.
-    phase = angle[..., :1].float() * grid
-    return rotate(x, phase.double(), pairs)
-
-  monkeypatch.setattr(a, "rotate_complex", rounded_rotation)
+  use_llama3_phases(monkeypatch, grid)
 
   def run():
     return a.eager_prefix(model, weights, ids, torch.ones_like(ids), positions, (7, 1, 1))[0]
@@ -3330,6 +3340,75 @@ def test_llama3_offset_rounding(offset, monkeypatch):
   finally:
     table[29] = saved
   assert run() == clean
+
+
+def check_position_row(stage, case, baseline, current, row):
+  for i, (before, after) in enumerate(zip(baseline, current, strict=True)):
+    for role, x, y in zip(("query", "key"), before, after, strict=True):
+      # MLA carries its rotary coordinates only in the last eight channels.
+      width = 8 if case in (*MLA_EXPORTS, "moe", "moe_raw") else x.size(-1)
+      moved = (x[row, :, -1, -width:] != y[row, :, -1, -width:]).any(-1)
+      if (
+        not moved.all()
+        or not torch.equal(x[1 - row], y[1 - row])
+        or not torch.equal(x[:, :, :-1], y[:, :, :-1])
+      ):
+        raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
+
+
+@pytest.mark.parametrize("offsets", [(0, 8183), (8188, 131062), (131062, 8183)])
+@torch.no_grad()
+def test_llama3_offset_exports(offsets, monkeypatch):
+  import attention_numerics as a
+
+  case = "llama3_scaled"
+  starts = torch.tensor(offsets)[:, None]
+  positions = starts + torch.arange(10)
+  monkeypatch.setattr(a, "layout", lambda _, ids: (torch.ones_like(ids), positions))
+  grid = llama3_fp32_grid()
+  use_llama3_phases(monkeypatch, grid)
+  weights, ids = a.fixture(case, 3, 7, 721)
+  weights.double()
+
+  def observe(module, request, pos):
+    stage, names, inputs = request
+    index = inputs["attention_mask"].size(1) - 1
+    mask = inputs["attention_mask"]
+    history = {k.removeprefix("past_"): v for k, v in inputs.items() if k.startswith("past_")}
+    args = [pos if name == "position_ids" else inputs[name] for name in names]
+    with RotaryAttention() as attention:
+      logits, *cache = module(*args)
+    check_rotary_angles(stage, case, torch.float32, pos, attention.phases, grid=grid)
+    prefix = positions[:, : index + 1].clone()
+    prefix[:, -1:] = pos
+    expected = a.reference(weights, ids[:, : index + 1], mask, prefix, index, include_sdpa=True)
+    attention.errors(stage, expected, mask, torch.float32, 2)
+    ports = [f"present_{role}_{i}" for i in range(2) for role in ("key", "value")]
+    attention.check_cache(stage, history, dict(zip(ports, cache, strict=True)))
+    a.compare(f"{stage}.logits", logits, expected["logits"])
+    return [operands[:2] for operands, _, _ in attention.calls]
+
+  programs = precision_exports(case, torch.float32, True, monkeypatch)
+  for index, (ep, request) in enumerate(programs, 8):
+    stage, names, inputs = request
+    assert stage == ("decode.3" if index == 8 else "decode.4")
+    assert torch.equal(inputs["position_ids"], starts + index)
+    assert inputs["past_key_0"].size(-2) == index
+    module = ep.module()
+    assert torch.equal(module.get_buffer("m.model.rotary_emb.inv_freq"), grid)
+    pos = inputs["position_ids"]
+    baseline = observe(module, request, pos)
+    for row in (0, 1):
+      shifted = pos.clone()
+      shifted[row] -= 1
+      check_position_row(stage, case, baseline, observe(module, request, shifted), row)
+    slot = names.index("position_ids")
+    with (
+      edited_input(ep, slot, torch.ops.aten.flip.default, [0]),
+      pytest.raises(NumericalConflict, match=f"{stage}.rope.cos: wrong phase"),
+    ):
+      observe(ep.module(), request, pos)
+    observe(ep.module(), request, pos)
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -3488,17 +3567,7 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
     changed[slot] = args[slot].clone()
     changed[slot][row] += shifts[row]
     current, phases = observe(module, changed)
-    for i, (before, after) in enumerate(zip(baseline, current, strict=True)):
-      for role, x, y in zip(("query", "key"), before, after, strict=True):
-        # MLA carries its rotary coordinates only in the last eight channels.
-        width = x.size(-1) if case in (*UNPADDED_GQA, *PADDED_GQA) else 8
-        moved = (x[row, :, -1, -width:] != y[row, :, -1, -width:]).any(-1)
-        if (
-          not moved.all()
-          or not torch.equal(x[1 - row], y[1 - row])
-          or not torch.equal(x[:, :, :-1], y[:, :, :-1])
-        ):
-          raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
+    check_position_row(stage, case, baseline, current, row)
     check_rotary_angles(stage, case, dtype, changed[slot], phases)
 
   def check_prefill(ep, inputs, args):

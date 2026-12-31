@@ -31522,3 +31522,39 @@ The controls include both handoffs, masked and visible keys
 and values, and missing outputs. The default FP32 direct
 prefill still returns only logits. Its first decode receives
 a cast reference cache.
+
+### T981 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3 or sdpa_precision_positions'`.
+The synthetic Llama 3 fixture uses seed 721 and two batch
+rows. The first eight positions go through eager chunks
+of 3 + 2 + 3. Exported decode starts from that cache, then
+consumes the first export's K/V outputs. Starting at 8183
+places the two exported steps on 8191 and 8192. Starting at
+131062 puts the final token at 131071.
+
+The ideal FP64 reference failed on the first prefill key
+for every pair. Apply only the [T978 phase adjustment](#t978-results)
+to the reference. Compare the two live angle inputs to
+the independently rounded table times each position.
+For each graph replay the original rows and subtract one
+from each row's current position in turn. Recompute the
+corresponding full prefix. Check Q/K, V, context, masks,
+logits, all repeated heads and the relation between past
+K/V, the SDPA operands and the returned cache. Every head
+of the changed row must move in Q and K. The other row and
+the earlier keys must remain equal. Swapping the position
+rows inside the graph failed at the cosine input in all six
+graphs. Restore and check each graph again.
+
+| Row offsets | Ideal first key max error | Adjusted handoff max error | Adjusted replay max error |
+| --- | ---: | ---: | ---: |
+| 0, 8183 | 1.598e-4 | 3.154e-7 | 3.154e-7 |
+| 8188, 131062 | 2.494e-3 | 2.413e-7 | 2.706e-7 |
+| 131062, 8183 | 1.417e-3 | 2.350e-7 | 2.215e-7 |
+
+Both [builds](#t979-results) passed the 100 selected tests.
+Counting calls to `attention_numerics.compare` gives 31
+handoff measurements and 2 × 4 × 9 replay measurements
+per pair, 309 in total per build. Error limits are unchanged.
+Absolute offsets do not measure long-history retention.

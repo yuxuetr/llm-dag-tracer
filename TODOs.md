@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P673–P677](#p673p677-design-and-acceptance) — **2/5 tasks complete** (T924–T928).
+[P673–P677](#p673p677-design-and-acceptance) — **3/5 tasks complete** (T924–T928).
 
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
@@ -6516,9 +6516,9 @@ only. Keep public evidence, protocols and downstream cards separate.
 
 ## P675 — Challenge the export bounds
 
-**Progress** — **0/1 engine tasks complete** (T926). **P0**
+**Progress** — **1/1 engine tasks complete** (T926). **P0**
 
-- [ ] **T926** *(TODO)* T925. Run untouched holdouts and isolated projection and cache corruptions. Confirm clean restoration and repeat the 74 FP32 profiles on both builds.
+- [x] **T926** *(DONE)* T925. Run untouched holdouts and isolated projection and cache corruptions. Confirm clean restoration and repeat the 74 FP32 profiles on both builds. — Both builds passed 984 held-out comparisons, located 120 edits and reproduced the original 74 profiles. [T926](calibration/verification.md#t926-results).
 
 ## P676 — Separate MLA query channels
 

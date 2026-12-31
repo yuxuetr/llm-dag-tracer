@@ -1847,11 +1847,21 @@ of the compressed history. The limits apply only to these synthetic
 CPU requests. Internal accumulation precision remains unknown.
 The default 74-profile report covers FP32 only.
 
-Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_yarn`
-for separate [DeepSeek V2 and V3 YaRN checks](calibration/verification.md#t969-results).
-They compare short FP32 runs against full-prefix FP64 calculations
-and check the four frequency bands and both exported score scales.
-These tiny fixtures do not measure long-context accuracy.
+Run these scaled rotary checks separately from the calibrated reports.
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'mla_yarn or llama3'
+```
+
+The [DeepSeek V2 and V3 YaRN checks](calibration/verification.md#t973-results)
+vary one coefficient at a time. Both affect rotary amplitude.
+Only `mscale_all_dim` scales the full attention score. The
+[Llama 3 checks](calibration/verification.md#t974-results) cover
+64 frequency pairs, including all six interpolated bands. Both
+use short synthetic FP32 requests with full-prefix FP64 references.
+The [positions around 8192](calibration/verification.md#t975-results)
+exercise the rotary module alone in FP32, BF16 and FP16. Long-context
+model accuracy remains unmeasured.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

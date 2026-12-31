@@ -31309,3 +31309,63 @@ outputs agreed exactly on both builds. The synthetic controls
 also reject a missing table, incorrect bins on either side of
 both boundaries, missing phase calls and a changed second-half
 coordinate. These are sparse position probes only.
+
+### T976 results
+
+Repeat the [T959](#t959-results) offline inventory. Both
+[T972 builds](#t972-results) matched all 75 raw config digests
+and resolved the 69 native passes. Five position limits and
+three local header sets remain absent. Rebuild native evidence
+using the [T970 steps](#t970-results). Both rebuilds matched
+T914 byte for byte. All 16 saved digests matched. The two
+numerical commands still reproduce the saved T919 and T957
+reports exactly, with 74 and 336 verified requests per build.
+The latter has 168 calibration and 168 holdout requests,
+17,544 floating comparisons and 192 expert ID stages. The
+additional scaled controls are reported separately.
+
+For 69 native passes the count stays at 5,197/5,673 verified
+fields. The 476 open fields include 414 partial, 56 unknown,
+three mismatches and three conflicts. For all 75 public rows
+the saved reports give 5,300/6,296 verified and zero complete
+releases. No retrace of the six non-passing releases was
+performed. Keep the [T959](#t959-results) exclusions until
+the pinned evidence or independent operator measurements
+change.
+
+**Adjacent scale check.** Repeat T971 on every remaining
+SDPA stack. Load each pinned config, both graphs and a full
+meta model. Select the original attention owners by the
+effective schedule. Check the first run, double every owner's
+scale and every matching SDPA attribute, then restore them
+and repeat. Compare `verify.attention_geometry` alone. Other
+checks such as the StarCoder2 consumer test have their own
+scale checks.
+
+| Public models | Pins | Attention layers | Rejected edits | Missed edits |
+| --- | ---: | ---: | ---: | ---: |
+| T973 DeepSeek pairs | 5 | 270 | 10 | 0 |
+| T971 dense pairs | 22 | 806 | 44 | 0 |
+| Other inverse root widths | 29 | 913 | 0 | 58 |
+| Granite variants, Falcon and Zamba | 7 | 185 | 0 | 14 |
+
+For DeepSeek use the T966 unscaled edit. All 63 pairs passed
+before edits and after restoration in each build. Both builds
+missed the same 72 edited graphs across 23 other families.
+These edits exercise a failure mode in the verifier. No clean
+pin had an incorrect scale.
+
+As a second control, replace each custom scale with the
+ordinary head width raised to −0.5. All 12 graphs for the
+five Granite pins and Zamba again passed incorrectly. The
+Falcon-40B width of 64 gives 0.125 with either operation
+order. A synthetic width of eight distinguishes the official
+reciprocal of the square root (0.35355339059327373) from
+exponentiation (0.3535533905932738).
+
+Reconcile the [T963 groups](#t963-results) with a new collection
+by test ID. Each build passed 5,989 distinct Python tests,
+including 1,378 attention tests and the isolated Gloo case.
+Both passed all 93 Rust tests and full Pyright. Ruff checked
+122 files. The 18 reviewed Python warnings and existing macOS
+SDK discovery warnings remain. No protocol changed.

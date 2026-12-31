@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P689–P693](#p689p693-design-and-acceptance) — **1/5 tasks complete** (T940–T944).
+[P689–P693](#p689p693-design-and-acceptance) — **2/5 tasks complete** (T940–T944).
 
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
@@ -6708,9 +6708,9 @@ decisions. Check pinned local evidence before reporting coverage.
 
 ## P690 — Calibrate mixed window exports
 
-**Progress** — **0/1 engine tasks complete** (T941). **P0**
+**Progress** — **1/1 engine tasks complete** (T941). **P0**
 
-- [ ] **T941** *(TODO)* T940. Verify Qwen3 per-layer cache geometry, masks, positions and actual handoffs. Calibrate and freeze limits for both requests on 717–719.
+- [x] **T941** *(DONE)* T940. Verify Qwen3 per-layer cache geometry, masks, positions and actual handoffs. Calibrate and freeze limits for both requests on 717–719. — Both builds reproduced 492 calibration measurements and passed 13 tests. Limits are frozen. [T941](calibration/verification.md#t941-results).
 
 ## P691 — Challenge mixed attention on untouched seeds
 

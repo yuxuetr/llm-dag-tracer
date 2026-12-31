@@ -4909,10 +4909,31 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     if getattr(graph.model, key) != getattr(cfg, key):
       raise ValueError(f"wrong attention {key}")
   layers = model.transformer.h if falcon else model.model.layers
-  if graph.model.head_dim != width or len(layers) != cfg.num_hidden_layers:
+  if (
+    type(width) is not int
+    or width <= 0
+    or graph.model.head_dim != width
+    or len(layers) != cfg.num_hidden_layers
+  ):
     raise ValueError("wrong head_dim or incomplete attention stack")
   rotary_width = cfg.qk_rope_head_dim if mla else width
-  score_scale = _mla_score_scale(width, cfg.rope_parameters) if mla else None
+  if mla:
+    score_scale = _mla_score_scale(width, cfg.rope_parameters)
+  elif family in ("granite", "granitemoe", "granitemoehybrid"):
+    score_scale = getattr(cfg, "attention_multiplier", None)
+    if (
+      not isinstance(score_scale, int | float)
+      or isinstance(score_scale, bool)
+      or not 0 < score_scale < math.inf
+    ):
+      raise ValueError("invalid Granite attention_multiplier")
+  elif falcon:
+    # Falcon takes the reciprocal after sqrt, which can round differently from pow.
+    score_scale = 1.0 / math.sqrt(width)
+  elif family == "zamba":
+    score_scale = (width / 2) ** -0.5
+  else:
+    score_scale = width**-0.5
   if family in PARTIAL_ROTARY_FAMILIES:
     factor = (cfg.rope_parameters or {}).get("partial_rotary_factor")
     if (
@@ -4983,7 +5004,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
           raise ValueError(f"layer {i}: wrong {key}")
     elif attn.head_dim != width:
       raise ValueError(f"layer {i}: wrong head_dim")
-    elif family in DENSE_ROTARY_FAMILIES and getattr(attn, "scaling", None) != width**-0.5:
+    elif getattr(attn, "scaling", None) != score_scale:
       raise ValueError(f"layer {i}: wrong SDPA scale")
     actual = {k: tuple(p.shape) for k, p in attn.named_parameters()}
     if actual != shapes:

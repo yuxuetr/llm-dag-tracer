@@ -1878,7 +1878,12 @@ operator graph for each mode.
 
 For each supported causal stack, `attention_geometry` requires an explicit,
 finite positive SDPA scale matching every original attention module
-represented by that call, including custom multipliers. The checked
+represented by that call. It also [checks the modules independently](../calibration/verification.md#t977-results)
+against the effective configuration. For head width d the usual
+scale is d raised to −0.5. Falcon computes `1 / sqrt(d)` in that
+order, Zamba uses `(d / 2) ** -0.5`, and Granite variants require
+a finite positive `attention_multiplier`. DeepSeek MLA uses the
+full Q/K width and the squared all-dimension gain. The checked
 inference calls have zero dropout, expanded KV heads and an explicit
 mask. The kernel causal and GQA flags must be off. For standard meta
 exports the checker follows the padding lookup and absolute causal

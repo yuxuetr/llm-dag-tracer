@@ -232,10 +232,12 @@ consuming newly generated graphs, since older readers reject unknown fields.
 
 Nested declarations include the component path, for example
 `declared:vision_config.depth`. Encoder and decoder position limits refer to
-their own sequences. For Llama, Qwen2, Qwen3 and Mistral, the
-[attention geometry check](calibration/verification.md#t971-results)
-requires each layer's score scale to equal the inverse square root
-of the head width, even when the graph and model agree.
+their own sequences. The [attention geometry check](calibration/verification.md#t977-results)
+derives the score scale for each supported causal stack, even when
+the graph and model agree. Most use the inverse square root of head
+width. Falcon takes the reciprocal after the square root, Zamba
+uses half the projected head width, and Granite variants use
+`attention_multiplier`.
 
 For MLA, `model.head_dim` describes the complete query
 projection per head. DeepSeek-V3 uses 128 non-rotary and 64 rotary dimensions.

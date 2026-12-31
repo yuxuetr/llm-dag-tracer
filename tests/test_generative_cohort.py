@@ -1625,6 +1625,28 @@ def check_rotary_signs(model, graph, pairs):
     graph.edges.append(edge)
 
 
+def check_shared_scale(model, graph, owners, first=0):
+  from llm_dag_tracer import verify
+
+  # A folded graph can repeat the same incorrect constant for several layers.
+  (scale,) = {owner.scaling for owner in owners}
+  nodes = [n for n in graph.nodes if n.op == "aten.scaled_dot_product_attention.default"]
+  assert nodes and all(n.attrs["scale"] == str(scale) for n in nodes)
+  root = owners[0].head_dim ** -0.5
+  wrong = root if root != scale else 2 * scale
+  for owner in owners:
+    owner.scaling = wrong
+  for node in nodes:
+    node.attrs["scale"] = str(wrong)
+  with pytest.raises(ValueError, match=f"layer {first}: wrong SDPA scale"):
+    verify.attention_geometry(model, graph)
+  for owner in owners:
+    owner.scaling = scale
+  for node in nodes:
+    node.attrs["scale"] = str(scale)
+  assert verify.attention_geometry(model, graph) is not None
+
+
 @pytest.mark.parametrize(
   "family,options",
   [
@@ -1672,6 +1694,7 @@ def test_separate_projection_ownership(family, options):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
+  check_shared_scale(model, graph, [layer.self_attn for layer in model.model.layers])
   check_rotary_signs(
     model, graph, 1 if family == "smollm3" else graph.layer_folding.traced_num_layers
   )
@@ -2025,6 +2048,20 @@ def test_hybrid_attention_owners(family, options, fold):
     model = AutoModelForCausalLM.from_config(cfg)
   graph = trace_model(cfg, mode="decode", cache_len=5, fold_layers=fold, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
+  owners = [model.model.layers[i] for i in (1, 3)]
+  check_shared_scale(
+    model, graph, [b.mixer if family == "nemotron_h" else b.self_attn for b in owners], first=1
+  )
+  if family == "granitemoehybrid":
+    # Corrupt the loaded value independently of Transformers' assignment checks.
+    settings = vars(model.config)
+    saved = settings["attention_multiplier"]
+    for bad in (True, None, "1.0", 0, float("inf")):
+      settings["attention_multiplier"] = bad
+      with pytest.raises(ValueError, match="attention_multiplier"):
+        verify.attention_geometry(model, graph)
+    settings["attention_multiplier"] = saved
+    assert verify.attention_geometry(model, graph) == "gqa"
   check_hybrid_handoffs(model, graph)
   check_hybrid_handoffs(model, trace_model(cfg, seq_len=5, fold_layers=fold, enrich=False))
   if family == "nemotron_h":
@@ -2314,6 +2351,7 @@ def test_zamba_shared_attention_calls(mode):
   assert verify.attention_geometry(model, graph) == "mha"
   check_hybrid_handoffs(model, graph)
   first, last = [model.model.layers[i].shared_transf.self_attn for i in (2, 5)]
+  check_shared_scale(model, graph, [first, last], first=2)
   assert first.k_proj.weight is last.k_proj.weight
   last.k_proj.weight = torch.nn.Parameter(first.k_proj.weight.clone())
   with pytest.raises(ValueError, match="shared.*k_proj"):
@@ -2882,6 +2920,7 @@ def test_packed_phi3_projection(mode, kv):
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
   layout = {1: "mqa", 2: "gqa", 4: "mha"}[kv]
   assert verify.attention_geometry(model, graph) == layout
+  check_shared_scale(model, graph, [layer.self_attn for layer in model.model.layers])
   last = model.model.layers[1].self_attn
   last.num_key_value_heads = kv + 1
   with pytest.raises(ValueError, match="layer 1"):
@@ -2931,6 +2970,9 @@ def test_packed_falcon_group_selectors(mode):
   graph = trace_model(cfg, mode=mode, seq_len=4, cache_len=5, enrich=False)
   assert verify.attention_geometry(model, graph) == "gqa"
   last = model.transformer.h[-1].self_attention
+  # For width eight, 1 / sqrt(width) differs from width**-0.5 by one ULP.
+  assert last.scaling != last.head_dim**-0.5
+  check_shared_scale(model, graph, [layer.self_attention for layer in model.transformer.h])
   check_rotary_signs(model, graph, 1)
   last.num_kv_heads = 1
   with pytest.raises(ValueError, match="layer 1"):

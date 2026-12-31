@@ -31369,3 +31369,67 @@ including 1,378 attention tests and the isolated Gloo case.
 Both passed all 93 Rust tests and full Pyright. Ruff checked
 122 files. The 18 reviewed Python warnings and existing macOS
 SDK discovery warnings remain. No protocol changed.
+
+### T977 results
+
+Reproduce the coordinated edits on folded and unfolded models.
+
+```sh
+python tests/check_warnings.py -q tests/test_generative_cohort.py tests/test_semantics.py \
+  -k 'separate_projection_ownership or hybrid_attention_owners or zamba_shared_attention_calls or packed_falcon_group_selectors or packed_phi3_projection or mla_score_scale or dense_score_scale'
+```
+
+Before this change both builds accepted edits in 21 of the
+22 new controls. Mistral was already covered. All 42 focused
+tests now pass. For the active attention layers of supported
+causal stacks, derive one expected scale from the configuration
+before checking each layer and its exported representative.
+Apply the exact formula used by the official attention classes
+in both [T972 builds](#t972-results).
+
+| Family | Expected scale for head width d |
+| --- | --- |
+| DeepSeek MLA | [T966](#t966-results) with the full Q/K width |
+| Granite, GraniteMoE and GraniteMoEHybrid | Finite positive numeric `attention_multiplier` |
+| Zamba | `(d / 2) ** -0.5` |
+| Falcon | `1 / math.sqrt(d)` |
+| Remaining supported causal stacks | `d ** -0.5` |
+
+Repeat the [T976 interventions](#t976-results). All 126
+graphs from 63 pins passed before the edits, failed after
+the edits and passed after restoration. This covers 2,174
+original attention layers. All 12 extra substitutions on
+Granite and Zamba failed as well. In the width-eight Falcon
+fixture even the one-ULP substitution failed. Rebuilding
+native evidence reproduced T914 exactly on both builds.
+The [T976 field totals](#t976-results) are unchanged.
+
+Recheck the generative cohort, semantics, archive graphs,
+position, recurrent, attention and decoder fields, verification
+matrix, upstream, recurrent numerics and checkpoint cohort.
+Both builds passed all 2,129 tests in these eleven files.
+Replace the corresponding T976 results by ID and compare
+against a fresh collection. Both builds retained 5,989
+distinct passes and passed full Pyright. Ruff also passed.
+The Rust tests and numerical report replays are from T976.
+
+**Offset experiment.** Use the T974 fixture, seed 721, batch
+two and nine tokens in chunks of 7 + 1 + 1. Add each offset
+to both position rows. Compare full-prefix FP64 to eager
+FP32. Repeat with only the angle products computed in FP32
+and promoted back to FP64 before complex rotation.
+
+| Offset | Maximum phase difference in radians | Ideal FP64 comparison | FP32 phase comparison, max absolute error |
+| ---: | ---: | --- | ---: |
+| 0 | 3.326e-7 | Passed | 3.155e-7 |
+| 8188 | 4.486e-4 | First key failed at 1.147e-4 | 2.660e-7 |
+| 131063 | 9.109e-3 | First key failed at 1.956e-3 | 2.456e-7 |
+
+The rounded FP64 table differed from the official FP32
+buffer at 21 entries. Computing reciprocal powers in FP32
+and rounding the six interpolations only once still missed
+those six entries. Recomputing the interpolation in FP32
+from wavelengths, then multiplying by positions in FP32,
+matched the buffer and the experiment on both builds.
+The same nine tokens are used at each offset. No long
+history was allocated.

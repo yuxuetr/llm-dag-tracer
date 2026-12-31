@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P764–P768](#p764p768-design-and-acceptance) — **1/5 tasks complete** (T1015–T1019).
+[P764–P768](#p764p768-design-and-acceptance) — **2/5 tasks complete** (T1015–T1019).
 
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
@@ -7704,9 +7704,9 @@ keep synthetic results separate from public coverage.
 
 ## P765 — Check both sparse decoder layers
 
-**Progress** — **0/1 engine tasks complete** (T1016). **P0**
+**Progress** — **1/1 engine tasks complete** (T1016). **P0**
 
-- [ ] **T1016** *(TODO)* T1015. Use independent selection in the full prefix. Compare eager probabilities, six states and logits across chunk boundaries and both budgets. Check isolated changes and recovery.
+- [x] **T1016** *(DONE)* T1015. Use independent selection in the full prefix. Compare eager probabilities, six states and logits across chunk boundaries and both budgets. Check isolated changes and recovery. — Both builds matched all 20 prefix steps. The maximum logit error was below 2.41e-7. [T1016](calibration/verification.md#t1016-results).
 
 ## P766 — Carry sparse states across exported steps
 

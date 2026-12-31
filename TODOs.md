@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P740–P744](#p740p744-design-and-acceptance) — **2/5 tasks complete** (T991–T995).
+[P740–P744](#p740p744-design-and-acceptance) — **3/5 tasks complete** (T991–T995).
 
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
@@ -7369,9 +7369,9 @@ field counts only with new independent release evidence.
 
 ## P742 — Detect a cache from a different construction
 
-**Progress** — **0/1 engine tasks complete** (T993). **P0**
+**Progress** — **1/1 engine tasks complete** (T993). **P0**
 
-- [ ] **T993** *(TODO)* T992. Substitute actual same-shape and same-dtype histories in both directions for Llama 3 and DeepSeek. Locate the first changed read even with a restored return value. Keep clean controls for both layers.
+- [x] **T993** *(DONE)* T992. Substitute actual same-shape and same-dtype histories in both directions for Llama 3 and DeepSeek. Locate the first changed read even with a restored return value. Keep clean controls for both layers. — Both builds passed 68 tests including 24 swaps and six single-head edits. [T993](calibration/verification.md#t993-results).
 
 ## P743 — Calibrate and validate YaRN error bounds
 

@@ -6,7 +6,7 @@ import math
 import pytest
 import torch
 from checkpoint_cohort import unpack_pair
-from test_attention_numerics import RotaryAttention
+from test_attention_numerics import YARN_SPARSE, RotaryAttention
 from transformers.models.deepseek_v2 import modeling_deepseek_v2 as v2
 from transformers.models.deepseek_v3 import modeling_deepseek_v3 as v3
 from transformers.models.deepseek_v32 import modeling_deepseek_v32 as v32
@@ -163,3 +163,104 @@ def test_full_width_yarn(pinned_yarn, dtype, cast):
     output = module(x, positions)
   check(restored.phases, output)
   torch.testing.assert_close(output, clean, rtol=0, atol=0)
+
+
+def rotation_errors(cfg, dtype: torch.dtype, cast: bool, seed: int) -> dict[str, dict[str, float]]:
+  positions = torch.tensor([tuple(range(163830, 163840)), YARN_SPARSE])
+  module = rotary_module(cfg)
+  ideal, grid = yarn_grids(cfg)
+  if cast:
+    module.to(dtype)
+    grid = grid.to(dtype)
+  angles = positions[..., None].float() * grid.float()
+  # Two query heads and one shared key. All components are exactly representable.
+  generator = torch.Generator().manual_seed(seed)
+  vectors = torch.randint(-64, 65, (3, 64), generator=generator).to(dtype) / 64
+  q, k = vectors[None, :, None, :].expand(2, 3, 10, 64).split((2, 1), dim=1)
+  with RotaryAttention() as trace:
+    embedding = module(q, positions)
+  family = cfg.model_type
+  check_rotation(family, dtype, angles, trace.phases, embedding)
+  if family == "deepseek_v2":
+    query, key = v2.apply_rotary_emb(q, k, embedding)
+  else:
+    impl = v3 if family == "deepseek_v3" else v32
+    query, key = impl.apply_rotary_pos_emb_interleave(q, k, *embedding)
+  assert query.dtype == key.dtype == dtype and query.shape == q.shape and key.shape == k.shape
+  assert torch.equal(query[0, :, -2:], query[1, :, -2:])
+  assert torch.equal(key[0, :, -2:], key[1, :, -2:])
+  observed = (query.double()[:, :, -1:] * key.double()).sum(-1)
+
+  # Derive each pair's dot product from the relative phase. For the ideal
+  # reference subtract integer positions first to avoid cancellation.
+  a, b = vectors.double()[:, 0::2], vectors.double()[:, 1::2]
+  dot = a[:2] * a[2] + b[:2] * b[2]
+  cross = a[:2] * b[2] - b[:2] * a[2]
+  distance = positions[:, -1:] - positions
+  results = {}
+  for name, phase, delta in (
+    ("ideal", positions[..., None] * ideal, distance[..., None] * ideal),
+    ("rounded", angles.double(), angles[:, -1:].double() - angles.double()),
+  ):
+    relative = delta[:, None]
+    expected = (dot[:, None] * relative.cos() + cross[:, None] * relative.sin()).sum(-1)
+    rotated = torch.complex(a, b)[:, None] * torch.complex(phase.cos(), phase.sin())[:, None]
+    if family == "deepseek_v2":
+      coords = torch.view_as_real(rotated).flatten(-2)
+    else:
+      coords = torch.cat((rotated.real, rotated.imag), dim=-1)
+    ref_q, ref_k = coords.split((2, 1), dim=1)
+    torch.testing.assert_close((ref_q[:, :, -1:] * ref_k).sum(-1), expected, atol=1e-10, rtol=0)
+    results[name] = {
+      f"{layout}.{field}": float((value[i] - ref[i]).abs().max())
+      for i, layout in enumerate(("adjacent", "sparse"))
+      for field, value, ref in (
+        ("q", query.double(), ref_q),
+        ("k", key.double(), ref_k),
+        ("dot", observed, expected),
+      )
+    }
+  return results
+
+
+def test_yarn_relative_rotation(pinned_yarn, monkeypatch):
+  cfg = pinned_yarn
+  impl = {"deepseek_v2": v2, "deepseek_v3": v3, "deepseek_v32": v32}[cfg.model_type]
+  operation = "apply_rotary_emb" if impl is v2 else "apply_rotary_pos_emb_interleave"
+  apply = getattr(impl, operation)
+
+  def measure():
+    return rotation_errors(cfg, torch.float32, False, 760)
+
+  clean = measure()
+  # With |x| <= 1, allow four FP32 steps per coordinate and propagate
+  # both operand errors through a 64-term FP64 dot product.
+  eps = torch.finfo(torch.float32).eps
+  for name, error in clean["rounded"].items():
+    assert error <= (64 * 12 if name.endswith(".dot") else 4) * eps, name
+
+  def swap_pairs(*args):
+    q, k = apply(*args)
+    # Joint permutation preserves the dot product while breaking both layouts.
+    order = torch.arange(64)
+    step = 2 if impl is v2 else 1
+    for i in (0, 1 if impl is v2 else 32):
+      order[i], order[i + step] = i + step, i
+    return q[..., order], k[..., order]
+
+  def wrong_history(*args):
+    q, k = apply(*args)
+    k[1, :, 0] = k[0, :, 0]
+    return q, k
+
+  with monkeypatch.context() as patch:
+    patch.setattr(impl, operation, swap_pairs)
+    swapped = measure()["rounded"]
+    assert swapped["adjacent.q"] > 4 * eps and swapped["adjacent.k"] > 4 * eps
+    assert swapped["adjacent.dot"] <= 64 * 12 * eps
+    patch.setattr(impl, operation, wrong_history)
+    changed = measure()["rounded"]
+    assert changed["sparse.k"] > 4 * eps and changed["sparse.dot"] > 64 * 12 * eps
+    for field in ("adjacent.q", "adjacent.k", "adjacent.dot", "sparse.q"):
+      assert changed[field] == clean["rounded"][field]
+  assert measure() == clean

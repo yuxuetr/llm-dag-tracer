@@ -32323,3 +32323,30 @@ to the input dtype. Doubling bin 18 changes the observed
 phase and output independently. Replacing it reproduces the
 clean result exactly. Missing or duplicated calls, a missing
 result and an edit to only the second half are also rejected.
+
+### T999 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py`.
+All 30 tests passed per build. Use seed 760 and exactly
+representable multiples of 1/64 for two queries and a shared
+key. Repeat the vectors across ten adjacent positions starting
+at 163830 and the [T994](#t994-results) sparse positions. The
+last two positions are shared. V2 returns interleaved pairs.
+V3 and V3.2 return separate real and imaginary halves.
+
+For each final query and each key, sum the pairwise dot products
+times the cosine of the angle difference plus the determinants
+times its sine. Use either integer position differences times
+the ideal grid or the difference of rounded FP32 products.
+Cross-check with independently rotated FP64 coordinates.
+The measured dot is computed in FP64 from the official
+64-channel outputs. It excludes nonrotary channels, scaling,
+V3.2 index selection and the attention kernel.
+
+Both builds agreed on all 60 error maxima. The largest FP32
+dot error against rounded angles was 4.39e-7. Ideal-angle
+maxima were 0.002647 adjacent and 0.004249 sparse. A joint
+permutation of two pairs preserves the dot but fails both
+coordinate checks. Replacing the first sparse key with its
+adjacent counterpart fails only the sparse key and dot checks.
+Restoring the official helpers reproduces every measurement.

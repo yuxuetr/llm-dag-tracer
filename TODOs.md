@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P689–P693](#p689p693-design-and-acceptance) — **0/5 tasks complete** (T940–T944).
+
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
@@ -6672,3 +6674,58 @@ Record any changed selections or holdout failures without retuning.
 **Progress** — **1/1 engine tasks complete** (T939). **P1**
 
 - [x] **T939** *(DONE)* T938. Change live expert IDs, matrices and weight alignment separately. Verify stage attribution, recovery, adjacent regressions and outstanding public evidence. — Both builds detected 28 graph edits and 72 one-step changes, with 5,531 Python and 93 Rust tests passing each. [T939](calibration/verification.md#t939-results).
+
+## P689–P693 design and acceptance
+
+At da0e9a7 both builds reject low precision `qwen3_window` exports.
+An isolated seed 717 probe found four decode slots in layer 0 and
+eight to ten in layer 1. A one-step change to a masked retained key
+escaped the Qwen2 checks. The same change to a single expanded head
+escaped the Mistral checks. Numerical tolerance cannot establish that
+a copy was exact.
+
+Keep the existing synthetic CPU fixtures and FP64 full-prefix reference.
+For grouped attention compare repeated heads and the physical decode
+history including gaps. A four-token window presents three cache
+slots after eviction. A full layer grows by one. Check the two existing
+requests (7 + 1 + 1 and 3 + 2 + 3 + 1 + 1) in BF16 and FP16. Measure
+normalized Q/K including stored keys separately from other values.
+For each dtype and group use the smallest power of two covering twice
+the maximum in input epsilon units, independently for absolute and
+relative L2 error across both builds on seeds 717–719. Commit these
+limits before testing 720–722. Preserve failures without retuning.
+
+Probe the exported MoE sum after weighting with a one-step edit.
+Extend the existing observation only if the current checks miss it.
+Preserve prior numerical limits, the FP32 CLI, protocols and public
+decisions. Check pinned local evidence before reporting coverage.
+
+## P689 — Verify physical grouped attention copies
+
+**Progress** — **0/1 engine tasks complete** (T940). **P0**
+
+- [ ] **T940** *(TODO)* T939. Check repeated heads, forwarded K/V including masked tokens and eviction against live inputs on existing padded exports. Require precise fault locations.
+
+## P690 — Calibrate mixed window exports
+
+**Progress** — **0/1 engine tasks complete** (T941). **P0**
+
+- [ ] **T941** *(TODO)* T940. Verify Qwen3 per-layer cache geometry, masks, positions and actual handoffs. Calibrate and freeze limits for both requests on 717–719.
+
+## P691 — Challenge mixed attention on untouched seeds
+
+**Progress** — **0/1 engine tasks complete** (T942). **P0**
+
+- [ ] **T942** *(TODO)* T941. Test the frozen bounds on 720–722. Edit live window and full masks, Q/K, grouped heads and retained slots independently. Verify recovery and missing evidence.
+
+## P692 — Check routed reduction after weighting
+
+**Progress** — **0/1 engine tasks complete** (T943). **P1**
+
+- [ ] **T943** *(TODO)* T942. Test whether changed weighted terms can evade the logits check. If so, verify the reduction and shared addition at their live operands and compare with FP64 on both routing policies.
+
+## P693 — Verify regressions and review outstanding evidence
+
+**Progress** — **0/1 engine tasks complete** (T944). **P1**
+
+- [ ] **T944** *(TODO)* T943. Reconcile both test suites, prior measurements and report digests. Recount public evidence, check local snapshots and rank reproducible remaining gaps.

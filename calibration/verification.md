@@ -30644,3 +30644,72 @@ passed all 11 selected tests. The default output matched the T919
 an empty result gives exit code 1. Abbreviated options fail before
 execution. Non-finite JSON is rejected before writing to stdout.
 The [T957 recount](#t957-results) verifies the full low precision output.
+
+### T957 results
+
+Run the [T956 commands](#t956-results) twice per [T946 build](#t946-results).
+Each build reproduced its low precision JSON byte for byte. Compare
+each request by fixture, dtype, seed and prefix with the [T952
+records](#t952-results). All 17,544 observed device, dtype and error
+records matched. The 192 exact expert stage names matched the zero
+markers in those records. Both builds produced identical profiles
+and summaries. Their 14 configuration digests differ only because
+the serialized configurations include `transformers_version`.
+
+| Local file under `out/verification-matrix/t957/` | SHA-256 |
+| --- | --- |
+| `locked-sdpa-precision.json` | `cb8b337ccdc408d2dbf4f7c40eac4afcac2ca7e0039ec1b9059b2f5fd691c2a8` |
+| `source-sdpa-precision.json` | `c0c103bdc30fef67643e0948bf8e1bf18006c75595f85ef933d06c66a9854c2e` |
+
+Independently recount the file from T956 using the [stage
+denominators](#t953-results). Each split has three seeds and two
+dtypes per schedule, with seven grouped, five dense MLA and two
+routed MLA fixtures. The maximum fractions of the absolute and
+relative limits were 0.498092 and 0.498524 for calibration, 0.605395
+and 0.592746 for holdout. The following check failed separately
+on a duplicate profile, a missing logit, a changed split, an error
+above its limit and a missing expert stage.
+
+```python
+import json
+from pathlib import Path
+
+report = json.loads(Path("sdpa-precision.json").read_bytes())
+rows = report["profiles"]
+assert len(rows) == len({(r["case"], r["dtype"], r["seed"], r["prefix"]) for r in rows}) == 336
+for split, seeds in (("calibration", range(717, 720)), ("holdout", range(720, 723))):
+  part = [r for r in rows if r["seed"] in seeds]
+  assert len(part) == 168 and all(r["status"] == "verified" and r["split"] == split for r in part)
+  metrics = [m for r in part for m in r["measurements"].values()]
+  assert len(metrics) == 6 * (7 * (35 + 47) + 5 * (47 + 67) + 2 * (65 + 94))
+  assert sum(len(r["expert_id_stages"]) for r in part) == 6 * 2 * (3 + 5)
+  for name in ("absolute", "relative"):
+    fractions = [m[name] / m[name + "_limit"] for m in metrics]
+    assert all(0 <= f <= 1 for f in fractions)
+    print(split, name, max(fractions))
+```
+
+Collect the Python suite with `--with-generation` as in T950 and
+reconcile the test IDs against the T944 groups. Each build passed
+1,254 attention tests, 1,148 adjacent tests and 3,438 other tests,
+including the isolated Gloo loopback rerun. All 5,840 distinct IDs
+passed. The warning guard accepted 18 existing warnings. Full
+Pyright and repository Ruff checks passed. Both builds passed
+93 offline Rust tests with the existing macOS SDK lookup warnings.
+All 12 T914 and two T919 file digests matched.
+
+Recounting the saved T914 public matrices still gives 5,197 of
+5,673 verified fields on 69 native passes and 5,300 of 6,296 on
+75 releases. None is fully verified. The three pinned repositories
+still lack local headers, the five Mamba configurations lack explicit
+position limits and all 36 opaque rows lack measured kernel FLOPs.
+No public model replay, downstream run or weight download was needed.
+
+At 62e5370 replay each native handoff at seed 721 in both dtypes.
+Insert `aten.flip.default(position_ids, [0])` between the position
+input and its consumers in the exported programs. Six padded
+requests detected the swap at the first exported query. In 22
+unpadded requests the two position rows are identical. Swapping
+them in all 44 decode graphs preserved every reported measurement
+on both builds. This leaves per-row position dependence untested
+in those handoffs.

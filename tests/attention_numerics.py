@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import platform
 from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
@@ -22,6 +23,17 @@ from llm_dag_tracer.meta_loader import prepare_meta_model
 PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
+DECODER_CASES = (
+  "llama",
+  "qwen2",
+  "mistral",
+  *PADDED,
+  "qwen3",
+  "qwen3_window",
+  *DENSE_MLA,
+  *ROUTED_MLA,
+)
+SDPA_REQUESTS = ((7, (1, 1)), (3, (2, 3, 1, 1)))
 
 # Absolute and relative L2 limits in input epsilon units (T925–T947).
 # Normalized Q/K, latent cache entries and small expert outputs have separate bounds.
@@ -836,7 +848,7 @@ def check_export(
   low = dtype != torch.float32
   if low and dtype not in SDPA_LIMITS.get(case, {}):
     raise ValueError(f"unsupported SDPA precision fixture {case} {dtype}")
-  if low and (prefix, chunks) not in ((7, (1, 1)), (3, (2, 3, 1, 1))):
+  if low and (prefix, chunks) not in SDPA_REQUESTS:
     raise ValueError(f"uncalibrated SDPA request {prefix} {chunks}")
   model, ids = fixture(case, prefix, sum(chunks), seed)
   weights = deepcopy(model).double()
@@ -1559,17 +1571,7 @@ def seq2seq_reference(model, ids: Tensor, memory: Tensor) -> tuple[Tensor, dict[
 
 
 def profiles():
-  for case in (
-    "llama",
-    "qwen2",
-    "mistral",
-    *PADDED,
-    "qwen3",
-    "qwen3_window",
-    *DENSE_MLA,
-    "moe",
-    "moe_raw",
-  ):
+  for case in DECODER_CASES:
     if case == "qwen3_window":
       lengths = (3, 4, 5, 9, 17)
     elif case == "mistral" or case in PADDED:
@@ -1623,6 +1625,83 @@ def audit() -> dict:
     "transformers": transformers.__version__,
     "fixture_config_sha256": digests,
     "profiles": rows,
+    "counts": dict(Counter(row["status"] for row in rows)),
+  }
+
+
+def sdpa_profiles():
+  # Keep the request set independent of missing entries in the calibration table.
+  for split, seeds in (("calibration", range(717, 720)), ("holdout", range(720, 723))):
+    for case in DECODER_CASES:
+      for dtype in (torch.bfloat16, torch.float16):
+        for seed in seeds:
+          for prefix, chunks in SDPA_REQUESTS:
+            yield split, case, dtype, seed, prefix, chunks
+
+
+def sdpa_audit() -> dict:
+  """Replay calibrated CPU requests, retaining the denominator on failed observations."""
+  rows = []
+  digests = {}
+  splits = {}
+  for split, case, dtype, seed, prefix, chunks in sdpa_profiles():
+    row = {
+      "split": split,
+      "case": case,
+      "dtype": str(dtype),
+      "seed": seed,
+      "batch": 2,
+      "prefix": prefix,
+      "decode_chunk_lengths": list(chunks),
+      "exported_decode_steps": [len(chunks) - 1, len(chunks)],
+      "first_exported_decode_history": "eager_cache" if chunks[:-2] else "reference_cast",
+    }
+    summary = splits.setdefault(
+      split,
+      {
+        "counts": Counter(),
+        "expected_measurements": 0,
+        "expected_expert_id_stages": 0,
+        "measurements": 0,
+        "expert_id_stages": 0,
+      },
+    )
+    expected_ids = len(chunks) + 1 if case in ROUTED_MLA else 0
+    summary["expected_measurements"] += len(sdpa_fields(case, chunks)) - expected_ids
+    summary["expected_expert_id_stages"] += expected_ids
+    try:
+      if case not in digests:
+        raw = config(case).to_json_string(use_diff=False)
+        digests[case] = hashlib.sha256(raw.encode()).hexdigest()
+      errors = check_export(case, prefix, chunks, seed=seed, dtype=dtype)
+    except NumericalConflict as exc:
+      row.update(status="conflict", reason=str(exc))
+    except (ValueError, RuntimeError) as exc:
+      row.update(status="unknown", reason=f"{type(exc).__name__}: {exc}")
+    else:
+      measurements = {}
+      exact = []
+      for field, error in errors.items():
+        if field.endswith(".expert_ids_1"):
+          exact.append(field)
+          continue
+        absolute, relative = sdpa_bounds(case, dtype, field)
+        measurements[field] = {**error, "absolute_limit": absolute, "relative_limit": relative}
+      row.update(status="verified", measurements=measurements, expert_id_stages=sorted(exact))
+      summary["measurements"] += len(measurements)
+      summary["expert_id_stages"] += len(exact)
+    summary["counts"][row["status"]] += 1
+    rows.append(row)
+  return {
+    "scope": "synthetic_cpu",
+    "reference": "full_prefix_fp64",
+    "python": platform.python_version(),
+    "torch": torch.__version__,
+    "torch_threads": torch.get_num_threads(),
+    "transformers": transformers.__version__,
+    "fixture_config_sha256": digests,
+    "profiles": rows,
+    "splits": splits,
     "counts": dict(Counter(row["status"] for row in rows)),
   }
 

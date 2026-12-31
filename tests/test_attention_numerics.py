@@ -3105,3 +3105,104 @@ def test_sdpa_precision_metric_zero_reference():
   with pytest.raises(ValueError, match="prefill.logits") as error:
     compare_tokens("prefill.logits", actual, actual.double(), torch.ones(2, 1), actual.dtype)
   assert not isinstance(error.value, NumericalConflict)
+
+
+def test_sdpa_precision_report_requests(monkeypatch):
+  import attention_numerics as a
+
+  cases = (
+    *UNPADDED_GQA,
+    "qwen2_padded",
+    "mistral_padded",
+    "qwen3_window",
+    *MLA_EXPORTS,
+    "moe",
+    "moe_raw",
+  )
+  monkeypatch.delitem(a.SDPA_LIMITS, "llama")
+  requests = list(a.sdpa_profiles())
+  assert len(requests) == len(set(requests)) == 336
+  assert set(requests) == {
+    ("calibration" if seed < 720 else "holdout", case, dtype, seed, prefix, chunks)
+    for case in cases
+    for dtype in (torch.bfloat16, torch.float16)
+    for seed in range(717, 723)
+    for prefix, chunks in ((7, (1, 1)), (3, (2, 3, 1, 1)))
+  }
+  missing = [request for request in requests if request[1] == "llama"]
+  monkeypatch.setattr(a, "sdpa_profiles", lambda: missing)
+  report = a.sdpa_audit()
+  assert report["counts"] == {"unknown": 24}
+  for split in report["splits"].values():
+    assert split["expected_measurements"] == 6 * (35 + 47)
+    assert split["measurements"] == 0
+
+
+def test_sdpa_precision_report_preserves_denominators(monkeypatch):
+  import hashlib
+  import json
+
+  import attention_numerics as a
+
+  requests = [
+    ("calibration", "llama", torch.bfloat16, 717, 7, (1, 1)),
+    ("holdout", "moe_raw", torch.float16, 720, 3, (2, 3, 1, 1)),
+    ("holdout", "moe_raw", torch.float16, 721, 3, (2, 3, 1, 1)),
+    ("holdout", "moe_raw", torch.float16, 722, 3, (2, 3, 1, 1)),
+  ]
+  monkeypatch.setattr(a, "sdpa_profiles", lambda: requests)
+  original = a.ExportAttention.errors
+  calls = 0
+
+  def observe(self, stage, *args):
+    nonlocal calls
+    rows = original(self, stage, *args)
+    if stage == "decode.3":
+      calls += 1
+      if calls == 1:
+        rows.pop("decode.3.sdpa_0.key_rope")
+      elif calls == 2:
+        rows["decode.3.sdpa_0.key_rope"]["absolute"] = 1.0
+    return rows
+
+  monkeypatch.setattr(a.ExportAttention, "errors", observe)
+  report = a.sdpa_audit()
+  assert json.loads(json.dumps(report, allow_nan=False)) == report
+  assert report["scope"] == "synthetic_cpu"
+  assert report["reference"] == "full_prefix_fp64"
+  assert report["torch"] == torch.__version__
+  assert report["transformers"] == a.transformers.__version__
+  assert report["fixture_config_sha256"] == {
+    name: hashlib.sha256(a.config(name).to_json_string(use_diff=False).encode()).hexdigest()
+    for name in ("llama", "moe_raw")
+  }
+  assert report["counts"] == {"verified": 2, "unknown": 1, "conflict": 1}
+  assert report["splits"]["holdout"] == {
+    "counts": {"verified": 1, "unknown": 1, "conflict": 1},
+    "expected_measurements": 282,
+    "measurements": 94,
+    "expected_expert_id_stages": 15,
+    "expert_id_stages": 5,
+  }
+  direct, missing, changed, native = report["profiles"]
+  for row, (split, case, dtype, seed, prefix, chunks) in zip(
+    report["profiles"], requests, strict=True
+  ):
+    assert (row["split"], row["case"], row["dtype"], row["seed"]) == (split, case, str(dtype), seed)
+    assert (row["batch"], row["prefix"], row["decode_chunk_lengths"]) == (2, prefix, list(chunks))
+    assert row["exported_decode_steps"] == [len(chunks) - 1, len(chunks)]
+  for row, status in ((missing, "unknown"), (changed, "conflict")):
+    assert row["status"] == status and "decode.3.sdpa_0.key_rope" in row["reason"]
+    assert "measurements" not in row and "expert_id_stages" not in row
+  assert direct["first_exported_decode_history"] == "reference_cast"
+  assert len(direct["measurements"]) == 35 and direct["expert_id_stages"] == []
+  assert native["first_exported_decode_history"] == "eager_cache"
+  assert native["expert_id_stages"] == sorted(
+    f"{stage}.expert_ids_1" for stage in ("prefill", "decode.1", "decode.2", "decode.3", "decode.4")
+  )
+  assert len(native["measurements"]) == 94
+  assert native["measurements"]["prefill.router_logits_1"]["dtype"] == "torch.float32"
+  selected = native["measurements"]["decode.4.selected_1"]
+  eps = torch.finfo(torch.float16).eps
+  assert 0 < selected["absolute"] <= selected["absolute_limit"] == eps / 32
+  assert 0 < selected["relative"] <= selected["relative_limit"] == eps * 4

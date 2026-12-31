@@ -30604,3 +30604,24 @@ On the T952 records all 17,544 pairs of bounds matched the previous
 rules. All 192 stage markers passed. The original edited Llama
 request now reports missing evidence for a dropped query or NaN
 and a conflict for an unexpected name.
+
+### T955 results
+
+On the [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision_report or attention_profile_denominators or attention_report'`.
+Both new tests failed before the audit existed. All four selected
+tests now pass. The independent request enumeration contains
+14 fixtures × two dtypes × six seeds × two schedules. Removing a
+fixture from the bounds table preserves all 24 requests as unknown.
+
+The report distinguishes the direct prefill's reference-derived
+first history from the native handoff. Each complete request lists
+the maximum absolute and relative L2 errors, both effective bounds,
+device and observed dtype per field. Count exact expert ID comparisons
+by stage. Do not count individual assignments or separate mask tests.
+
+For a three-request routed handoff holdout, remove a rotary key
+measurement in the first request and raise its absolute error to
+one in the second. The third still passes. The summary retains 94
+of 282 measurements and five of 15 exact stages. The two failed
+requests carry the field name and reason without partial measurements.

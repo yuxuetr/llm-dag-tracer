@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P715–P719](#p715p719-design-and-acceptance) — **2/5 tasks complete** (T966–T970).
+[P715–P719](#p715p719-design-and-acceptance) — **3/5 tasks complete** (T966–T970).
 
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
@@ -7049,9 +7049,9 @@ field counts and protocols. Use no trained weights.
 
 ## P717 — Check native history positions
 
-**Progress** — **0/1 engine tasks complete** (T968). **P0**
+**Progress** — **1/1 engine tasks complete** (T968). **P0**
 
-- [ ] **T968** *(TODO)* T967. Check the live position and phase operands on all 84 eager chunks against independently enumerated rows. Reject an offset, a lost gap and missing observations at the correct stage.
+- [x] **T968** *(DONE)* T967. Check the live position and phase operands on all 84 eager chunks against independently enumerated rows. Reject an offset, a lost gap and missing observations at the correct stage. — Both builds passed 86 selected tests. All 84 chunks matched and six invisible gap edits failed per build. [T968](calibration/verification.md#t968-results).
 
 ## P718 — Compare scaled MLA numerics
 

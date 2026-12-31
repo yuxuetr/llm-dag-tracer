@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P758–P762](#p758p762-design-and-acceptance) — **2/5 tasks complete** (T1009–T1013).
+[P758–P762](#p758p762-design-and-acceptance) — **3/5 tasks complete** (T1009–T1013).
 
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
@@ -7623,9 +7623,9 @@ No public coverage increase follows from synthetic tests alone.
 
 ## P760 — Calibrate exported MLA measurements
 
-**Progress** — **0/1 engine tasks complete** (T1011). **P1**
+**Progress** — **1/1 engine tasks complete** (T1011). **P1**
 
-- [ ] **T1011** *(TODO)* T1010. Freeze independent BF16 and FP16 export limits, check fresh holdouts and reject missing, nonfinite, mislabeled and out-of-bounds measurements.
+- [x] **T1011** *(DONE)* T1010. Freeze independent BF16 and FP16 export limits, check fresh holdouts and reject missing, nonfinite, mislabeled and out-of-bounds measurements. — Both builds passed 164 wide checks, including 24 fresh holdouts with unchanged limits. [T1011](calibration/verification.md#t1011-results).
 
 ## P761 — Verify batched V3.2 index selection
 

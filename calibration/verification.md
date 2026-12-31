@@ -30147,3 +30147,38 @@ operand after verifying every repeat. The tests still exclude masked
 tokens from numerical error estimates against FP64. Both builds
 passed 99 tests, including these 16 controls and the MLA retention
 checks. Direct prefill has no output cache to compare.
+
+### T941 results
+
+On both [T940 builds](#t940-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k '(sdpa_precision_handoff and qwen3_window and (717 or 718 or 719)) or sdpa_precision_scope'`.
+All 13 tests failed at the fixture guard before this change. Use
+`check_export("qwen3_window", prefix, chunks, seed=seed, dtype=dtype)`
+for 717–719. The seven-token direct prefill and two single-token
+decodes yield 35 measurements. The native 3 + 2 + 3 history followed
+by two single-token exports yields 47. Check real cache identity
+across the handoff. Direct prefill only provides logits and its first
+decode uses the reference cache cast to model dtype.
+
+The layer with a four-token window takes three past slots. The full
+layer starts with seven or eight. Each decode expands two KV heads
+to four and appends the new token before eviction. The second row
+has a gap at zero-based index five or six respectively. On the last
+decode it is the oldest physical slot of the sliding layer. Check
+the left padding, gap and row-specific positions independently of
+the reference. Full attention alone remains outside this calibration.
+
+Group the live SDPA queries and keys with native and exported stored
+keys. Use input epsilon units. Round twice the largest error up to a
+power of two independently per column across both builds.
+
+| Dtype | Group | Rows | Maximum absolute | Maximum relative L2 | Limits |
+| --- | --- | ---: | ---: | ---: | --- |
+| BF16 | Normalized Q/K | 102 | 4.027595 | 0.995029 | 16, 2 |
+| BF16 | Other tensors | 144 | 0.902425 | 1.360149 | 2, 4 |
+| FP16 | Normalized Q/K | 102 | 3.892214 | 0.962933 | 8, 2 |
+| FP16 | Other tensors | 144 | 0.902202 | 1.275429 | 2, 4 |
+
+All 13 tests passed on both builds. Applying the limits reproduced
+all 492 calibration measurements exactly on each build. The limits
+were frozen before running the Qwen3 export holdouts.

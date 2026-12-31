@@ -32648,3 +32648,80 @@ each original attention layer's value to be the integer sum
 of the rotary and nonrotary widths. Check a rotary-only value,
 a numerically equal float, removal and restoration separately.
 The GraphIR head width and wire format are unchanged.
+
+### T1007 results
+
+Use the [T946 environments](#t946-results). Run all test
+groups in fresh directories. Collect with `python
+tests/check_warnings.py --with-generation --collect-only -q`.
+After T1008 rerun the group containing `test_semantics.py`
+and rebuild the native matrix. Repeat the 105 other test IDs
+matching `deepseek.v[23]|indexer|indexed|mla` case-insensitively
+outside the semantics, attention numerics and YaRN files.
+Run the two-rank Gloo test separately over loopback.
+
+Both builds passed all 6,988 distinct collected IDs, including
+277 YaRN tests. Count each ID once. The 105 neighboring reruns
+add no new IDs. Both builds passed Pyright on `src tests` and
+93 Rust tests with the locked offline CLI feature. Ruff checks
+passed on 123 files. The reviewed 17 tensor assignment warnings,
+one legacy weight normalization warning and macOS SDK lookup
+warnings remain.
+
+All 16 baseline checksums passed. The 74 FP32 requests and
+336 SDPA requests with 17,544 measurements reproduced T919
+and T957 byte for byte. Both native rebuilds matched T914
+before and after T1008. All 75 pinned configuration digests
+matched, with 69 native resolutions. The five missing position
+limits and three missing header sets remain unobserved.
+
+The 69 native models verify 5,197 of 5,673 applicable fields.
+The remaining 476 include 414 partial, 56 unknown, three
+conflicting and three mismatched fields. Across all 75 releases
+5,300 of 6,296 fields are verified. No release has complete
+field coverage. No checkpoint weights or remote code were used.
+
+#### Full-width export experiment
+
+On both builds, use T1005 seed 770 with the same two rows.
+Calling `attention_numerics.prepare_export` on these decoders
+with `mla_complex_yarn` or `mla_rank_pairs_yarn` selects the
+four-pair fixture. V2 expects a direct Q projection and V3
+expects a smaller Q output. Parameter loading fails before
+replay. This is a limitation of that numerical test helper.
+
+In an offline experiment pass a deep copy of the small live
+configuration to `prepare_meta_model` with batch two, decode
+mode, prefix three, cache lengths eight and nine, unfolded
+layers and the requested dtype. Check the 32-entry meta grid,
+materialize with the same state and buffers as T1005 and pass
+the 3+2+3 eager history to `replay_program`. Feed the first
+decode's four returned states into the second. Use
+`ExportAttention.check_cache` and compare its SDPA inputs and
+context, four returned states and logits to the rounded-phase
+FP64 prefix. The experiment checked 17 tensors at each step.
+
+| Input | Requests per build | Peak absolute logit error |
+| --- | ---: | ---: |
+| FP32 | 2 | 1.498e-7 |
+| BF16 | 4 | 0.002850 |
+| FP16 | 4 | 0.000324 |
+
+Both builds agreed on these maxima. The low-precision rows
+include both constructor and cast grids. These ten requests
+are exploratory. They do not establish exported error limits
+or observe internal fused scores.
+
+#### Priorities after T1007
+
+1. Make the full-width SDPA experiment reproducible in the
+   numerical suite. Keep the old four-pair configurations
+   independent. Verify the requested dimensions and Q rank
+   before loading parameters and check both materialized grids.
+2. Compare the SDPA boundary with T1005 eager observations on
+   the same input. Reconstruct scores separately from the
+   observed eager scores. Calibrate export-specific tolerances
+   before evaluating new held-out requests.
+3. Exercise two V3.2 batch rows with different padding and a
+   shared cache capacity. Compare each row to its independent
+   physical selection and mask. Keep sparse kernel costs unknown.

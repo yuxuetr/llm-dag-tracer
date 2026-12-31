@@ -1926,12 +1926,25 @@ each rotated coordinate as well as each final-query dot product.
 This comparison excludes nonrotary channels, index selection
 and model weights.
 
+The [full-width decoder checks](calibration/verification.md#t1005-results)
+combine 128 nonrotary and 64 rotary channels in two small V2
+and V3 decoders. They observe the scaled scores before masking,
+check native cache handoffs and compare logits with an FP64
+prefix reconstruction. The [precision results](calibration/verification.md#t1006-results)
+include the first BF16 miss and 48 fresh holdout requests.
+The limits apply to synthetic CPU inputs.
+
 The separate [V3.2 indexer check](calibration/verification.md#t1002-results)
 uses the released budget of 2048 and 2049 synthetic candidates.
 It verifies the cache, pre-selection scores and physical indices.
 Casting the frequency table changes which of two keys gets the
 last slot in this constructed example. The test repeats one
 observed key to fill the cache and uses no checkpoint weights.
+The [padded example](calibration/verification.md#t1003-results)
+checks compact ranks, physical columns and both mask formats.
+The [cutoff test](calibration/verification.md#t1004-results)
+reports whether the gap exceeds the sum of the two observed
+score errors. An exact tie permits either contender once.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

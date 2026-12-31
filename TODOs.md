@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P758–P762](#p758p762-design-and-acceptance) — **4/5 tasks complete** (T1009–T1013).
+[P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
 [P763](#p763--require-integer-mla-dimensions-and-index-settings) — **1/1 tasks complete** (T1014, before T1013).
 
@@ -7637,9 +7637,9 @@ No public coverage increase follows from synthetic tests alone.
 
 ## P762 — Reconcile verification results
 
-**Progress** — **0/1 engine tasks complete** (T1013). **P1**
+**Progress** — **1/1 engine tasks complete** (T1013). **P1**
 
-- [ ] **T1013** *(TODO)* T1012. Reconcile fresh test IDs in both environments, check numerical and public baselines, record limitations and identify the next reproducible gap.
+- [x] **T1013** *(DONE)* T1012. Reconcile fresh test IDs in both environments, check numerical and public baselines, record limitations and identify the next reproducible gap. — Both builds passed 7,065 Python and 93 Rust tests. T914, T919 and T957 matched. [T1013](calibration/verification.md#t1013-results).
 
 
 ## P763 — Require integer MLA dimensions and index settings

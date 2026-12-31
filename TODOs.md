@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P721–P725](#p721p725-design-and-acceptance) — **0/5 tasks complete** (T972–T976).
+
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
 [P715–P719](#p715p719-design-and-acceptance) — **5/5 tasks complete** (T966–T970).
@@ -7081,3 +7083,57 @@ pairs, check the shared error and restore all altered values.
 **Progress** — **1/1 engine tasks complete** (T971). **P0**
 
 - [x] **T971** *(DONE)* T970. Reject shared scale changes for Llama, Qwen2, Qwen3 and Mistral in both modes. Recheck pinned geometry, custom scales and public evidence on both builds. — Both builds rejected 44 shared edits over 22 pins and passed all 5,964 Python IDs. The native rebuild matched T914. [T971](calibration/verification.md#t971-results).
+
+
+## P721–P725 design and acceptance
+
+At 7bf7e72, changing numeric zero to false in a live YaRN
+`mscale` still passes MLA geometry on V2, V3 and V3.2 in both
+builds. Literal config validation already rejects booleans.
+The effective and archived paths can skip validation when
+one gain is absent, zero or hidden by an explicit amplitude.
+Check supplied coefficients before applying framework defaults.
+Preserve numeric zero and missing settings. On all five pins
+the coefficients coincide, so change them separately in tiny
+fixtures. Compare the amplitude ratio and squared score gain
+with independent scalar calculations.
+
+For Llama 3, copy only the documented rotary constants and
+width from the pinned DeepSeek-R1-Distill-Llama-8B config.
+The grouped FP64 reference currently uses only theta. Exercise
+all 64 frequencies on short eager and exported paths, edit each
+transition band and check individual positions near 8192 on
+the rotary module. Keep synthetic controls outside calibrated
+precision reports. Use both offline builds, no trained weights
+and no new protocol fields. Retain the 476 open fields unless
+new evidence directly supports changing them.
+
+## P721 — Reject malformed effective YaRN gains
+
+**Progress** — **0/1 engine tasks complete** (T972). **P0**
+
+- [ ] **T972** *(TODO)* T971. Check both optional coefficients before fallback and explicit overrides. Cover omitted, zero, invalid and restored values through factor, graph and native checks.
+
+## P722 — Separate MLA amplitude and score
+
+**Progress** — **0/1 engine tasks complete** (T973). **P0**
+
+- [ ] **T973** *(TODO)* T972. Change each coefficient alone. Verify V2 and V3 native and exported FP32 paths against FP64, including independent amplitude and score edits. Recheck V3.2 geometry and five pins.
+
+## P723 — Check Llama 3 grouped numerics
+
+**Progress** — **0/1 engine tasks complete** (T974). **P1**
+
+- [ ] **T974** *(TODO)* T973. Model the width-128 three-band grid in the grouped reference. Verify short native and exported requests, cache handoff, probabilities and logits. Reject missing interpolation without changing default fixtures.
+
+## P724 — Observe Llama 3 phase inputs
+
+**Progress** — **0/1 engine tasks complete** (T975). **P1**
+
+- [ ] **T975** *(TODO)* T974. Check the 29 unchanged, six interpolated and 29 stretched bands at live exported phase inputs. Probe offsets 8191 through 8193 on the rotary module in FP32, BF16 and FP16. Reject missing and edited evidence and confirm the pinned table.
+
+## P725 — Reconcile scaled rotary evidence
+
+**Progress** — **0/1 engine tasks complete** (T976). **P1**
+
+- [ ] **T976** *(TODO)* T975. Rebuild native evidence, replay both numerical reports, reconcile test IDs on both builds and document remaining limits and next priorities.

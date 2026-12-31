@@ -1950,6 +1950,9 @@ last slot in this constructed example. The test repeats one
 observed key to fill the cache and uses no checkpoint weights.
 The [padded example](calibration/verification.md#t1003-results)
 checks compact ranks, physical columns and both mask formats.
+The [two-row example](calibration/verification.md#t1012-results)
+shares 2051 positions between rows with 2049 and 2048 valid
+keys. It also checks the reversed batch order.
 The [cutoff test](calibration/verification.md#t1004-results)
 reports whether the gap exceeds the sum of the two observed
 score errors. An exact tie permits either contender once.

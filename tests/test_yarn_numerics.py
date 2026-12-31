@@ -376,7 +376,7 @@ def indexer_step(
   positions: torch.Tensor,
   expected: torch.Tensor,
   *,
-  padded: bool = False,
+  layout: tuple[tuple[int, ...], ...] = ((0, 1, 2),),
   chunked: bool = True,
   amplitude: float = 1.0,
 ):
@@ -407,28 +407,35 @@ def indexer_step(
   selector = getattr(indexer, "selector", indexer)
   selector.get_parameter("weights_proj.weight")[0, 1] = 8
 
-  hidden = torch.zeros(1, 4, cfg.hidden_size, dtype=dtype)
-  hidden[0, :2, 0] = hidden[0, 2:, 1] = 1
-  residual = torch.zeros(1, 4, cfg.q_lora_rank, dtype=dtype)
+  batch = len(layout)
+  hidden = torch.zeros(batch, 4, cfg.hidden_size, dtype=dtype)
+  hidden[:, :2, 0] = hidden[:, 2:, 1] = 1
+  residual = torch.zeros(batch, 4, cfg.q_lora_rank, dtype=dtype)
   residual[..., 0] = 1
   rope = v32.DeepseekV32RotaryEmbedding(cfg)
   if cast:
     rope.to(dtype)
   cos, sin = rope(hidden, positions)
-  # Use nonzero keys for both pads to expose any accidental writes.
-  prefix = [0, 2, 2, 1, 2] if padded else [0, 1, 2]
-  valid = [1, 0, 0, 1, 1] if padded else [1, 1, 1]
-  counts = torch.tensor([[0, *valid, *([1] * 2046)]]).cumsum(1)
+  # Give every padding slot a nonzero key so a misplaced write is visible.
+  prefix = torch.tensor(layout)
+  valid = prefix >= 0
+  width = prefix.size(1)
+  counts = torch.nn.functional.pad(valid.long(), (0, 2046), value=1)
+  counts = torch.nn.functional.pad(counts, (1, 0)).cumsum(1)
+  rows = torch.arange(batch)[:, None]
   cache = DynamicCache(config=cfg)
   start = 0
-  for stop in [3, 5] if padded and chunked else [len(prefix)]:
-    ix = prefix[start:stop]
+  for stop in (3, width) if chunked and width > 3 else (width,):
+    ix = prefix[:, start:stop].masked_fill(~valid[:, start:stop], 2)
     ids = indexer(
-      hidden[:, ix], residual[:, ix], (cos[:, ix], sin[:, ix]), counts[:, : stop + 1], cache=cache
+      hidden[rows, ix],
+      residual[rows, ix],
+      (cos[rows, ix], sin[rows, ix]),
+      counts[:, : stop + 1].contiguous(),
+      cache=cache,
     )
-    visible = torch.tensor(
-      [[[bool(valid[q] and valid[k] and k <= q) for k in range(stop)] for q in range(start, stop)]]
-    )
+    causal = torch.arange(stop) <= torch.arange(start, stop)[:, None]
+    visible = valid[:, start:stop, None] & valid[:, None, :stop] & causal
     check_index_masks(cfg, ids, visible, dtype)
     assert torch.equal((ids == -1).sum(-1), cfg.index_topk - visible.sum(-1))
     start = stop
@@ -436,33 +443,37 @@ def indexer_step(
   layer = cache.layers[0]
   assert isinstance(layer, DynamicCompressedLayer)
   keys = layer.compressed_states["indexer"]
-  pads = len(prefix) - 3
-  torch.testing.assert_close(
-    keys, torch.nn.functional.pad(expected[:, :3], (0, 0, 0, pads)), rtol=0, atol=0
-  )
-  # Both histories use the same three native keys and 2045 synthetic copies.
-  repeated = keys[:, 2:3].expand(1, 2045, 128)
+
+  def check_keys(actual, copies):
+    for row, path in enumerate(layout):
+      indices = [i for i in path if i >= 0]
+      compact = torch.cat([expected[row, indices], expected[row, 3 : 3 + copies]])
+      target = torch.nn.functional.pad(compact, (0, 0, 0, path.count(-1)))
+      torch.testing.assert_close(actual[row], target, rtol=0, atol=0, msg=f"row {row} cache")
+
+  check_keys(keys, 0)
+  # Each row's last native key supplies its own 2045 synthetic copies.
+  lengths = valid.sum(1)
+  repeated = keys[rows, lengths[:, None] - 1].expand(batch, 2045, 128)
   if chunked:
     history = cache.update_compressed_states(repeated, 0, counts[:, :-1], 2045)
   else:
     cache = DynamicCache(config=cfg)
-    full = torch.cat((keys[:, :3], repeated, keys[:, 3:]), dim=1)
+    full = torch.stack(
+      [
+        torch.cat((row[:n], copies, row[n:]))
+        for row, n, copies in zip(keys, lengths.tolist(), repeated, strict=True)
+      ]
+    )
     history = cache.update_compressed_states(full, 0, counts[:, :-1], full.size(1))
-  torch.testing.assert_close(
-    history, torch.nn.functional.pad(expected[:, :-1], (0, 0, 0, pads)), rtol=0, atol=0
-  )
+  check_keys(history, 2045)
   with CaptureScores():
     selected = indexer(
       hidden[:, 3:], residual[:, 3:], (cos[:, 3:], sin[:, 3:]), counts, cache=cache
     )
   final = cache.layers[0]
   assert isinstance(final, DynamicCompressedLayer)
-  torch.testing.assert_close(
-    final.compressed_states["indexer"],
-    torch.nn.functional.pad(expected, (0, 0, 0, pads)),
-    rtol=0,
-    atol=0,
-  )
+  check_keys(final.compressed_states["indexer"], 2046)
   return observed, selected
 
 
@@ -522,7 +533,7 @@ def test_yarn_index_padding(pinned_yarn, dtype, cast):
   histories = []
   for chunked in (False, True):
     observed, selected = indexer_step(
-      cfg, dtype, cast, positions, expected, padded=True, chunked=chunked
+      cfg, dtype, cast, positions, expected, layout=((0, -1, -1, 1, 2),), chunked=chunked
     )
     check(observed, selected)
     actual, compact = observed[0]
@@ -541,6 +552,64 @@ def test_yarn_index_padding(pinned_yarn, dtype, cast):
       check_index_masks(cfg, selected.masked_fill(selected == 4, 2), visible, dtype)
     check(observed, selected)
   torch.testing.assert_close(*histories, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", LOW_PRECISION)
+@torch.no_grad()
+def test_yarn_index_batched(pinned_yarn, dtype, cast):
+  cfg = pinned_yarn
+  positions = torch.tensor([[0, 4096, 4097, 163839], [1, 4095, 4097, 163838]])
+  first, second = [index_reference(cfg, dtype, cast, row) for row in positions.split(1)]
+  keys = torch.cat([first[0], second[0]])
+  # The second row has one contender and exactly 2048 valid candidates.
+  layout = ((0, -1, -1, 1, 2), (-1, 1, 2, -1, -1))
+  scores = torch.full((2, 1, 2051), -math.inf)
+  scores[0, :, :2049] = first[1][0]
+  scores[1, :, :2048] = second[1][0, :, 1:]
+  ranks = torch.tensor([[[int(cast), *range(2, 2049)]], [list(range(2048))]])
+  columns = torch.tensor(
+    [[[3 if cast else 0, *range(4, 2051)]], [[1, 2, *range(5, 2051)]]], dtype=torch.int32
+  )
+  visible = torch.zeros_like(scores, dtype=torch.bool)
+  visible[0, :, 3 if cast else 0] = True
+  visible[0, :, 4:] = True
+  visible[1, :, 1:3] = True
+  visible[1, :, 5:] = True
+
+  def check(actual, compact, selected):
+    torch.testing.assert_close(actual, scores, rtol=2e-7, atol=0, msg="batch scores")
+    torch.testing.assert_close(compact.sort().values, ranks, msg="batch ranks")
+    torch.testing.assert_close(selected.sort().values, columns, msg="batch columns")
+    check_index_masks(cfg, selected, visible, dtype)
+
+  histories = []
+  for chunked in (False, True):
+    observed, selected = indexer_step(
+      cfg, dtype, cast, positions, keys, layout=layout, chunked=chunked
+    )
+    ((actual, compact),) = observed
+    check(actual, compact, selected)
+    histories.append(actual)
+    for i, name in enumerate(("scores", "ranks", "columns")):
+      values = [actual, compact, selected]
+      values[i] = values[i][:1].expand_as(values[i])
+      with pytest.raises(AssertionError, match=f"batch {name}"):
+        check(*values)
+    with pytest.raises(AssertionError, match="mask"):
+      check_index_masks(cfg, selected.flip(0), visible, dtype)
+    with pytest.raises(AssertionError, match="mask"):
+      check_index_masks(cfg, selected.masked_fill(selected == 1, 0), visible, dtype)
+    check(actual, compact, selected)
+  torch.testing.assert_close(*histories, rtol=0, atol=0)
+
+  with pytest.raises(AssertionError, match="row 1 cache"):
+    indexer_step(cfg, dtype, cast, positions, keys[:1].expand_as(keys), layout=layout)
+  observed, selected = indexer_step(
+    cfg, dtype, cast, positions.flip(0), keys.flip(0), layout=layout[::-1]
+  )
+  ((actual, compact),) = observed
+  check(actual.flip(0), compact.flip(0), selected.flip(0))
 
 
 def index_margin(scores: torch.Tensor, actual: torch.Tensor, selected: torch.Tensor) -> str:

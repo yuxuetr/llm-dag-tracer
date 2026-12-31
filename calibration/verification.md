@@ -32807,3 +32807,29 @@ observations, change device or dtype, add keys, supply invalid
 metrics and cross selected inclusive limits by one float step.
 Use the T1006 limits separately for the eager suite. These
 measurements cover synthetic CPU decodes only.
+
+### T1012 results
+
+In both [T946 environments](#t946-results) run
+`python tests/check_warnings.py -q tests/test_yarn_numerics.py -k yarn_index`.
+The four new cases failed first. The first working replay
+triggered a searchsorted copy warning on a strided slice.
+Pass contiguous cumulative counts for each prefix. All 24
+tests then passed without changing the warning policy.
+
+Use the T1003 budget and the following five-column prefixes.
+Append 2045 copies of each row's final valid key and one
+native query. Compare one-shot and chunked histories at a
+common capacity of 2051. Enumerate valid columns directly.
+
+| Valid prefix | Final valid count | Selected physical columns |
+| --- | ---: | --- |
+| 1 0 0 1 1 | 2049 | 0 on constructor or 3 on cast, plus 4–2050 |
+| 0 1 1 0 0 | 2048 | 1, 2 and 5–2050 |
+
+Check the two compact caches, FP32 scores including masked
+slots, rank sets, physical IDs and both backend masks. Reverse
+the batch and repeat. Copying the first row to both rows,
+swapping masks or selecting a pad fails the corresponding
+check. The synthetic repetitions do not measure a full
+prefill or the arithmetic cost of sparse kernels.

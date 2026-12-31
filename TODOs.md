@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P764–P768](#p764p768-design-and-acceptance) — **0/5 tasks complete** (T1015–T1019).
+[P764–P768](#p764p768-design-and-acceptance) — **1/5 tasks complete** (T1015–T1019).
 
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
@@ -7698,9 +7698,9 @@ keep synthetic results separate from public coverage.
 
 ## P764 — Reconstruct V3.2 selection independently
 
-**Progress** — **0/1 engine tasks complete** (T1015). **P0**
+**Progress** — **1/1 engine tasks complete** (T1015). **P0**
 
-- [ ] **T1015** *(TODO)* T1013. Verify FP64 compact keys, pre-selection scores, cutoff gaps and physical IDs against both selector layouts. Reject ties, missing observations, altered scores and misplaced columns.
+- [x] **T1015** *(DONE)* T1013. Verify FP64 compact keys, pre-selection scores, cutoff gaps and physical IDs against both selector layouts. Reject ties, missing observations, altered scores and misplaced columns. — Eight targeted checks passed per build. Both seeds agreed on physical columns. [T1015](calibration/verification.md#t1015-results).
 
 ## P765 — Check both sparse decoder layers
 

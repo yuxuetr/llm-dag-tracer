@@ -1,5 +1,6 @@
 """Offline FP64 full-prefix references for tiny synthetic causal decoders."""
 
+import argparse
 import hashlib
 import json
 import math
@@ -1706,7 +1707,19 @@ def sdpa_audit() -> dict:
   }
 
 
-if __name__ == "__main__":
-  report = audit()
+def main(argv: list[str] | None = None) -> int:
+  parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+  parser.add_argument(
+    "--sdpa-precision",
+    action="store_true",
+    help="report 336 calibrated BF16 and FP16 export requests (default: 74 FP32 profiles)",
+  )
+  args = parser.parse_args(argv)
+  report = sdpa_audit() if args.sdpa_precision else audit()
   print(json.dumps(report, sort_keys=True, allow_nan=False, indent=2))
-  raise SystemExit(int(report["counts"].get("verified", 0) != len(report["profiles"])))
+  # A truncated run must fail even if every remaining request passed.
+  return int(report["counts"] != {"verified": 336 if args.sdpa_precision else 74})
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

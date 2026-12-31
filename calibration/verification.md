@@ -30625,3 +30625,22 @@ measurement in the first request and raise its absolute error to
 one in the second. The third still passes. The summary retains 94
 of 282 measurements and five of 15 exact stages. The two failed
 requests carry the field name and reason without partial measurements.
+
+### T956 results
+
+Run the commands below in the [T946 environments](#t946-results).
+
+```sh
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1
+python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision_report or attention_profile_denominators or attention_report or attention_cli'
+python tests/attention_numerics.py > attention.json
+python tests/attention_numerics.py --sdpa-precision > sdpa-precision.json
+```
+
+All seven new CLI controls failed before the change. Both builds
+passed all 11 selected tests. The default output matched the T919
+74-profile file for each build byte for byte. The new mode requires
+336 verified requests. An unknown, a conflict, a shortened run or
+an empty result gives exit code 1. Abbreviated options fail before
+execution. Non-finite JSON is rejected before writing to stdout.
+The [T957 recount](#t957-results) verifies the full low precision output.

@@ -1776,8 +1776,26 @@ The [eager score check](calibration/verification.md#t923-results)
 also compares visible softmax inputs to the scaled matrix products
 and checks that forbidden keys receive zero probability.
 
+To save a separate [BF16 and FP16 export report](calibration/verification.md#t956-results),
+run the following command from the same environment.
+
+```sh
+HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py --sdpa-precision > sdpa-precision.json
+```
+
+The command runs 336 synthetic CPU requests across 14 fixtures,
+two dtypes, two cache paths and six seeds. The `splits` summaries keep
+calibration (717–719) and holdout (720–722) separate. Each split expects
+168 requests, 8,772 floating measurements and 96 stages with exact
+expert ID comparisons. Each verified profile reports the maximum
+absolute error, relative L2 error and both limits against a full-prefix
+FP64 reference. Router values measured in FP32 use the input dtype
+for their limits. Failed requests keep their reason and count toward
+the expected totals. The command exits 1 for conflicts, unknowns or
+an incomplete run. Mask interventions are separate tests.
+
 Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`
-for BF16 and FP16 export checks. [Unpadded Llama, Qwen2, Mistral and
+for the checks and their fault controls. [Unpadded Llama, Qwen2, Mistral and
 full-attention Qwen3](calibration/verification.md#t948-results),
 [padded Qwen2 and Mistral](calibration/verification.md#t926-results),
 [mixed-window Qwen3](calibration/verification.md#t942-results),
@@ -1807,7 +1825,7 @@ For MLA, the tests separate unrotated and rotary features in Q and K. They check
 expanded operands and [exact retention](calibration/verification.md#t932-results)
 of the compressed history. The limits apply only to these synthetic
 CPU requests. Internal accumulation precision remains unknown.
-The 74-profile JSON above still covers FP32 only.
+The default 74-profile report covers FP32 only.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

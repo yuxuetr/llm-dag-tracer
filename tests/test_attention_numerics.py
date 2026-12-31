@@ -3206,3 +3206,41 @@ def test_sdpa_precision_report_preserves_denominators(monkeypatch):
   eps = torch.finfo(torch.float16).eps
   assert 0 < selected["absolute"] <= selected["absolute_limit"] == eps / 32
   assert 0 < selected["relative"] <= selected["relative_limit"] == eps * 4
+
+
+@pytest.mark.parametrize(
+  "args,counts,status",
+  [
+    ([], {"verified": 74}, 0),
+    (["--sdpa-precision"], {"verified": 336}, 0),
+    (["--sdpa-precision"], {"verified": 335, "unknown": 1}, 1),
+    (["--sdpa-precision"], {"verified": 335, "conflict": 1}, 1),
+    (["--sdpa-precision"], {"verified": 335}, 1),
+    (["--sdpa-precision"], {}, 1),
+  ],
+)
+def test_attention_cli(args, counts, status, monkeypatch, capsys):
+  import json
+
+  import attention_numerics as a
+
+  report = {
+    "counts": counts,
+    "profiles": [{"status": k} for k, n in counts.items() for _ in range(n)],
+  }
+  monkeypatch.setattr(a, "sdpa_audit" if args else "audit", lambda: report)
+  monkeypatch.setattr(a, "audit" if args else "sdpa_audit", lambda: pytest.fail("wrong audit"))
+  assert a.main(args) == status
+  assert capsys.readouterr().out == json.dumps(report, sort_keys=True, indent=2) + "\n"
+
+
+def test_attention_cli_rejects_abbreviations_and_nonfinite_values(monkeypatch, capsys):
+  import attention_numerics as a
+
+  monkeypatch.setattr(a, "sdpa_audit", lambda: {"error": float("nan")})
+  with pytest.raises(SystemExit) as error:
+    a.main(["--sdpa"])
+  assert error.value.code == 2
+  with pytest.raises(ValueError):
+    a.main(["--sdpa-precision"])
+  assert not capsys.readouterr().out

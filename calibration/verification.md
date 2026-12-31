@@ -31276,3 +31276,36 @@ schedules](#t969-results) the largest absolute errors were
 comparisons per build. Direct prefill exports only logits.
 Hybrid decode consumes native caches from chunks 3 + 2 + 3.
 This short FP32 control stays outside the calibrated profiles.
+
+### T975 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3 or angle_evidence or native_sdpa_precision_positions'`.
+All 38 tests passed on each [build](#t972-results).
+
+Independently enumerate the 64 inverse frequencies as
+500000 raised to −i/64. Count cycles over 8192 positions.
+Keep the first 29 frequencies. For bins 29–34 use the
+multiplier (1 + 7 × (cycles − 1) / 3) / 8. Divide the final
+29 by eight. Compare FP32 at relative tolerance 1e-6 with
+no absolute floor. Require exact matches after BF16 and FP16
+casts. Use the checked rounded frequencies for exact FP32
+phase products in both coordinate halves.
+
+On the five [T974](#t974-results) exports, use positions 0–6
+in a single prefill row. Direct decode uses row pairs (8, 11)
+and (9, 12). Hybrid decode uses (8, 8) and (9, 9). Replace
+one interpolated frequency with the fully stretched value
+and replay the graph. Retain the original table for comparison.
+All 30 edits failed at the live cosine input and all five
+restored graphs passed.
+
+Check the T974 pin with `attention_fields.read_config` and
+`full_model`. Both captured graphs passed geometry. The
+rotary parameters, width and limit matched the tiny fixture.
+Instantiate the weight-free CPU rotary module separately at
+each dtype. Feed the rows (8191, 8192, 8193) and (8193, 8191,
+8192). Both phase operands and both rounded trigonometric
+outputs agreed exactly on both builds. The synthetic controls
+also reject a missing table, incorrect bins on either side of
+both boundaries, missing phase calls and a changed second-half
+coordinate. These are sparse position probes only.

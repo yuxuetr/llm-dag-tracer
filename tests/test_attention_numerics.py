@@ -3025,18 +3025,43 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
       check_mask_history(ep.module(), request, windows, row)
 
 
-def check_rotary_angles(stage, case, dtype, positions, calls):
+def checked_llama3_grid(stage, grid, dtype) -> torch.Tensor:
+  import math
+
+  if grid is None:
+    raise ValueError(f"{stage}.rope: missing frequency grid")
+  # Count cycles over the original context independently of the FP64 decoder.
+  base = torch.tensor([500000 ** (-i / 64) for i in range(64)], dtype=torch.float64)
+  cycles = base * 8192 / math.tau
+  assert (cycles > 4).sum() == (cycles < 1).sum() == 29
+  weight = (cycles[29:35] - 1) / 3
+  expected = base.clone()
+  expected[29:35] *= (1 + 7 * weight) / 8
+  expected[35:] /= 8
+  if dtype == torch.float32:
+    valid = grid.shape == base.shape and torch.allclose(grid.double(), expected, rtol=1e-6, atol=0)
+  else:
+    valid = torch.equal(grid, expected.to(dtype))
+  if grid.dtype != dtype or not valid:
+    raise NumericalConflict(f"{stage}.rope: wrong frequency grid")
+  return grid
+
+
+def check_rotary_angles(stage, case, dtype, positions, calls, *, grid=None):
   names = ["polar"] if case == "mla_complex" else ["cos", "sin"]
   if len(calls) < len(names):
     raise ValueError(f"{stage}.rope: missing phase input")
   if sorted(name for name, _ in calls) != names:
     raise NumericalConflict(f"{stage}.rope: unexpected phase calls")
   # The fixture rounds the inverse frequency buffer before the FP32 product.
-  pairs = 4
-  if case in (*UNPADDED_GQA, *PADDED_GQA):
-    pairs = 6 if case.startswith("qwen2") else 8
-  inv = torch.tensor([4096 ** (-i / pairs) for i in range(pairs)], dtype=dtype)
-  expected = positions[..., None].float() * inv.float()
+  if case == "llama3_scaled":
+    grid = checked_llama3_grid(stage, grid, dtype)
+  else:
+    pairs = 4
+    if case in (*UNPADDED_GQA, *PADDED_GQA):
+      pairs = 6 if case.startswith("qwen2") else 8
+    grid = torch.tensor([4096 ** (-i / pairs) for i in range(pairs)], dtype=dtype)
+  expected = positions[..., None].float() * grid.float()
   if case != "mla_complex":
     expected = expected.repeat(1, 1, 2)
   for name, angle in calls:
@@ -3194,6 +3219,82 @@ def test_llama3_export(native):
       assert f"decode.{step}.{name}" in errors
   with pytest.raises(ValueError, match="unsupported"):
     check_export("llama3_scaled", prefix, chunks, dtype=torch.bfloat16)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_llama3_boundary_phases(dtype):
+  from attention_numerics import config
+  from transformers import LlamaConfig
+  from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
+
+  cfg = config("llama3_scaled")
+  assert isinstance(cfg, LlamaConfig)
+  rotary = LlamaRotaryEmbedding(cfg).to(dtype)
+  positions = torch.tensor([[8191, 8192, 8193], [8193, 8191, 8192]])
+  with RotaryAttention() as attention:
+    cos, sin = rotary(torch.empty(2, 3, 128, dtype=dtype), positions)
+  grid = rotary.inv_freq
+
+  def check(calls):
+    check_rotary_angles("boundary", "llama3_scaled", dtype, positions, calls, grid=grid)
+
+  check(attention.phases)
+  phase = positions[..., None].float() * grid.float().repeat(2)
+  assert cos.dtype == sin.dtype == dtype
+  assert torch.equal(cos, phase.cos().to(dtype))
+  assert torch.equal(sin, phase.sin().to(dtype))
+  with pytest.raises(ValueError, match="boundary.rope: missing frequency"):
+    checked_llama3_grid("boundary", None, dtype)
+  for band in (28, 29, 34, 35):
+    wrong = grid.clone()
+    wrong[band] *= 2
+    with pytest.raises(NumericalConflict, match="boundary.rope: wrong frequency"):
+      checked_llama3_grid("boundary", wrong, dtype)
+  with pytest.raises(ValueError, match="boundary.rope: missing phase"):
+    check(attention.phases[:1])
+  for i, (name, angle) in enumerate(attention.phases):
+    wrong = angle.clone()
+    wrong[1, 0, 64 + 29] = angle[0, 0, 64 + 29]
+    with pytest.raises(NumericalConflict, match=f"boundary.rope.{name}"):
+      check([*attention.phases[:i], (name, wrong), *attention.phases[i + 1 :]])
+  check(attention.phases)
+
+
+@pytest.mark.parametrize("native", [False, True])
+@torch.no_grad()
+def test_llama3_export_phases(native, monkeypatch):
+  case = "llama3_scaled"
+
+  def run(module, args, stage, positions, original):
+    with RotaryAttention() as attention:
+      module(*args)
+    check_rotary_angles(stage, case, torch.float32, positions, attention.phases, grid=original)
+
+  stages = []
+  for ep, (stage, names, inputs) in precision_exports(case, torch.float32, native, monkeypatch):
+    stages.append(stage)
+    module = ep.module()
+    grid = module.get_buffer("m.model.rotary_emb.inv_freq")
+    original = grid.clone()
+    if stage == "prefill":
+      positions = torch.arange(7)[None, :]
+    else:
+      step = int(stage.split(".")[1])
+      positions = torch.tensor([[step + 5], [step + 5]] if native else [[step + 7], [step + 10]])
+      assert torch.equal(inputs["position_ids"], positions)
+
+    args = [inputs[name] for name in names]
+    run(module, args, stage, positions, original)
+    for band in range(29, 35):
+      try:
+        grid[band] = 500000 ** (-band / 64) / 8
+        with pytest.raises(NumericalConflict, match=f"{stage}.rope.cos: wrong phase"):
+          run(module, args, stage, positions, original)
+      finally:
+        grid[band] = original[band]
+    run(module, args, stage, positions, original)
+  assert stages == (["decode.3", "decode.4"] if native else ["prefill", "decode.1", "decode.2"])
 
 
 MLA_YARN_CASES = [

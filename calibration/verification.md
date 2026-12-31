@@ -32350,3 +32350,50 @@ permutation of two pairs preserves the dot but fails both
 coordinate checks. Replacing the first sparse key with its
 adjacent counterpart fails only the sparse key and dot checks.
 Restoring the official helpers reproduces every measurement.
+
+### T1000 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py`
+in each environment. Both passed 156 tests. For the low-precision
+comparison, call `rotation_errors(cfg, dtype, cast, seed)` for
+each of the five pinned configurations, BF16 and FP16, both
+table paths and seeds 761–766. Each case returns 12 maxima
+over two layouts, two references and three fields (Q, K and dot).
+The 1,440 results agreed exactly across builds. The five
+configurations exercise two arithmetic layouts on the same
+grid. Repeated results do not imply independent random samples.
+
+Calibrate on 60 cases with seeds 761–763. Divide each absolute
+error against rounded phases by the input dtype's epsilon.
+Pool across dtypes, seeds, position layouts and constructions.
+Use the next power of two with a minimum of one. V2 rounds
+after the complex product. V3 and V3.2 also round the table
+outputs and the intermediate coordinate products.
+
+| Arithmetic | Calibration coordinate / ε | Calibration dot / ε | Limits in ε |
+| --- | ---: | ---: | ---: |
+| V2 | 0.500 | 2.622 | 1 and 4 |
+| V3 and V3.2 | 1.120 | 5.444 | 2 and 8 |
+
+Freeze the limits before evaluating seeds 764–766. All 60
+held-out cases passed. Every field must be present and have
+a finite, nonnegative error. The limit itself passes. One
+representable step above the limit fails for each rounded
+field. The ideal errors are retained without these limits.
+
+| Held-out arithmetic | Input | Table | Rounded max coordinate | Rounded max dot | Ideal adjacent dot | Ideal sparse dot |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| V2 | BF16 | FP32 | 0.003904 | 0.017518 | 0.013677 | 0.015586 |
+| V2 | BF16 | BF16 | 0.003905 | 0.015415 | 0.019500 | 6.753140 |
+| V2 | FP16 | FP32 | 0.000484 | 0.002038 | 0.003320 | 0.004905 |
+| V2 | FP16 | FP16 | 0.000487 | 0.001650 | 0.003433 | 7.562709 |
+| V3 and V3.2 | BF16 | FP32 | 0.008956 | 0.030024 | 0.023602 | 0.032627 |
+| V3 and V3.2 | BF16 | BF16 | 0.008618 | 0.028046 | 0.024786 | 6.738713 |
+| V3 and V3.2 | FP16 | FP32 | 0.001008 | 0.003399 | 0.004647 | 0.005564 |
+| V3 and V3.2 | FP16 | FP16 | 0.001103 | 0.003899 | 0.005964 | 7.562673 |
+
+Each entry is a maximum absolute error. The largest ideal
+sparse dot error with a cast grid was 7.562709. With the FP32
+grid the largest was 0.032627. The measurements concern the
+rotary contribution to an unscaled dot on fixed vectors.
+They cannot establish long-context accuracy or checkpoint quality.

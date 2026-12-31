@@ -264,3 +264,66 @@ def test_yarn_relative_rotation(pinned_yarn, monkeypatch):
     for field in ("adjacent.q", "adjacent.k", "adjacent.dot", "sparse.q"):
       assert changed[field] == clean["rounded"][field]
   assert measure() == clean
+
+
+def check_yarn_errors(family: str, dtype: torch.dtype, errors: dict[str, dict[str, float]]) -> None:
+  # Frozen on seeds 761–763. V2 rounds after the complex product and V3
+  # also rounds the input trigonometry and intermediate products.
+  coord, dot = {"deepseek_v2": (1, 4), "deepseek_v3": (2, 8), "deepseek_v32": (2, 8)}[family]
+  eps = torch.finfo(dtype).eps
+  if errors.keys() != {"ideal", "rounded"}:
+    raise ValueError("incomplete YaRN references")
+  for ref, values in errors.items():
+    if values.keys() != {
+      f"{row}.{op}" for row in ("adjacent", "sparse") for op in ("q", "k", "dot")
+    }:
+      raise ValueError(f"{ref}: wrong YaRN fields")
+    for name, error in values.items():
+      if type(error) is not float or not 0 <= error < math.inf:
+        raise ValueError(f"{ref}.{name}: invalid error")
+      limit = eps * (dot if name.endswith(".dot") else coord)
+      if ref == "rounded" and error > limit:
+        raise ValueError(f"{ref}.{name}: {error} exceeds {limit}")
+
+
+@pytest.mark.parametrize(
+  "family,coord,dot", [("deepseek_v2", 1, 4), ("deepseek_v3", 2, 8), ("deepseek_v32", 2, 8)]
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_yarn_error_limits(family, coord, dot, dtype):
+  eps = torch.finfo(dtype).eps
+  limits = {
+    f"{layout}.{field}": eps * multiple
+    for layout in ("adjacent", "sparse")
+    for field, multiple in (("q", coord), ("k", coord), ("dot", dot))
+  }
+  clean = {"rounded": limits, "ideal": {k: 3.0 for k in limits}}
+
+  def check(**edits):
+    check_yarn_errors(family, dtype, {**clean, **edits})
+
+  check()
+  with pytest.raises(ValueError, match="references"):
+    check_yarn_errors(family, dtype, {"rounded": limits})
+  for ref, values in clean.items():
+    with pytest.raises(ValueError, match=ref):
+      check(**{ref: {**values, "extra": 0.0}})
+    for key in values:
+      missing = values.copy()
+      del missing[key]
+      with pytest.raises(ValueError, match=ref):
+        check(**{ref: missing})
+      for bad in (None, False, -1.0, math.inf, math.nan):
+        with pytest.raises(ValueError, match=f"{ref}.{key}"):
+          check(**{ref: {**values, key: bad}})
+  for key, value in limits.items():
+    with pytest.raises(ValueError, match=f"rounded.{key}"):
+      check(rounded={**limits, key: math.nextafter(value, math.inf)})
+  check()
+
+
+@pytest.mark.parametrize("seed", range(761, 767))
+@pytest.mark.parametrize("dtype,cast", LOW_PRECISION)
+def test_yarn_relative_precision(pinned_yarn, dtype, cast, seed):
+  errors = rotation_errors(pinned_yarn, dtype, cast, seed)
+  check_yarn_errors(pinned_yarn.model_type, dtype, errors)

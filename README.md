@@ -1907,9 +1907,19 @@ A separate [latent check](calibration/verification.md#t996-results)
 compares the input before projection with the compressed cache.
 This catches a changed read even if the returned history is restored.
 
-These short requests use four frequency pairs. The [component measurements](calibration/verification.md#public-yarn-rotation-measurements)
-on five pinned DeepSeek configurations exercise all 32 pairs of
-their rotary modules. They use no checkpoint weights.
+These short decoder requests use four frequency pairs. Run
+`python tests/check_warnings.py -q tests/test_yarn_numerics.py`
+to check [all 32 pairs](calibration/verification.md#t998-results)
+on the pinned V2, V2-Lite, V3, R1 and V3.2 rotary modules. The
+verifier also checks [static CPU tables](calibration/verification.md#t997-results)
+for a one-step difference from a fresh constructor or a change during replay.
+
+The [relative rotation comparison](calibration/verification.md#t1000-results)
+uses fixed synthetic vectors. Casting the frequency table can
+preserve close agreement on adjacent keys while changing the
+dot products for distant keys substantially. The tests check
+each rotated coordinate as well as each final-query dot product.
+They exclude nonrotary channels, index selection and model weights.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

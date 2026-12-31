@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P678](#p678--check-expanded-mla-keys) — **0/1 tasks complete** (T929).
+[P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
 [P673–P677](#p673p677-design-and-acceptance) — **5/5 tasks complete** (T924–T928).
 
@@ -6537,7 +6537,7 @@ only. Keep public evidence, protocols and downstream cards separate.
 
 ## P678 — Check expanded MLA keys
 
-**Progress** — **0/1 engine tasks complete** (T929). **P0**
+**Progress** — **1/1 engine tasks complete** (T929). **P0**
 
 The [T928 probe](calibration/verification.md#t928-results) missed all
 126 BF16 edits to expanded keys. Observe the second operand of the
@@ -6556,4 +6556,4 @@ except for the one BF16 row specified below. Freeze before 720–722.
 | BF16 | 0.5, 2 | 1, 2 (0.5, 2 for `mla_rank`) |
 | FP16 | 0.5, 2 | 1, 2 |
 
-- [ ] **T929** *(TODO)* T928. Verify actual expanded keys across the seven fixtures. Reproduce both previously missed edits, keep their sibling channels intact, check independent holdouts and repeat the affected regressions on both builds.
+- [x] **T929** *(DONE)* T928. Verify actual expanded keys across the seven fixtures. Reproduce both previously missed edits, keep their sibling channels intact, check independent holdouts and repeat the affected regressions on both builds. — Each build passed 756 held-out measurements and detected all 252 changed key blocks, including the original 126 misses. [T929](calibration/verification.md#t929-results).

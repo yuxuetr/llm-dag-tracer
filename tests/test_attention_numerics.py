@@ -3261,6 +3261,52 @@ def test_llama3_boundary_phases(dtype):
   check(attention.phases)
 
 
+@pytest.mark.parametrize("offset", [0, 8188, 131063])
+@torch.no_grad()
+def test_llama3_offset_rounding(offset, monkeypatch):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture("llama3_scaled", 7, 2, 721)
+  weights = deepcopy(model).double()
+  positions = torch.arange(offset, offset + 9).expand_as(ids)
+  # FP32 rounds each reciprocal power, wavelength and interpolation before
+  # the position product. Rounding only the final FP64 table loses these steps.
+  grid = 1.0 / (500000.0 ** (torch.arange(64, dtype=torch.float32) / 64))
+  mid = grid[29:35]
+  cycles = 8192 / (2 * torch.pi / mid)
+  weight = (cycles - 1) / 3
+  grid[29:35] = (1 - weight) * mid / 8 + weight * mid
+  grid[35:] /= 8
+  checked_llama3_grid("offset", grid, torch.float32)
+  table = model.model.rotary_emb.inv_freq
+  assert torch.equal(table, grid)
+  rotate = a.rotate_complex
+
+  def rounded_rotation(x, angle, pairs):
+    # Bin zero has unit frequency. Keep the reference's exact position rows.
+    phase = angle[..., :1].float() * grid
+    return rotate(x, phase.double(), pairs)
+
+  monkeypatch.setattr(a, "rotate_complex", rounded_rotation)
+
+  def run():
+    return a.eager_prefix(model, weights, ids, torch.ones_like(ids), positions, (7, 1, 1))[0]
+
+  clean = run()
+  assert len(clean) == 21 and max(clean.values()) < 1e-5
+  # Remove interpolation from just one live bin, retaining the same reference.
+  saved = table[29].clone()
+  try:
+    table[29] = 500000 ** (-29 / 64) / 8
+    with pytest.raises(NumericalConflict, match="prefill.key_0"):
+      run()
+  finally:
+    table[29] = saved
+  assert run() == clean
+
+
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
 def test_llama3_export_phases(native, monkeypatch):

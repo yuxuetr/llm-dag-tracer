@@ -1861,8 +1861,11 @@ Only `mscale_all_dim` scales the full attention score. The
 [Llama 3 checks](calibration/verification.md#t974-results) cover
 64 frequency pairs, including all six interpolated bands. Both
 use short synthetic FP32 requests with full-prefix FP64 references.
-The [positions around 8192](calibration/verification.md#t975-results)
-exercise the rotary module alone in FP32, BF16 and FP16. Long-context
+The [rotary module test](calibration/verification.md#t975-results)
+checks positions around 8192 in FP32, BF16 and FP16. A separate
+[high-offset decoder test](calibration/verification.md#t978-results)
+uses FP32 frequency and angle products within the FP64 reference.
+It runs nine tokens starting at 0, 8188 or 131063. Long-context
 model accuracy remains unmeasured.
 
 For [routed exports](calibration/verification.md#t939-results), the tests

@@ -31433,3 +31433,45 @@ from wavelengths, then multiplying by positions in FP32,
 matched the buffer and the experiment on both builds.
 The same nine tokens are used at each offset. No long
 history was allocated.
+
+### T978 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3 or mla_yarn or dense_decoder'`.
+The original ideal FP64 reference passed at zero and failed
+both high offsets at `prefill.key_0` on the two [T972
+builds](#t972-results), reproducing [T977](#t977-results).
+The new test reconstructs the FP32 frequency table from
+constants and checks it against both the analytic bands
+and the official buffer. The first bin has frequency one,
+so its FP64 angle gives the exact requested position. Use
+that position to form FP32 products and promote them for
+the test's complex rotations. The ideal decoder and existing
+error thresholds remain unchanged.
+
+Each build passed all 63 eager comparisons at the three
+offsets. Replacing bin 29 by the fully stretched value failed
+at the first key on each request. Restoring it reproduced
+each set of measurements. These nine-token calls do not test
+long-history cache retention, trained weights or high-offset
+exported decode.
+
+All 47 selected tests passed per build. Replace the 44
+overlapping IDs in the T977 results and include the three
+new offsets. The resulting 5,992 passes match each fresh
+collection exactly. Full Pyright and repository Ruff passed.
+No protocol or calibrated report changed.
+
+#### Priorities after T978
+
+1. Check the two exported single-token handoffs at the same
+   high offsets. Direct prefill has implicit positions. Use
+   explicit native history for nonzero starts. Change one
+   row at a time and compare retained keys separately from
+   newly rotated coordinates.
+2. Keep separate measurements of ideal phase error and
+   execution with rounded FP32 products. Measure independent
+   seeds before considering numerical limits for scaled
+   low-precision requests.
+3. Retain the [476 open native fields](#t976-results) until
+   additional pinned metadata or independent measurements
+   resolve their specific evidence requirements.

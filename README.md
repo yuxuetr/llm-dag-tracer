@@ -1919,7 +1919,15 @@ uses fixed synthetic vectors. Casting the frequency table can
 preserve close agreement on adjacent keys while changing the
 dot products for distant keys substantially. The tests check
 each rotated coordinate as well as each final-query dot product.
-They exclude nonrotary channels, index selection and model weights.
+This comparison excludes nonrotary channels, index selection
+and model weights.
+
+The separate [V3.2 indexer check](calibration/verification.md#t1002-results)
+uses the released budget of 2048 and 2049 synthetic candidates.
+It verifies the cache, pre-selection scores and physical indices.
+Casting the frequency table changes which of two keys gets the
+last slot in this constructed example. The test repeats one
+observed key to fill the cache and uses no checkpoint weights.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

@@ -327,3 +327,104 @@ def test_yarn_error_limits(family, coord, dot, dtype):
 def test_yarn_relative_precision(pinned_yarn, dtype, cast, seed):
   errors = rotation_errors(pinned_yarn, dtype, cast, seed)
   check_yarn_errors(pinned_yarn.model_type, dtype, errors)
+
+
+def indexer_step(
+  cfg, dtype: torch.dtype, cast: bool, positions: torch.Tensor, expected: torch.Tensor
+):
+  from torch.utils._python_dispatch import TorchDispatchMode
+  from transformers.cache_utils import DynamicCache, DynamicCompressedLayer
+
+  observed = []
+
+  class CaptureScores(TorchDispatchMode):
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+      if func is torch.ops.aten.topk.default:
+        observed.append(args[0].clone())
+      return func(*args, **(kwargs or {}))
+
+  with torch.device("meta"):
+    indexer = v32.DeepseekV32Indexer(cfg, 0).eval()
+  indexer.to(dtype).to_empty(device="cpu")
+  for param in indexer.parameters():
+    param.zero_()
+  indexer.k_norm.weight.fill_(1)
+  indexer.wk.weight[1, 0] = 1
+  indexer.wk.weight[126, 1] = 1
+  indexer.wk.weight[127, :2] = -1
+  indexer.wq_b.weight[1, 0] = 1
+  indexer.wq_b.weight[126, 0] = 1.5
+  indexer.wq_b.weight[127, 0] = -1.5
+  selector = getattr(indexer, "selector", indexer)
+  selector.get_parameter("weights_proj.weight")[0, 1] = 8
+
+  hidden = torch.zeros(1, 4, cfg.hidden_size, dtype=dtype)
+  hidden[0, :2, 0] = hidden[0, 2:, 1] = 1
+  residual = torch.zeros(1, 4, cfg.q_lora_rank, dtype=dtype)
+  residual[..., 0] = 1
+  rope = v32.DeepseekV32RotaryEmbedding(cfg)
+  if cast:
+    rope.to(dtype)
+  cos, sin = rope(hidden, positions)
+  counts = torch.arange(2050)[None]
+  cache = DynamicCache(config=cfg)
+  indexer(hidden[:, :3], residual[:, :3], (cos[:, :3], sin[:, :3]), counts[:, :4], cache=cache)
+  layer = cache.layers[0]
+  assert isinstance(layer, DynamicCompressedLayer)
+  states = layer.compressed_states
+  torch.testing.assert_close(states["indexer"], expected[:, :3], rtol=0, atol=0)
+  # Replicate the observed position-independent key without a quadratic prefill.
+  repeated = states["indexer"][:, 2:].expand(1, 2045, 128)
+  history = cache.update_compressed_states(repeated, 0, counts[:, :2049], 2045)
+  torch.testing.assert_close(history, expected[:, :-1], rtol=0, atol=0)
+  with CaptureScores():
+    selected = indexer(
+      hidden[:, 3:], residual[:, 3:], (cos[:, 3:], sin[:, 3:]), counts, cache=cache
+    )
+  torch.testing.assert_close(states["indexer"], expected, rtol=0, atol=0)
+  return observed, selected
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", LOW_PRECISION)
+@torch.no_grad()
+def test_yarn_index_cutoff(pinned_yarn, dtype, cast):
+  cfg = pinned_yarn
+  assert (cfg.index_n_heads, cfg.index_head_dim, cfg.index_topk) == (64, 128, 2048)
+  positions = torch.tensor([[0, 4096, 4097, 163839]])
+  _, grid = yarn_grids(cfg)
+  if cast:
+    grid = grid.to(dtype)
+  angle = positions[0].float() * grid[1].float()
+  c, s = angle.cos().to(dtype), angle.sin().to(dtype)
+  # Two nonzero entries (+1, -1) give mean zero and variance 2/128.
+  norm = torch.tensor(1 / math.sqrt(2 / 128 + 1e-6), dtype=dtype)
+  expected = torch.zeros(1, 2049, 128, dtype=dtype)
+  expected[0, :2, 1] = norm * c[:2]
+  expected[0, :2, 33] = norm * s[:2]
+  expected[0, 2:, 126] = norm
+  expected[0, :, 127] = -norm
+  # The sole active head has weight 8 / sqrt(64). Every dot is positive.
+  scores = torch.full((1, 1, 2049), 3.0, dtype=torch.float64)
+  scores[0, 0, :2] = 1.5 + c[-1].double() * c[:2].double() + s[-1].double() * s[:2].double()
+  scores *= float(norm) / math.sqrt(128)
+  winner = 1 if cast else 0
+  assert scores[0, 0, 2] > scores[0, 0, winner] > scores[0, 0, 1 - winner] + 0.2
+  indices = torch.tensor([[[winner, *range(2, 2049)]]], dtype=torch.int32)
+
+  def check(observed, selected):
+    assert len(observed) == 1, "missing or repeated top-k scores"
+    torch.testing.assert_close(observed[0], scores.float(), rtol=2e-7, atol=0, msg="scores")
+    # The 2047 identical leaders can occur in any order.
+    torch.testing.assert_close(selected.sort().values, indices, rtol=0, atol=0, msg="physical IDs")
+
+  observed, selected = indexer_step(cfg, dtype, cast, positions, expected)
+  check(observed, selected)
+  for missing in ([], observed * 2):
+    with pytest.raises(AssertionError, match="top-k"):
+      check(missing, selected)
+  with pytest.raises(AssertionError, match="scores"):
+    check([observed[0] * 2], selected)
+  with pytest.raises(AssertionError, match="physical IDs"):
+    check(observed, selected.masked_fill(selected == winner, 1 - winner))
+  check(observed, selected)

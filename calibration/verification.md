@@ -32443,3 +32443,62 @@ This is a constructed cutoff with positive separation. The
 next priority is to reproduce it with independent score and
 cache checks and an exact selected set. No operation cost or
 checkpoint field follows from this experiment.
+
+### T1002 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py
+-k yarn_index_cutoff`. Each build passed four controls and
+28 neighboring tests matching `indexed or indexer` in
+`test_generative_cohort.py` and `test_operator_work.py`.
+
+Use the locked V3.2 configuration and construct only its rotary
+module and layer-zero indexer. Explicit synthetic projections
+produce two contenders and a nonrotary key. The latter fills
+the remaining history by copying the observed key 2045 times
+through the compressed cache API. Run one new query and check
+the three original entries, the full history and the appended
+key. No 2048-token prefill or checkpoint inference was run.
+
+Only the first of 64 heads contributes. Its weight is 8
+divided by the square root of 64. The normalized key magnitude
+per active coordinate is `r = 1 / sqrt(2/128 + 1e-6)` rounded
+to the input dtype. For contenders the predicted score is
+`r * (1.5 + c_query*c_key + s_query*s_key) / sqrt(128)`.
+Use the separately rounded cosine and sine of the second
+frequency on split coordinates 1 and 33. Every other key
+has score `3*r / sqrt(128)`. Compare all 2049 FP32 inputs
+to the actual top-k call at 2e-7 relative tolerance, zero
+absolute tolerance. Verify the complete selected set as
+int32 physical indices. Tied leaders can appear in any order.
+
+| Input | Frequency table | Slot 0 score | Slot 1 score | Last place |
+| --- | --- | ---: | ---: | ---: |
+| BF16 | FP32 | 1.679379 | 1.168761 | 0 |
+| BF16 | BF16 | 1.439073 | 1.670046 | 1 |
+| FP16 | FP32 | 1.678343 | 1.167216 | 0 |
+| FP16 | FP16 | 1.439763 | 1.671809 | 1 |
+
+A missing or duplicated observation, doubled scores with
+unchanged ranking and an exchanged winning slot each fail
+independently. The minimum winner-to-loser margin exceeds
+0.2. The result establishes sensitivity for this synthetic
+input only. The public field counts remain those of T1001.
+
+Recollect both builds after T1002. Replace the T1001 YaRN
+group with all 160 tests from the updated file. The union
+of passing IDs matches all 6,865 collected in each build.
+The 28 adjacent reruns count once. Pyright and Ruff passed.
+
+#### Priorities after T1002
+
+1. Repeat the cutoff with padding before one contender and
+   repeated cumulative counts. Verify compact ranks, physical
+   indices and the final selection mask independently. Compare
+   one-shot and chunked cache updates for the same valid keys.
+2. Measure stability near a tie. Compare the gap at the cutoff
+   to both score errors. Use set membership at a true tie and
+   require a unique winner only for a separated boundary.
+3. Replay the 32-pair, 192-channel MLA score on a small decoder
+   with actual cache handoff. Calibrate it separately from the
+   four-pair T994 suite. Keep the 476 public gaps open until
+   new evidence changes their individual verdicts.

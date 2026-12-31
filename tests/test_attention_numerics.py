@@ -2927,3 +2927,61 @@ def test_unpadded_sdpa_precision_mask(case, dtype, native, monkeypatch):
     ep.graph.erase_node(ones)
     ep.graph_module.recompile()
     check_mask(ep, stage, args, visible)
+
+
+@pytest.mark.parametrize(
+  "case,step,field,slot",
+  [
+    ("mistral", 1, "key", 0),
+    ("mistral", 1, "value", 0),
+    ("mistral", 2, "key", 0),
+    ("mistral", 2, "value", 0),
+    ("mistral", 2, "value", 2),
+    ("mistral", 2, "missing", 0),
+    ("llama", 0, "key", -1),
+    ("qwen3_window", 1, "value", 0),
+    ("mla_rank_pairs", 2, "kv_latent", 1),
+    ("moe_raw", 1, "k_rope", -1),
+  ],
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_native_sdpa_precision_reads(case, step, field, slot, dtype, monkeypatch):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7, 720)
+  weights = deepcopy(model).double()
+  model.to(dtype)
+  update = a.DynamicCache.update
+  stage = f"decode.{step}" if step else "prefill"
+  calls = []
+
+  def run():
+    return a.eager_prefix(model, weights, ids, *a.layout(case, ids), (3, 2, 3), dtype=dtype)[0]
+
+  def change(cache, key, value, layer, *args, **kwargs):
+    result = list(update(cache, key, value, layer, *args, **kwargs))
+    if layer == 0:
+      calls.append(key.size(-2))
+      if len(calls) == step + 1:
+        if field == "missing":
+          return result[0], None
+        # Only the sequence supplied to attention changes. Storage stays intact.
+        index = 0 if field in ("key", "kv_latent") else 1
+        result[index] = result[index].clone()
+        x = result[index][0, 0, slot, 0]
+        x.copy_(torch.nextafter(x, torch.full_like(x, torch.inf)))
+    return tuple(result)
+
+  clean = run()
+  with monkeypatch.context() as patch:
+    patch.setattr(a.DynamicCache, "update", change)
+    message = (
+      "layer 0: missing cache read" if field == "missing" else f"{stage}.{field}_0: changed read"
+    )
+    with pytest.raises(ValueError, match=message) as error:
+      run()
+    assert isinstance(error.value, NumericalConflict) == (field != "missing")
+  assert run() == clean

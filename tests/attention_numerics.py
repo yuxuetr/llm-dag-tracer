@@ -421,33 +421,46 @@ def expert_work(block, dispatch: Tensor) -> dict:
 
 
 class ObservedCache(DynamicCache):
-  """Snapshot writes before the official update can evict or alias them."""
+  """Observe the full attention sequence and the separately stored suffix."""
 
   def __init__(self, config):
     super().__init__(config=config)
     self.writes = []
 
   def update(self, key_states, value_states, layer_idx, *args, **kwargs):
-    self.writes.append((layer_idx, key_states.clone(), value_states.clone()))
-    return super().update(key_states, value_states, layer_idx, *args, **kwargs)
+    incoming = key_states.clone(), value_states.clone()
+    read = super().update(key_states, value_states, layer_idx, *args, **kwargs)
+    if (
+      not isinstance(read, tuple) or len(read) != 2 or not all(isinstance(t, Tensor) for t in read)
+    ):
+      raise ValueError(f"layer {layer_idx}: missing cache read")
+    self.writes.append((layer_idx, incoming, (read[0].clone(), read[1].clone())))
+    return read
 
-  def check_writes(self, stage, observed, count, layers):
+  def check_chunk(self, stage, history, observed, count, layers):
     if len(self.writes) < layers:
       raise ValueError(f"{stage}: missing cache write")
     if [i for i, _, _ in self.writes] != list(range(layers)):
       raise NumericalConflict(f"{stage}: unexpected cache write order or count")
     roles = ("kv_latent", "k_rope") if "kv_latent_0" in observed else ("key", "value")
-    for i, key, value in self.writes:
-      for role, incoming in zip(roles, (key, value), strict=True):
+    for i, inputs, reads in self.writes:
+      for role, incoming, read in zip(roles, inputs, reads, strict=True):
         name = f"{role}_{i}"
         result = observed[name]
         kept = min(count, result.size(-2))
+        prior = history.get(name)
+        old = result.size(-2) - kept
+        if old and (prior is None or not torch.equal(result[:, :, :old], prior[:, :, -old:])):
+          raise NumericalConflict(f"{stage}.{name}: changed history")
         if (
           incoming.size(-2) != count
           or incoming.dtype != result.dtype
           or not torch.equal(incoming[:, :, -kept:], result[:, :, -kept:])
         ):
           raise NumericalConflict(f"{stage}.{name}: changed write")
+        full = incoming if prior is None else torch.cat((prior, incoming), dim=-2)
+        if read.dtype != full.dtype or not torch.equal(read, full):
+          raise NumericalConflict(f"{stage}.{name}: changed read")
     self.writes.clear()
 
 
@@ -472,13 +485,10 @@ def eager_prefix(
     stage = f"decode.{step}" if step else "prefill"
     start, end = end, end + count
     expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
-    # Cache updates can mutate the input. Snapshot only the slots surviving this chunk.
-    retained = {}
-    if dtype != torch.float32:
-      for name, past in cache_states(observed).items():
-        keep = expected[name].size(-2) - count
-        if keep > 0:
-          retained[name] = past[:, :, -keep:].clone()
+    # Sliding attention can read old slots even when the entire cache is replaced.
+    history = {}
+    if recorder is not None:
+      history = {name: past.clone() for name, past in cache_states(observed).items()}
     observed = {}
     tokens = ids[:, start:end]
     with ExitStack() as stack:
@@ -517,10 +527,8 @@ def eager_prefix(
     for name, target in expected.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end], dtype)
-      if name in retained and not torch.equal(observed[name][:, :, :-count], retained[name]):
-        raise NumericalConflict(f"{field}: changed history")
     if recorder is not None:
-      recorder.check_writes(stage, observed, count, model.config.num_hidden_layers)
+      recorder.check_chunk(stage, history, observed, count, model.config.num_hidden_layers)
     if routing is not None and "dispatch" in observed:
       if not mask[:, start:end].all():
         raise ValueError(f"{stage}: padded assignments not checked")

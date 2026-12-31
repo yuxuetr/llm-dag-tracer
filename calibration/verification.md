@@ -30489,3 +30489,26 @@ weight download or downstream run was performed.
    fixtures. The same constant-mask edit on all 70 graphs preserved
    all 28 seed 721 numerical reports on each build.
 3. Preserve the public unknowns until pinned evidence changes.
+
+### T951 results
+
+On the [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'native_sdpa_precision or native_moe_precision'`.
+All 18 new one-step read controls initially passed corrupted data.
+Both missing-value controls initially raised an attribute error.
+Both builds now pass all 73 tests and detect all 24 edits in the
+[T950 probe](#t950-results) at the affected layer, role and chunk.
+
+Snapshot the previous physical cache before each low precision
+native chunk, including slots that will be evicted. At the official
+update boundary copy the incoming pair before the call and the
+returned pair immediately afterwards. Check the returned sequence
+against previous storage followed by the current input. Check the
+stored suffix against the same sources separately. A missing tensor
+is unavailable. Changed reads, stored history and new writes produce
+distinct conflicts. This covers the update boundary only.
+
+On each build rerun `check_export(case, 3, (2, 3, 1, 1), seed=seed, dtype=dtype)`
+for all 14 admitted fixtures, BF16 and FP16, seeds 717–722. The
+168 reports reproduced 10,224 floating measurements and 120 expert
+checks from T945 and T946–948 exactly.

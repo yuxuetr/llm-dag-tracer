@@ -1790,11 +1790,12 @@ live SDPA inputs and context to FP64, check scale and visible keys,
 and validate the named cache outputs and logits. Grouped attention
 checks [exact head copies and cache retention](calibration/verification.md#t940-results),
 including masked slots. Before each [native handoff chunk](calibration/verification.md#t945-results)
-the tests save the surviving history to catch in-place changes in
-both grouped and compressed caches. They also compare the surviving
-part of each new write exactly against the inputs to the official
-cache update. This includes Mistral chunks that replace all past
-slots. Both Qwen3 variants use separate bounds for normalized Q/K.
+the tests save the physical history of grouped and compressed caches.
+They check that the [sequence returned for attention](calibration/verification.md#t951-results)
+contains this history followed by the new K/V inputs, even when a
+Mistral chunk replaces all past slots. They check the retained
+history and new writes separately in storage. Both Qwen3 variants
+use separate bounds for normalized Q/K.
 On the four unpadded fixtures a [separate mask test](calibration/verification.md#t949-results)
 replays each graph with a single hidden key and checks both layers.
 This tests mask dependence without extending numerical calibration

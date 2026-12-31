@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P764–P768](#p764p768-design-and-acceptance) — **2/5 tasks complete** (T1015–T1019).
+[P764–P768](#p764p768-design-and-acceptance) — **3/5 tasks complete** (T1015–T1019).
 
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
@@ -7710,9 +7710,9 @@ keep synthetic results separate from public coverage.
 
 ## P766 — Carry sparse states across exported steps
 
-**Progress** — **0/1 engine tasks complete** (T1017). **P0**
+**Progress** — **1/1 engine tasks complete** (T1017). **P0**
 
-- [ ] **T1017** *(TODO)* T1016. Verify the prepared V3.2 decoder, two consecutive exported SDPA masks, reads, outputs and state handoffs. Reject missing or corrupt states and masks.
+- [x] **T1017** *(DONE)* T1016. Verify the prepared V3.2 decoder, two consecutive exported SDPA masks, reads, outputs and state handoffs. Reject missing or corrupt states and masks. — Both builds passed 23 checks, including eight consecutive-step exports per build. [T1017](calibration/verification.md#t1017-results).
 
 ## P767 — Exercise the released selection budget
 

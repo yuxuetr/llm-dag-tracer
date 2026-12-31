@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P665–P669](#p665p669-design-and-acceptance) — **0/5 tasks complete** (T916–T920).
+[P665–P669](#p665p669-design-and-acceptance) — **1/5 tasks complete** (T916–T920).
 
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
@@ -6385,9 +6385,9 @@ model denominators separate from all new synthetic evidence.
 
 ## P665 — Calibrate dense decoder precision
 
-**Progress** — **0/1 engine tasks complete** (T916). **P0**
+**Progress** — **1/1 engine tasks complete** (T916). **P0**
 
-- [ ] **T916** *(TODO)* T915. Exercise nonzero Qwen2 biases, Mistral eviction and Qwen3 norms on both builds. Check actual operator dtypes, positions, both layers of KV and logits. Test held-out K erasure, unavailable cache and restoration under the frozen limits.
+- [x] **T916** *(DONE)* T915. Exercise nonzero Qwen2 biases, Mistral eviction and Qwen3 norms on both builds. Check actual operator dtypes, positions, both layers of KV and logits. Test held-out K erasure, unavailable cache and restoration under the frozen limits. — Both builds passed 111 tests, including 405 new clean holdout comparisons and 81 detected K faults. [T916](calibration/verification.md#t916-results).
 
 ## P666 — Verify queries at the score product
 

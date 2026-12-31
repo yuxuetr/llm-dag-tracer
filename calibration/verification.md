@@ -31977,3 +31977,34 @@ scaled CPU tests add no public fields.
 3. Keep parent generation paths in the regression set for
    changes to shared rotary checks. Recount public fields
    only when new independent evidence resolves them.
+
+### T991 results
+
+Use the [T985 environments](#t985-results). This round
+used Python 3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and
+Transformers 5.26.0 or 5.28.0.dev0 at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Run the following selection in each offline environment.
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'scaled_meta_grid or mla_yarn_scaled_grid or llama3_materialized_grid or sdpa_precision_angle_evidence or mla_yarn_native or mla_yarn_export'
+```
+
+All 60 tests passed on both builds. Both DeepSeek decoders
+now reject missing, prematurely materialized, truncated and
+FP16 meta tables before replacing any buffers. All six
+coefficient pairs used the same four FP32 frequencies.
+At the half-weighted third bin, averaging the rounded
+reciprocals of 100 and 4000 gives 0.005124999675899744.
+A single final FP32 conversion is one step higher.
+The direct BF16 and FP16 constructors preserve this grid.
+Casting changes three frequencies, including this bin.
+At position 163839 the maximum absolute FP32 product
+difference reaches 16 and 4 radians respectively.
+
+The 24 construction controls check the separate replay
+buffer, the native polar or cosine and sine inputs and the
+ordinary low-precision request guard. A changed row, wrong
+grid value, shape or dtype and absent evidence all failed
+at the expected boundary.

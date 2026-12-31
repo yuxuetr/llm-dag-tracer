@@ -914,12 +914,13 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
     raise ValueError(f"{stage}: unavailable SDPA decoder")
   if case in ROUTED_MLA and live.config._experts_implementation != "batched_mm":
     raise ValueError(f"{stage}: unavailable batched experts")
-  if case == "llama3_scaled":
+  if case == "llama3_scaled" or "_yarn" in case:
     # A later whole-model cast can legitimately change the replay grid.
+    bins = 64 if case == "llama3_scaled" else 4
     grid = dict(live.named_buffers()).get("model.rotary_emb.inv_freq")
     if grid is None:
       raise ValueError(f"{stage}.rope: missing meta grid")
-    if not grid.is_meta or grid.dtype != torch.float32 or grid.shape != (64,):
+    if not grid.is_meta or grid.dtype != torch.float32 or grid.shape != (bins,):
       raise NumericalConflict(f"{stage}.rope: wrong meta grid")
   live.load_state_dict(deepcopy(model.state_dict()), assign=True)
   for name, buffer in live.named_buffers():

@@ -3072,8 +3072,17 @@ def checked_llama3_grid(stage, grid, dtype) -> torch.Tensor:
   return grid
 
 
+def yarn_fp32_grid():
+  # Correction bounds 1 and 3 leave one half-weighted band. Round both
+  # reciprocals before interpolating, as in the FP32 constructor.
+  grid = torch.tensor([1.0, 0.1, 0.01, 1 / 40000], dtype=torch.float32)
+  grid[2] = (grid[2] + 1 / 4000) / 2
+  return grid
+
+
 def check_rotary_angles(stage, case, dtype, positions, calls, *, grid=None):
-  names = ["polar"] if case == "mla_complex" else ["cos", "sin"]
+  base, yarn, _ = case.partition("_yarn")
+  names = ["polar"] if base == "mla_complex" else ["cos", "sin"]
   if len(calls) < len(names):
     raise ValueError(f"{stage}.rope: missing phase input")
   if sorted(name for name, _ in calls) != names:
@@ -3081,13 +3090,18 @@ def check_rotary_angles(stage, case, dtype, positions, calls, *, grid=None):
   # The fixture rounds the inverse frequency buffer before the FP32 product.
   if case == "llama3_scaled":
     grid = checked_llama3_grid(stage, grid, dtype)
+  elif yarn:
+    if grid is None:
+      raise ValueError(f"{stage}.rope: missing frequency grid")
+    if grid.dtype != dtype or not torch.equal(grid, yarn_fp32_grid().to(dtype)):
+      raise NumericalConflict(f"{stage}.rope: wrong frequency grid")
   else:
     pairs = 4
     if case in (*UNPADDED_GQA, *PADDED_GQA):
       pairs = 6 if case.startswith("qwen2") else 8
     grid = torch.tensor([4096 ** (-i / pairs) for i in range(pairs)], dtype=dtype)
   expected = positions[..., None].float() * grid.float()
-  if case != "mla_complex":
+  if base != "mla_complex":
     expected = expected.repeat(1, 1, 2)
   for name, angle in calls:
     if angle.dtype != torch.float32 or not torch.equal(angle, expected):
@@ -3362,8 +3376,9 @@ def check_position_row(stage, case, baseline, current, row):
         raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
 
 
+@pytest.mark.parametrize("case", ["llama3_scaled", "mla_complex_yarn", "mla_rank_pairs_yarn"])
 @pytest.mark.parametrize("fault", ["missing", "dtype", "shape", "early"])
-def test_llama3_meta_grid(fault, monkeypatch):
+def test_scaled_meta_grid(case, fault, monkeypatch):
   import attention_numerics as a
 
   prepare = a.prepare_meta_model
@@ -3379,7 +3394,7 @@ def test_llama3_meta_grid(fault, monkeypatch):
         "missing": None,
         "dtype": grid.half(),
         "shape": grid[:-1],
-        "early": llama3_fp32_grid(),
+        "early": torch.zeros(grid.shape),
       }[fault],
       persistent=False,
     )
@@ -3388,9 +3403,10 @@ def test_llama3_meta_grid(fault, monkeypatch):
   with monkeypatch.context() as patch:
     patch.setattr(a, "prepare_meta_model", edit)
     with pytest.raises(ValueError, match="decode.3.rope: .*meta grid") as error:
-      a.check_export("llama3_scaled", 3, (2, 3, 1, 1))
+      a.check_export(case, 3, (2, 3, 1, 1))
     assert isinstance(error.value, NumericalConflict) == (fault != "missing")
-  assert len(a.check_export("llama3_scaled", 3, (2, 3, 1, 1))) == 31
+  clean = a.check_export(case, 3, (2, 3, 1, 1))
+  assert len(clean) == (31 if case == "llama3_scaled" else 43)
 
 
 @pytest.mark.parametrize("offsets", [(0, 8183), (8188, 131062), (131062, 8183)])
@@ -3449,18 +3465,18 @@ def test_llama3_offset_exports(offsets, monkeypatch):
 
 
 @torch.no_grad()
-def llama3_precision_fixture(seed, dtype, native):
+def scaled_precision_fixture(case, seed, dtype, native):
   from copy import deepcopy
 
   import attention_numerics as a
 
-  model, ids = a.fixture("llama3_scaled", 3, 7, seed)
+  model, ids = a.fixture(case, 3, 7, seed)
   weights = deepcopy(model).double()
   if native:
     # Copy identical parameters without replacing the constructor's nonpersistent grid.
     with torch.random.fork_rng(devices=[]):
       model = a.AutoModelForCausalLM.from_config(
-        a.config("llama3_scaled"), dtype=dtype, attn_implementation="eager"
+        a.config(case), dtype=dtype, attn_implementation="eager"
       ).eval()
     model.load_state_dict(weights.state_dict())
     assert all(
@@ -3469,7 +3485,9 @@ def llama3_precision_fixture(seed, dtype, native):
     )
   else:
     model.to(dtype)
-  grid = llama3_fp32_grid().to(torch.float32 if native else dtype)
+  grid = llama3_fp32_grid() if case == "llama3_scaled" else yarn_fp32_grid()
+  if not native:
+    grid = grid.to(dtype)
   table = model.model.rotary_emb.inv_freq
   assert table.dtype == grid.dtype and torch.equal(table, grid)
   return model, weights, ids, grid
@@ -3480,7 +3498,7 @@ def llama3_precision_fixture(seed, dtype, native):
 def test_llama3_materialized_grid(dtype, native):
   import attention_numerics as a
 
-  model, _, _, grid = llama3_precision_fixture(741, dtype, native)
+  model, _, _, grid = scaled_precision_fixture("llama3_scaled", 741, dtype, native)
   prepared = a.prepare_export("llama3_scaled", model, "decode.3", 2, 3, 8)
   actual = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
   assert actual.dtype == grid.dtype and torch.equal(actual, grid)
@@ -3492,7 +3510,7 @@ def test_llama3_materialized_grid(dtype, native):
 def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
   import attention_numerics as a
 
-  model, weights, ids, grid = llama3_precision_fixture(seed, dtype, native)
+  model, weights, ids, grid = scaled_precision_fixture("llama3_scaled", seed, dtype, native)
   positions = torch.arange(offset, offset + 10).expand_as(ids)
 
   def run():
@@ -3540,7 +3558,7 @@ def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
   import attention_numerics as a
 
   case = "llama3_scaled"
-  model, weights, ids, grid = llama3_precision_fixture(seed, dtype, native)
+  model, weights, ids, grid = scaled_precision_fixture(case, seed, dtype, native)
   mask = torch.ones_like(ids)
   assert positions.shape == ids.shape and positions.dtype == torch.long
 
@@ -3785,6 +3803,45 @@ MLA_YARN_CASES = [
   ("mla_rank_pairs_yarn_rotary", 0.5, 1.0),
   ("mla_rank_pairs_yarn_all", 1.0, 0.5),
 ]
+
+
+@pytest.mark.parametrize("case", [row[0] for row in MLA_YARN_CASES])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+@torch.no_grad()
+def test_mla_yarn_scaled_grid(case, dtype, native):
+  import attention_numerics as a
+
+  model, _, _, grid = scaled_precision_fixture(case, 751, dtype, native)
+  prepared = a.prepare_export(case, model, "decode.3", 2, 3, 8)
+  table = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
+  assert table.dtype == grid.dtype and torch.equal(table, grid)
+  assert table.data_ptr() != model.model.rotary_emb.inv_freq.data_ptr()
+  positions = torch.tensor([[4095, 4096], [163838, 163839]])
+  with RotaryAttention() as attention:
+    model.model.rotary_emb(torch.zeros((), dtype=dtype), positions)
+
+  def check(frequencies, calls):
+    check_rotary_angles("prefill", case, grid.dtype, positions, calls, grid=frequencies)
+
+  check(grid, attention.phases)
+  with pytest.raises(ValueError, match="missing frequency"):
+    check(None, attention.phases)
+  edited = grid.clone()
+  edited[2] = 0.01
+  for wrong in (edited, grid[:-1], grid.double()):
+    with pytest.raises(NumericalConflict, match="wrong frequency"):
+      check(wrong, attention.phases)
+  for i, (name, angle) in enumerate(attention.phases):
+    changed = angle.clone()
+    changed[1, 0, 2] += 1
+    calls = attention.phases.copy()
+    calls[i] = (name, changed)
+    with pytest.raises(NumericalConflict, match=f"prefill.rope.{name}: wrong phase"):
+      check(grid, calls)
+  check(grid, attention.phases)
+  with pytest.raises(ValueError, match="unsupported SDPA precision"):
+    a.check_export(case, 3, (2, 3, 1, 1), dtype=dtype)
 
 
 @pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)

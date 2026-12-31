@@ -31558,3 +31558,65 @@ Counting calls to `attention_numerics.compare` gives 31
 handoff measurements and 2 × 4 × 9 replay measurements
 per pair, 309 in total per build. Error limits are unchanged.
 Absolute offsets do not measure long-history retention.
+
+### T982 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3 or native_sdpa_precision_positions'`.
+Use the synthetic Llama 3 fixture on CPU with eager chunks
+3 + 2 + 3 + 1 + 1. Keep two distinct initialization paths.
+
+* Construct directly with `from_config(dtype=...)` and copy
+  the seeded parameters into the module. Both dtypes kept
+  the FP32 rotary buffer, as did the prepared meta decoder
+  by dtype. Meta buffers have no inspectable values.
+* Construct in FP32 and call `model.to(dtype)`. This also
+  converts the buffer, changing 63 of the 64 frequencies.
+  The position products still run in FP32.
+
+Both paths use identical rounded parameter values. Using
+the FP32 grid for the cast model failed to reduce the first
+key error on all 12 high-offset BF16 requests. Assuming
+a converted grid for the directly constructed model failed
+all 36 dtype checks. Derive each grid from the T978 constants
+and check the actual table, the requested positions and the
+live inputs to cosine and sine on all five calls.
+
+For each path compare against the ideal FP64 reference and
+then repeat with only the phase products replaced. The live
+final caches must agree exactly between runs. Each reference
+produces 35 measurements across five calls. Both builds
+passed 116 selected tests and reproduced all 72 × 2 × 35
+measurements identically across builds.
+
+The table gives the maximum absolute difference of unwrapped
+angles from the ideal product in radians, then the largest
+relative L2 error of `prefill.key_0` against each reference.
+Each pair lists seeds 731–733 followed by 734–736. To reproduce,
+call `llama3_offset_measurements(seed, offset, dtype, native, monkeypatch)`
+in `tests/test_attention_numerics.py` for each combination.
+Use `native=True` for direct construction. Take the maximum
+of `["prefill.key_0"]["relative"]` over each seed group for
+each of the two returned dictionaries.
+
+| Initialization | Dtype | Start | Phase | Ideal key | Rounded phase key |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Direct | BF16 | 0 | 4.93e-7 | 0.00358 / 0.00359 | 0.00358 / 0.00359 |
+| Direct | BF16 | 8188 | 4.49e-4 | 0.00421 / 0.00425 | 0.00421 / 0.00425 |
+| Direct | BF16 | 131062 | 0.00911 | 0.00441 / 0.00458 | 0.00424 / 0.00450 |
+| Direct | FP16 | 0 | 4.93e-7 | 0.000440 / 0.000492 | 0.000440 / 0.000492 |
+| Direct | FP16 | 8188 | 4.49e-4 | 0.000548 / 0.000604 | 0.000542 / 0.000603 |
+| Direct | FP16 | 131062 | 0.00911 | 0.00152 / 0.00154 | 0.000544 / 0.000590 |
+| Cast | BF16 | 0 | 0.0161 | 0.00363 / 0.00359 | 0.00359 / 0.00357 |
+| Cast | BF16 | 8188 | 14.66 | 0.629 / 0.608 | 0.00421 / 0.00435 |
+| Cast | BF16 | 131062 | 234.49 | 0.918 / 0.875 | 0.00427 / 0.00438 |
+| Cast | FP16 | 0 | 0.00148 | 0.000442 / 0.000492 | 0.000441 / 0.000492 |
+| Cast | FP16 | 8188 | 1.345 | 0.242 / 0.198 | 0.000537 / 0.000578 |
+| Cast | FP16 | 131062 | 21.51 | 0.756 / 0.737 | 0.000521 / 0.000565 |
+
+After a whole-model cast the adjusted reference reduced first
+key error on all 24 high-offset requests. Across all starts,
+the largest ideal logit error was below 0.0081 in BF16 and
+0.001 in FP16. Nearby positions can have almost the same
+phase error, so comparing logits alone can hide the absolute
+key rotation. These measurements describe the two CPU paths.
+They set no pass limits for low-precision scaled exports.

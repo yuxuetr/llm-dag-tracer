@@ -3140,6 +3140,20 @@ class RotaryAttention(ExportAttention):
     return super().__torch_function__(func, types, args, kwargs)
 
 
+def record_native_phases(rotary, monkeypatch):
+  forward = rotary.forward
+  observed = []
+
+  def record(x, position_ids):
+    with RotaryAttention() as attention:
+      out = forward(x, position_ids)
+    observed.append((position_ids.clone(), attention.phases))
+    return out
+
+  monkeypatch.setattr(rotary, "forward", record)
+  return observed
+
+
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @torch.no_grad()
@@ -3152,15 +3166,7 @@ def test_native_sdpa_precision_positions(case, dtype, monkeypatch):
   weights = deepcopy(model).double()
   model.to(dtype)
   mask, positions = a.layout(case, ids)
-  rotary = model.model.rotary_emb
-  forward = rotary.forward
-  observed = []
-
-  def record(x, position_ids):
-    with RotaryAttention() as attention:
-      out = forward(x, position_ids)
-    observed.append((position_ids.clone(), attention.phases))
-    return out
+  observed = record_native_phases(model.model.rotary_emb, monkeypatch)
 
   def run(pos):
     observed.clear()
@@ -3181,7 +3187,6 @@ def test_native_sdpa_precision_positions(case, dtype, monkeypatch):
         raise NumericalConflict(f"{stage}.rope: wrong positions")
       check_rotary_angles(stage, case, dtype, requested, phases)
 
-  monkeypatch.setattr(rotary, "forward", record)
   original = run(positions)
   check()
   changed = positions.clone()
@@ -3242,8 +3247,9 @@ def test_llama3_export(native):
   for step in (len(chunks) - 1, len(chunks)):
     for name in ("present_key_0", "present_value_0", "present_key_1", "present_value_1", "logits"):
       assert f"decode.{step}.{name}" in errors
-  with pytest.raises(ValueError, match="unsupported"):
-    check_export("llama3_scaled", prefix, chunks, dtype=torch.bfloat16)
+  for dtype in (torch.bfloat16, torch.float16):
+    with pytest.raises(ValueError, match="unsupported"):
+      check_export("llama3_scaled", prefix, chunks, dtype=dtype)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
@@ -3409,6 +3415,72 @@ def test_llama3_offset_exports(offsets, monkeypatch):
     ):
       observe(ep.module(), request, pos)
     observe(ep.module(), request, pos)
+
+
+@torch.no_grad()
+def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture("llama3_scaled", 3, 7, seed)
+  weights = deepcopy(model).double()
+  if native:
+    # Copy identical parameters without replacing the constructor's nonpersistent grid.
+    with torch.random.fork_rng(devices=[]):
+      model = a.AutoModelForCausalLM.from_config(
+        a.config("llama3_scaled"), dtype=dtype, attn_implementation="eager"
+      ).eval()
+    model.load_state_dict(weights.state_dict())
+    assert all(
+      p.dtype == dtype and torch.equal(p, w.to(dtype))
+      for p, w in zip(model.parameters(), weights.parameters(), strict=True)
+    )
+  else:
+    model.to(dtype)
+  positions = torch.arange(offset, offset + 10).expand_as(ids)
+
+  def run():
+    return a.eager_prefix(
+      model, weights, ids, torch.ones_like(ids), positions, (3, 2, 3, 1, 1), dtype=dtype
+    )
+
+  ideal, history = run()
+  # Only a whole-model cast rounds the frequency table before the FP32 product.
+  grid = llama3_fp32_grid().to(torch.float32 if native else dtype)
+  table = model.model.rotary_emb.inv_freq
+  assert table.dtype == grid.dtype and torch.equal(table, grid)
+  with monkeypatch.context() as patch:
+    observed = record_native_phases(model.model.rotary_emb, patch)
+    use_llama3_phases(patch, grid.float())
+    rounded, repeated = run()
+  for i, (pos, (actual, phases)) in enumerate(
+    zip(positions.split((3, 2, 3, 1, 1), dim=1), observed, strict=True)
+  ):
+    assert torch.equal(actual, pos)
+    stage = f"decode.{i}" if i else "prefill"
+    check_rotary_angles(stage, "llama3_scaled", grid.dtype, pos, phases, grid=grid)
+  assert history.keys() == repeated.keys() == {"key_0", "key_1", "value_0", "value_1"}
+  assert all(torch.equal(history[name], repeated[name]) for name in history)
+  return ideal, rounded
+
+
+@pytest.mark.parametrize("seed", range(731, 737))
+@pytest.mark.parametrize("offset", [0, 8188, 131062])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+def test_llama3_offset_precision(seed, offset, dtype, native, monkeypatch):
+  ideal, rounded = llama3_offset_measurements(seed, offset, dtype, native, monkeypatch)
+  ports = {f"{role}_{i}" for i in range(2) for role in ("key", "value", "probabilities")}
+  stages = ("prefill", "decode.1", "decode.2", "decode.3", "decode.4")
+  assert (
+    ideal.keys()
+    == rounded.keys()
+    == {f"{stage}.{field}" for stage in stages for field in ports | {"logits"}}
+  )
+  assert ideal["prefill.value_0"] == rounded["prefill.value_0"]
+  if offset and not native:
+    assert rounded["prefill.key_0"]["relative"] < ideal["prefill.key_0"]["relative"]
 
 
 @pytest.mark.parametrize("native", [False, True])

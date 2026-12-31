@@ -1877,6 +1877,14 @@ cross positions 8191 and 8192 and reach 131071 with independent
 batch rows. These are short histories at large absolute offsets.
 Long-context model accuracy remains unmeasured.
 
+The [BF16 and FP16 comparison](calibration/verification.md#t982-results)
+uses identical synthetic weights and separates direct construction
+from a whole-model cast. Direct construction keeps the Llama 3
+frequency table in FP32. Casting changes 63 of 64 frequencies.
+At high positions this can change cached keys substantially even
+when logits stay close. The two paths have separate eager measurements.
+Low-precision scaled exports remain outside the calibrated report.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

@@ -536,14 +536,17 @@ class _Paths:
     ):
       return False
     if self.trace.mode == "decode":
+      # OCR and SVG parent replays derive positions from the physical KV history.
+      if self.family == "deepseek_vl_v2" and self.model.resolved_class == "ParentReplay":
+        return self.implicit_positions(source, self.trace.cache_len)
       return source is self.slot("input", "position_ids")
     return self.implicit_positions(source)
 
-  def implicit_positions(self, source: OpNode) -> bool:
+  def implicit_positions(self, source: OpNode, past: int = 0) -> bool:
     length = self.trace.seq_len
     offset = self.unary(source, "unsqueeze.default", 0)
     # Bamba builds the prefill range directly without adding a cache offset.
-    start = offset if self.family == "bamba" else self.unary(offset, "add.Tensor", 0)
+    start = offset if self.family == "bamba" else self.unary(offset, "add.Tensor", past)
     return (
       start.op == "aten.arange.default"
       and not start.inputs

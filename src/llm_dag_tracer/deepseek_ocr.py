@@ -419,7 +419,7 @@ def _check_attention(paths: _Paths, layer: int, length: int, offset: int) -> Non
       ):
         raise ValueError(current.id)
   except (KeyError, IndexError, ValueError) as exc:
-    raise ValueError(f"{error}, invalid projected heads or rotation") from exc
+    raise ValueError(f"{error}, invalid projected heads or rotary positions") from exc
 
   def positions(node, axes, start, count):
     for axis in reversed(axes):

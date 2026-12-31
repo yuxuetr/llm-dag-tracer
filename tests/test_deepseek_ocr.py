@@ -1017,6 +1017,36 @@ def test_parent_generation_handoff(pair):
     model.check_boundary(second, previous=first)
 
 
+def test_parent_rotary_source(pair):
+  from llm_dag_tracer.semantics import _Paths
+
+  model = parent(pair)
+  graph = model.trace(cache_len=13)
+  assert "position_ids" not in {t.name for t in graph.inputs}
+  paths = _Paths(graph)
+  freq = paths.by_weight["model.rotary_emb.inv_freq"]
+  product = next(
+    n
+    for n in graph.nodes
+    if n.op == "aten.mul.Tensor" and len(n.inputs) == 2 and n.inputs[1].source_node_id == freq.id
+  )
+  pos = paths.unary(paths.source(product), "to.dtype", "float32")
+  row = paths.unary(pos, "unsqueeze.default", 2)
+  shift = paths.unary(row, "unsqueeze.default", 0)
+  base = paths.unary(shift, "add.Tensor", 13)
+  for node, key, change in (
+    (base, "arg_0", "2"),
+    (shift, "arg_1", "12"),
+    (freq, "arg_2", "bfloat16"),
+  ):
+    saved = node.attrs[key]
+    node.attrs[key] = change
+    with pytest.raises(ValueError, match="attention.*position"):
+      model.check_boundary(graph)
+    node.attrs[key] = saved
+    model.check_boundary(graph)
+
+
 def test_cached_step_after_13(pair):
   model = parent(pair)
   graph = model.trace(cache_len=13)

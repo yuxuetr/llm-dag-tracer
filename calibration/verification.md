@@ -31762,3 +31762,26 @@ grid and rounded parameter dtypes for both construction
 paths on both dtypes. Each build passed 107 tests and
 focused Pyright. The ordinary low-precision report still
 rejects this uncalibrated fixture.
+
+### T990 results
+
+**Correction to T984.** The 6,091 IDs reported at T984
+combined fresh results with earlier results. That count
+missed a regression. A fresh run at `e3bfeca` had 14 failures
+and nine fixture errors in `test_deepseek_ocr.py` on each
+build. All involved the same parent decode path. T984
+checked an external position input on a model whose only
+inputs are the token and 24 past tensors.
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_ocr.py tests/test_semantics.py -k 'parent_rotary_source or parent_generation_handoff or split_half_frequency_source or rotary_decode_position'`.
+The new 13-token cache tests reproduced both failures.
+For the pinned `deepseek_vl_v2` parent replay, follow the
+rotary product back to an int64 range of the current length
+plus the physical cache length. Parent identity, causal mask
+and KV geometry are still checked independently. Native
+decoders retain their external position input check.
+
+Both [T985 builds](#t985-results) passed all 18 selected
+tests and focused Pyright. The six altered lengths, offsets
+and grid casts failed, and all restorations passed. T989
+will reconcile the complete fresh collections.

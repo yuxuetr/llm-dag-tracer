@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P665–P669](#p665p669-design-and-acceptance) — **2/5 tasks complete** (T916–T920).
+[P665–P669](#p665p669-design-and-acceptance) — **3/5 tasks complete** (T916–T920).
 
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
@@ -6397,9 +6397,9 @@ model denominators separate from all new synthetic evidence.
 
 ## P667 — Verify mixed padding across window eviction
 
-**Progress** — **0/1 engine tasks complete** (T918). **P0**
+**Progress** — **1/1 engine tasks complete** (T918). **P0**
 
-- [ ] **T918** *(TODO)* T917. Add padded Qwen2 and Mistral eager fixtures. Cover prefixes two, three and five plus chunked decode. Check visibility, row positions, cache retention and missing evidence with one change at a time.
+- [x] **T918** *(DONE)* T917. Add padded Qwen2 and Mistral eager fixtures. Cover prefixes two, three and five plus chunked decode. Check visibility, row positions, cache retention and missing evidence with one change at a time. — Both builds passed 49 selected tests and all eight padded fault and restoration controls. [T918](calibration/verification.md#t918-results).
 
 ## P668 — Replay padded SDPA exports
 

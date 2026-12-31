@@ -1911,15 +1911,8 @@ def test_missing_rotary_boundary(monkeypatch):
 MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 
 
-@pytest.mark.parametrize(
-  "case,seed",
-  [
-    (case, seed)
-    for case in ("qwen2_padded", "mistral_padded", *MLA_EXPORTS)
-    for seed in range(717, 723)
-  ]
-  + [(case, seed) for case in ("moe", "moe_raw") for seed in range(717, 720)],
-)
+@pytest.mark.parametrize("case", ("qwen2_padded", "mistral_padded", *MLA_EXPORTS, "moe", "moe_raw"))
+@pytest.mark.parametrize("seed", range(717, 723))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):

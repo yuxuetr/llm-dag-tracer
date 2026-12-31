@@ -30032,3 +30032,27 @@ was 0.008548 input epsilons, so that cell uses 1/32. The independently
 derived router and remaining limits coincide. Integer selections,
 unchanged matrix slices and live slot alignment have no error budget.
 The bounds are frozen before testing 720–722.
+
+### T938 results
+
+After freezing 455d686, repeat [T937](#t937-results) on 720–722.
+Both builds returned identical rows for all 24 holdout chains.
+All 456 token selections matched the FP64 expert sets. All 1,728
+floating measurements passed unchanged limits. The largest fraction
+of any limit was 51.53% for absolute error in FP16 `moe` prefill
+logits in the seed 721 native handoff. Both builds also reproduced
+the 8,808 prior floating measurements from T925–926, T930–931 and
+T933–934 exactly.
+
+For a separate cutoff diagnostic, take the live and reference
+`router_logits_1` passed to `compare_tokens`. Add the corresponding
+rounded or original correction bias after sigmoid. In each of four
+groups of three, sum the highest two scores. Compare the second and
+third group strengths, then the third and fourth expert scores in
+the two winning groups. Both builds agreed on all 912 reconstructed
+group selections across calibration and holdout. The smallest
+holdout gaps were 0.00085526 and 0.00017893 in FP64, 0.00081784 and
+0.00012386 from live FP32 logits. Both live minima occurred at the
+second direct decode in BF16 with seed 722. These are reconstructed
+rankings. The exact expert check uses observed selections. No
+stability guarantee extends to other seeds or trained models.

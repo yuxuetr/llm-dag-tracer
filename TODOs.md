@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P653–P657](#p653p657-design-and-acceptance) — **3/5 tasks complete** (T904–T908).
+[P653–P657](#p653p657-design-and-acceptance) — **4/5 tasks complete** (T904–T908).
 
 [P652](#p652--check-live-qwen2-rotary-views) — **1/1 tasks complete** (T903).
 
@@ -6254,9 +6254,9 @@ the live contract. Preserve public protocols, counts and partial coverage.
 
 ## P656 — Verify the shared decoder path
 
-**Progress** — **0/1 engine tasks complete** (T907). **P1**
+**Progress** — **1/1 engine tasks complete** (T907). **P1**
 
-- [ ] **T907** *(TODO)* T906. Compare Llama and Mistral against the measured contract on both builds. Share the proven checks and exercise residual, angle, rotation, normalization and SDPA substitutions on the original layers.
+- [x] **T907** *(DONE)* T906. Compare Llama and Mistral against the measured contract on both builds. Share the proven checks and exercise residual, angle, rotation, normalization and SDPA substitutions on the original layers. — All 195 substitution and recovery cases and 14 adjacent tests passed per build. [T907](calibration/verification.md#t907-results).
 
 ## P657 — Reconcile full-depth results
 

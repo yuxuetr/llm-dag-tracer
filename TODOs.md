@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P700–P701](#p700p701-design-and-acceptance) — **1/2 tasks complete** (T951–T952).
+[P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
 [P695–P699](#p695p699-design-and-acceptance) — **5/5 tasks complete** (T946–T950).
 
@@ -6843,6 +6843,6 @@ test IDs with T950. Leave public decisions unchanged.
 
 ## P701 — Verify MLA mask dependence
 
-**Progress** — **0/1 engine tasks complete** (T952). **P0**
+**Progress** — **1/1 engine tasks complete** (T952). **P0**
 
-- [ ] **T952** *(TODO)* T951. Challenge all 70 MLA graphs with the same constant-mask control and reconcile both suites, including native and grouped attention.
+- [x] **T952** *(DONE)* T951. Challenge all 70 MLA graphs with the same constant-mask control and reconcile both suites, including native and grouped attention. — Both builds caught all 70 MLA edits and passed 5,805 distinct Python tests. The offline numerical recount covers 336 requests. [T952](calibration/verification.md#t952-results).

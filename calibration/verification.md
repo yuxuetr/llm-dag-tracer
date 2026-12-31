@@ -31869,3 +31869,43 @@ provides 48 scores and 564 other measurements.
 Both initialization paths yield the same bounds independently.
 Reserve seeds 744–746 for T988. Keep the two reference scopes
 and both construction paths separate in the results.
+
+### T988 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3_scaled_'`.
+First check each exact bound, then the next representable
+larger absolute and relative error. Both scopes reject
+missing fields, nonfinite values and wrong measurement
+dtypes. Reject extra fields too. Only adjusted errors are
+subject to the [T987 limits](#t987-results). The ideal
+measurements remain available even far outside those limits.
+
+Both builds passed all 106 selected tests, including
+96 requests, four distance comparisons, four interventions
+and two boundary tests. The first 48 requests reproduced
+the calibration values exactly. With no changes to the
+bounds, all 48 requests on seeds 744–746 also passed.
+The 9,792 field measurements across both reference scopes
+and both seed groups matched exactly between builds.
+To reproduce the following table, repeat T987 with seeds
+744–746. Divide each adjusted error by the input dtype's
+epsilon, then take the maximum per group across all four
+layouts. Each row contains 48 score tensors and 564 other
+observations per reference.
+
+| Construction | Dtype | Score absolute | Score relative L2 | Other absolute | Other relative L2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Direct | BF16 | 0.07200 | 1.34966 | 0.61190 | 0.97254 |
+| Direct | FP16 | 0.06699 | 1.32611 | 0.60279 | 1.03177 |
+| Cast | BF16 | 0.06688 | 1.38770 | 0.57036 | 0.97554 |
+| Cast | FP16 | 0.07231 | 1.59820 | 0.61508 | 1.06576 |
+
+The held-out sparse histories also expose errors against
+the ideal reference. With BF16 cast weights and grid,
+the maximum relative L2 error of the layer-zero scores
+went from 0.00761 on the adjacent high range to 1.018
+with gaps. The logit maximum went from 0.00690 to 0.01255.
+With direct BF16 construction the corresponding sparse
+score error was 0.00755. These are maxima over synthetic
+CPU batches. They do not establish a checkpoint's accuracy
+or the precision of arithmetic inside a fused kernel.

@@ -873,17 +873,24 @@ def check_sdpa_measurement(case: str, dtype: torch.dtype, field: str, row: float
     if row != 0.0:
       raise NumericalConflict(f"{field}: expected exact expert IDs")
     return
+  router = field.endswith((".router_logits_1", ".expert_weights_1"))
+  check_float_measurement(
+    field, row, torch.float32 if router else dtype, sdpa_bounds(case, dtype, field)
+  )
+
+
+def check_float_measurement(
+  field: str, row: float | dict, dtype: torch.dtype, bounds: tuple[float, float] | None
+):
   if not isinstance(row, dict) or row.keys() != {"absolute", "relative", "device", "dtype"}:
     raise ValueError(f"{field}: malformed measurement")
   for key in ("absolute", "relative"):
     value = row[key]
     if type(value) is not float or not math.isfinite(value) or value < 0:
       raise ValueError(f"{field}: invalid {key} error")
-  router = field.endswith((".router_logits_1", ".expert_weights_1"))
-  if row["device"] != "cpu" or row["dtype"] != str(torch.float32 if router else dtype):
+  if row["device"] != "cpu" or row["dtype"] != str(dtype):
     raise NumericalConflict(f"{field}: unexpected measurement device or dtype")
-  absolute, relative = sdpa_bounds(case, dtype, field)
-  if row["absolute"] > absolute or row["relative"] > relative:
+  if bounds is not None and (row["absolute"] > bounds[0] or row["relative"] > bounds[1]):
     raise NumericalConflict(
       f"{field}: absolute error {row['absolute']:.6g}, relative L2 {row['relative']:.6g}"
     )

@@ -3600,26 +3600,82 @@ def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
   return ideal, rounded
 
 
-@pytest.mark.parametrize("offset", [0, 8188, 131062])
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
-def test_llama3_scaled_handoff(offset, dtype, native, monkeypatch):
+LLAMA3_SPARSE = (0, 1, 2, 8188, 8189, 8191, 8192, 8193, 131070, 131071)
+
+
+def check_llama3_measurements(dtype, ideal, rounded):
   import attention_numerics as a
 
-  positions = torch.arange(offset, offset + 10).repeat(2, 1)
-  ideal, rounded = llama3_export_measurements(741, positions, dtype, native, monkeypatch)
   required = a.sdpa_fields("llama3_scaled", (2, 3, 1, 1))
   required.update(f"decode.{step}.sdpa_{i}.scores" for step in (3, 4) for i in range(2))
-  assert ideal.keys() == rounded.keys() == required
+  eps = torch.finfo(dtype).eps
+  # Both T987 construction paths independently gave these bounds.
+  other = {torch.bfloat16: (2 * eps, 4 * eps), torch.float16: (2 * eps, 2 * eps)}[dtype]
+  for scope, rows in (("ideal", ideal), ("rounded", rounded)):
+    if extra := rows.keys() - required:
+      raise NumericalConflict(f"{scope}.{min(extra)}: unexpected measurement")
+    if missing := required - rows.keys():
+      raise ValueError(f"{scope}.{min(missing)}: missing measurement")
+    for field, row in rows.items():
+      score = field.endswith(".scores")
+      bounds = (eps / 4, 4 * eps) if score else other
+      a.check_float_measurement(
+        f"{scope}.{field}",
+        row,
+        torch.float64 if score else dtype,
+        bounds if scope == "rounded" else None,
+      )
+
+
+@pytest.mark.parametrize("dtype,relative", [(torch.bfloat16, 4), (torch.float16, 2)])
+def test_llama3_scaled_limits(dtype, relative, monkeypatch):
+  import math
+
+  positions = torch.tensor(LLAMA3_SPARSE).repeat(2, 1)
+  ideal, rounded = llama3_export_measurements(741, positions, dtype, False, monkeypatch)
+  eps = torch.finfo(dtype).eps
+  for field, absolute, limit in (
+    ("decode.3.sdpa_0.scores", 0.25, 4),
+    ("decode.4.logits", 2, relative),
+  ):
+    at = {**rounded[field], "absolute": absolute * eps, "relative": limit * eps}
+    check_llama3_measurements(dtype, ideal, {**rounded, field: at})
+    for key in ("absolute", "relative"):
+      above = {**at, key: math.nextafter(at[key], math.inf)}
+      with pytest.raises(NumericalConflict, match=field):
+        check_llama3_measurements(dtype, ideal, {**rounded, field: above})
+    for rows in (ideal, rounded):
+      saved = rows.pop(field)
+      with pytest.raises(ValueError, match=f"{field}: missing") as error:
+        check_llama3_measurements(dtype, ideal, rounded)
+      assert not isinstance(error.value, NumericalConflict)
+      rows[field] = {**saved, "relative": math.nan}
+      with pytest.raises(ValueError, match=f"{field}: invalid"):
+        check_llama3_measurements(dtype, ideal, rounded)
+      rows[field] = {**saved, "dtype": "torch.float32"}
+      with pytest.raises(NumericalConflict, match=field):
+        check_llama3_measurements(dtype, ideal, rounded)
+      rows[field] = saved
+  with pytest.raises(NumericalConflict, match="unexpected"):
+    check_llama3_measurements(dtype, ideal, {**rounded, "extra": {}})
+  check_llama3_measurements(dtype, ideal, rounded)
+
+
+@pytest.mark.parametrize("seed", range(741, 747))
+@pytest.mark.parametrize("offset", [0, 8188, 131062, "sparse"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+def test_llama3_scaled_handoff(seed, offset, dtype, native, monkeypatch):
+  row = LLAMA3_SPARSE if offset == "sparse" else range(offset, offset + 10)
+  positions = torch.tensor(row).repeat(2, 1)
+  ideal, rounded = llama3_export_measurements(seed, positions, dtype, native, monkeypatch)
+  check_llama3_measurements(dtype, ideal, rounded)
   for stage in ("decode.3", "decode.4"):
     assert ideal[f"{stage}.sdpa_0.value"] == rounded[f"{stage}.sdpa_0.value"]
     if offset and not native:
       for role in ("query", "key"):
         field = f"{stage}.sdpa_0.{role}"
         assert rounded[field]["relative"] < ideal[field]["relative"]
-
-
-LLAMA3_SPARSE = (0, 1, 2, 8188, 8189, 8191, 8192, 8193, 131070, 131071)
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])

@@ -5,8 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P764–P768](#p764p768-design-and-acceptance) — **4/5 tasks complete** (T1015–T1019).
 
-[P769](#p769--honor-the-explicit-v32-mlp-schedule) — **0/1 tasks complete** (T1020, before T1019).
-
+[P769](#p769--honor-the-explicit-v32-mlp-schedule) — **1/1 tasks complete** (T1020, before T1019).
 
 [P758–P762](#p758p762-design-and-acceptance) — **5/5 tasks complete** (T1009–T1013).
 
@@ -7747,6 +7746,6 @@ with the two physical masks, states and logits. Exercise both
 overrides and an agreeing schedule with synthetic parameters.
 Reject missing or invalid schedules and changed assignments.
 
-**Progress** — **0/1 engine tasks complete** (T1020). **P0**
+**Progress** — **1/1 engine tasks complete** (T1020). **P0**
 
-- [ ] **T1020** *(TODO)* T1018. Verify explicit V3.2 dense and sparse schedules in eager replay, separating expert routing from key selection. Repeat the affected regressions before T1019.
+- [x] **T1020** *(DONE)* T1018. Verify explicit V3.2 dense and sparse schedules in eager replay, separating expert routing from key selection. Repeat the affected regressions before T1019. — All 32 checks passed on both builds, including both conflicting schedules. [T1020](calibration/verification.md#t1020-results).

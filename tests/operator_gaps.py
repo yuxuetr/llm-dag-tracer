@@ -535,6 +535,43 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   skip = None
   projections = {}
   angles = {}
+  producers = {}
+
+  def rotary_sum(owner, args):
+    error = f"wrong rotary operands at {owner}"
+
+    def inputs(tensor, op):
+      actual, operands = producers.pop(tensor, (None, ()))
+      if actual != op:
+        raise ValueError(error)
+      return operands
+
+    head, cos = inputs(args[0], "aten.mul.Tensor")
+    rotated, sin = inputs(args[1], "aten.mul.Tensor")
+    for table, expected in ((cos, "aten.cos.default"), (sin, "aten.sin.default")):
+      base = getattr(table, "_base", None)
+      if base is None or angles.get(base) != expected or not _same_layout(table, base.unsqueeze(1)):
+        raise ValueError(f"wrong rotary table at {owner} for {expected}")
+
+    for key in (owner + ".q_proj", owner + ".k_proj"):
+      if key in projections and head._base is projections[key]:
+        projection = projections.pop(key)
+        width = model.get_submodule(owner.partition(".")[2]).head_dim
+        heads = projection.unflatten(-1, (-1, width)).transpose(1, 2)
+        if not _same_layout(head, heads):
+          raise ValueError(f"wrong rotary head layout at {key}")
+        break
+    else:
+      raise ValueError(error)
+
+    # Follow the actual sum back through cat(-second, first), including storage offsets.
+    parts, axis = inputs(rotated, "aten.cat.default")
+    if axis != -1 or len(parts) != 2:
+      raise ValueError(error)
+    (second,) = inputs(parts[0], "aten.neg.default")
+    for part, expected in zip((parts[1], second), heads.chunk(2, dim=-1), strict=True):
+      if part._base is not projection or not _same_layout(part, expected):
+        raise ValueError(f"wrong rotary half at {key}")
 
   def qwen2_operands(owner, op, args, result):
     """Check producers on the original Qwen2 path, including layers absent from the trace."""
@@ -547,31 +584,13 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in angles:
         # Scaling and the optional cast to the request dtype preserve the table's role.
         angles[result] = angles.pop(args[0])
-    elif owner.endswith(".self_attn") and op == "aten.mul.Tensor":
-      # The direct Q/K view consumes cosine. The concatenated half rotation consumes sine.
-      if args[0] is projections.pop(owner + ".rotated", None):
-        expected = "aten.sin.default"
-      else:
-        for key in (owner + ".q_proj", owner + ".k_proj"):
-          if key in projections and args[0]._base is projections[key]:
-            projection = projections.pop(key)
-            width = model.get_submodule(owner.partition(".")[2]).head_dim
-            heads = projection.unflatten(-1, (-1, width)).transpose(1, 2)
-            if not _same_layout(args[0], heads):
-              raise ValueError(f"wrong rotary head layout at {key}")
-            break
-        else:
-          raise ValueError(f"wrong rotary input at {owner}")
-        expected = "aten.cos.default"
-      table = getattr(args[1], "_base", None)
-      if (
-        table is None
-        or angles.get(table) != expected
-        or not _same_layout(args[1], table.unsqueeze(1))
+    elif owner.endswith(".self_attn"):
+      if op == "aten.add.Tensor":
+        rotary_sum(owner, args)
+      elif op in ("aten.mul.Tensor", "aten.neg.default") or (
+        op == "aten.cat.default" and args[1:] == (-1,)
       ):
-        raise ValueError(f"wrong rotary table at {owner} for {expected}")
-    elif owner.endswith(".self_attn") and op == "aten.cat.default" and args[1:] == (-1,):
-      projections[owner + ".rotated"] = result
+        producers[result] = op, args
     elif op == "aten.add.Tensor" and owner.rpartition(".")[0].endswith(".model.layers"):
       # The first join consumes attention. Its result becomes the skip for the MLP.
       branch = projections.pop(owner + ".self_attn.o_proj", None)

@@ -28912,3 +28912,22 @@ and were not rerun for this final layout check.
 3. Keep the [open fields](#t902-results) separate from this work.
    Reassess opaque costs with independent kernel evidence and
    revisit checkpoint or position fields when pinned evidence changes.
+
+### T904 results
+
+With Torch 2.15.0, Transformers 5.26.0 and the 5.28.0.dev0
+checkout at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`,
+the four substitutions in [the plan](../TODOs.md#p653p657-design-and-acceptance)
+each preserved the product breakdown on all three families in both
+modes. These are 24 synthetic cases per build.
+
+For Qwen2, follow each add back to the actual cosine and sine
+products. Check the concatenation order, negation and both views
+against the original projection split at half the head width.
+A repeated product, an exchanged or repeated half, a misplaced
+negative, a detached slice and a slice from a different projection
+all passed before this change. Both builds now reject all 12 edits
+in the second layer and reproduce the clean results after restoration.
+All 32 `full_qwen2` cases in `tests/test_verification_matrix.py`
+passed, along with Ruff and focused Pyright. These are meta tensor
+provenance checks. No numeric agreement is inferred.

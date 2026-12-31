@@ -3389,3 +3389,41 @@ def test_full_qwen2_rotary_layout(capture, mode, site):  # noqa: F811
     matrix.expanded_products(model, graph)
   hook.remove()
   assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["offset", "sign", "order", "missing", "sum", "other"])
+def test_full_qwen2_rotation(capture, mode, site, monkeypatch):  # noqa: F811
+  import torch
+  from transformers.models.qwen2 import modeling_qwen2 as backend
+
+  from llm_dag_tracer import trace_model
+
+  model = matrix.full_model(dict(json.loads(capture[0]), num_key_value_heads=4))
+  graph = trace_model(model.config, mode=mode, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  original = backend.apply_rotary_pos_emb
+  calls = 0
+
+  def edit(q, k, cos, sin):
+    nonlocal calls
+    calls += 1
+    if calls % 2 or q.shape[-2] != graph.trace.seq_len:
+      return original(q, k, cos, sin)
+    cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
+    # Keep two products and one negation per head, even for the unused term.
+    a, b = (k if site == "other" else q).chunk(2, dim=-1)
+    if site == "offset":
+      a = b
+    if site == "missing":
+      a = a.detach()
+    halves = (a, -b) if site == "order" else (-a, b) if site == "sign" else (-b, a)
+    direct = q * cos
+    rotated = torch.cat(halves, dim=-1) * sin
+    return direct + (direct if site == "sum" else rotated), k * cos + backend.rotate_half(k) * sin
+
+  with monkeypatch.context() as patch:
+    patch.setattr(backend, "apply_rotary_pos_emb", edit)
+    with pytest.raises(ValueError, match=r"rotary.*layers\.1"):
+      matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean

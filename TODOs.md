@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P672](#p672--verify-the-softmax-input) — **0/1 tasks complete** (T923).
+[P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
 [P670–P671](#p670p671-design-and-acceptance) — **2/2 tasks complete** (T921–T922).
 
@@ -6455,7 +6455,7 @@ T916 rule. Freeze before evaluating the additional observations on
 
 ## P672 — Verify the softmax input
 
-**Progress** — **0/1 engine tasks complete** (T923). **P0**
+**Progress** — **1/1 engine tasks complete** (T923). **P0**
 
 The [T922 probe](calibration/verification.md#t922-results) missed a
 doubled attention scale at every BF16 stage in three families.
@@ -6466,4 +6466,4 @@ full-prefix visibility pattern. Ignore padded queries and require
 zero probability for forbidden keys on valid rows. Keep the original
 FP64 limits and restrict this exact operation check to the measured path.
 
-- [ ] **T923** *(TODO)* T922. Detect changed scaling and leaked padding, distinguish missing and duplicate softmax calls, then repeat clean cases on both builds. Preserve the T919 reports and prior regression controls.
+- [x] **T923** *(DONE)* T922. Detect changed scaling and leaked padding, distinguish missing and duplicate softmax calls, then repeat clean cases on both builds. Preserve the T919 reports and prior regression controls. — Both builds detected all 252 scale edits, restored 42 clean chains and passed all 453 attention tests. [T923](calibration/verification.md#t923-results).

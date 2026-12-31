@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P714](#p714--verify-live-rotary-angles) — **0/1 tasks complete** (T965).
+[P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
 [P713](#p713--extend-per-row-mask-checks-to-unpadded-exports) — **1/1 tasks complete** (T964).
 
@@ -7007,6 +7007,6 @@ by the default inverse frequencies rounded to the fixture dtype.
 Use the fixed fixture widths and base independently of the graph.
 Retain Q/K checks and the existing numerical limits.
 
-**Progress** — **0/1 engine tasks complete** (T965). **P0**
+**Progress** — **1/1 engine tasks complete** (T965). **P0**
 
-- [ ] **T965** *(TODO)* T964. Verify the angles for both rows at every decode step, detect double steps and missing or wrong phase evidence, then reconcile the two builds.
+- [x] **T965** *(DONE)* T964. Verify the angles for both rows at every decode step, detect double steps and missing or wrong phase evidence, then reconcile the two builds. — Both builds caught 88 double-step row faults, matched all 112 graphs and passed 5,910 distinct Python tests. [T965](calibration/verification.md#t965-results).

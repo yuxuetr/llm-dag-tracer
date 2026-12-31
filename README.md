@@ -245,6 +245,10 @@ The [combined width check](calibration/verification.md#t1008-results)
 requires integer `qk_head_dim` values of 192 on the resolved V3
 configuration and each attention layer. Transformers uses
 `head_dim` for the 64 rotary channels in this configuration.
+The [layer checks](calibration/verification.md#t1014-results)
+also distinguish integer dimensions, ranks and V3.2 index
+settings from equal floats. A direct query projection must
+explicitly declare its absent rank.
 The [DeepSeek MLA check](calibration/verification.md#t966-results)
 derives the attention score scale from this full width and the YaRN
 all-dimension gain. It checks each original layer and its exported

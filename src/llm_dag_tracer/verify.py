@@ -4993,19 +4993,20 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
     if indexed:
       indexer = getattr(attn, "indexer", None)
       selector = getattr(indexer, "selector", indexer)
-      if (
-        indexer is None
-        or selector is None
-        or indexer.layer_idx != i
-        or indexer.q_lora_rank != cfg.q_lora_rank
-        or indexer.qk_rope_head_dim != cfg.qk_rope_head_dim
-        or indexer.head_dim != cfg.index_head_dim
-        or indexer.n_heads != cfg.index_n_heads
-        or selector.n_heads != cfg.index_n_heads
-        or selector.index_topk != cfg.index_topk
-        or getattr(selector, "softmax_scale", None) != cfg.index_head_dim**-0.5
+      for module, key, expected in (
+        (indexer, "layer_idx", i),
+        (indexer, "q_lora_rank", cfg.q_lora_rank),
+        (indexer, "qk_rope_head_dim", cfg.qk_rope_head_dim),
+        (indexer, "head_dim", cfg.index_head_dim),
+        (indexer, "n_heads", cfg.index_n_heads),
+        (selector, "n_heads", cfg.index_n_heads),
+        (selector, "index_topk", cfg.index_topk),
       ):
-        raise ValueError(f"layer {i}: wrong indexer layout or owner")
+        if not _same_value(expected, getattr(module, key, ...), ""):
+          path = "indexer" if module is indexer else "indexer.selector"
+          raise ValueError(f"layer {i}: wrong {path}.{key}")
+      if getattr(selector, "softmax_scale", None) != cfg.index_head_dim**-0.5:
+        raise ValueError(f"layer {i}: wrong indexer softmax_scale")
     if mla:
       if not _same_value(width, getattr(attn, "qk_head_dim", None), ""):
         raise ValueError(f"layer {i}: wrong MLA qk_head_dim")
@@ -5018,7 +5019,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
         "q_lora_rank",
         "kv_lora_rank",
       ):
-        if getattr(attn, key) != getattr(cfg, key):
+        # Direct Q has a declared None rank. A missing field cannot confirm it.
+        if not _same_value(getattr(cfg, key), getattr(attn, key, ...), ""):
           raise ValueError(f"layer {i}: wrong {key}")
     elif attn.head_dim != width:
       raise ValueError(f"layer {i}: wrong head_dim")

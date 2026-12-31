@@ -2027,6 +2027,50 @@ def test_mla_interleaved_grid(family, rank, mode):
   assert ir.model_dump_json() == original
 
 
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "family,rank",
+  [
+    ("deepseek_v2", None),
+    ("deepseek_v2", 8),
+    ("deepseek_v3", None),
+    ("deepseek_v3", 8),
+    ("deepseek_v32", 8),
+  ],
+)
+def test_mla_layer_dimensions(family, rank, mode, monkeypatch):
+  from llm_dag_tracer import verify
+
+  model = mla_model(family, rank)
+  ir, _ = mla_graph(model, mode)
+  attn = model.model.layers[1].self_attn
+  fields = [
+    (attn, key, key)
+    for key in ("qk_rope_head_dim", "qk_nope_head_dim", "v_head_dim", "q_lora_rank", "kv_lora_rank")
+  ]
+  if family == "deepseek_v32":
+    indexer = attn.indexer
+    selector = getattr(indexer, "selector", indexer)
+    for key in ("layer_idx", "q_lora_rank", "qk_rope_head_dim", "head_dim", "n_heads"):
+      fields.append((indexer, key, f"indexer.{key}"))
+    if selector is not indexer:
+      fields.append((selector, "n_heads", "selector.n_heads"))
+    fields.append((selector, "index_topk", "index_topk"))
+
+  for owner, name, label in fields:
+    value = getattr(owner, name)
+    # A direct Q projection has an explicit None rank. Absence is different.
+    for bad in (None, 8 if value is None else float(value)):
+      with monkeypatch.context() as patch:
+        if bad is None:
+          patch.delattr(owner, name)
+        else:
+          patch.setattr(owner, name, bad)
+        with pytest.raises(ValueError, match=f"layer 1: wrong .*{label}"):
+          verify.attention_geometry(model, ir)
+  assert verify.attention_geometry(model, ir) == "mla"
+
+
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
 def test_mla_combined_width(family, mode, monkeypatch):

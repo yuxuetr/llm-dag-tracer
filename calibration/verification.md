@@ -32833,3 +32833,26 @@ the batch and repeat. Copying the first row to both rows,
 swapping masks or selecting a pad fails the corresponding
 check. The synthetic repetitions do not measure a full
 prefill or the arithmetic cost of sparse kernels.
+
+### T1014 results
+
+In both [T946 environments](#t946-results) run
+`python tests/check_warnings.py -q tests/test_semantics.py -k 'mla_layer_dimensions or mla_combined_width or mla_score_scale'`.
+The ten new cases failed on missing fields. All 28 now pass.
+
+Before the fix, prepare `mla_model(family, 8)` and a round-tripped
+decode graph with `mla_graph`. On the second attention layer
+replace each of the two Q/K block widths, value width and two
+ranks with its floating equivalent in isolation. On V3.2 repeat
+with indexer layer ID, query rank, rotary width, head width, head
+count and selection budget. Both builds returned `mla` for all
+21 edits. On the corresponding tiny CPU eager model, a four-token
+input succeeded until the rotary width changed from 8 to 8.0.
+All three families then raised a split-size TypeError.
+
+Both verifiers now reject all 21 edits with the layer and field
+and accept the restored models. Test both direct and low-rank
+queries in prefill and decode. Preserve an explicit null rank on
+direct projections and reject a missing attribute. Also cover
+the separate selector head count in the source build. No graph
+or evidence format changed.

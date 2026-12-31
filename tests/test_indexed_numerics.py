@@ -1,5 +1,6 @@
 """Synthetic V3.2 decoder checks against independent FP64 prefixes."""
 
+import math
 from contextlib import ExitStack, contextmanager
 
 import attention_numerics as a
@@ -42,15 +43,19 @@ def observe_index(model):
       yield scores, columns
 
 
-def check_selection(name, actual, selected, scores, visible, budget):
-  if actual is None or selected is None:
-    raise ValueError(f"{name}: missing selection")
+def check_scores(name, actual, scores):
   if (
     actual.dtype != torch.float32
     or actual.shape != scores.shape
     or not torch.allclose(actual.double(), scores, atol=2e-6, rtol=2e-5)
   ):
     raise NumericalConflict(f"{name}.scores")
+
+
+def check_selection(name, actual, selected, scores, visible, budget):
+  if actual is None or selected is None:
+    raise ValueError(f"{name}: missing selection")
+  check_scores(name, actual, scores)
   expected = torch.arange(visible.size(-1)).expand_as(visible).masked_fill(~visible, -1)
   expected = expected.sort(descending=True).values
   expected = torch.nn.functional.pad(expected, (0, budget - expected.size(-1)), value=-1)
@@ -102,13 +107,17 @@ def test_sparse_indexer(pinned_yarn, seed, monkeypatch):
     a.indexed_selection(layer.self_attn, weights.config, x, pos, mask)
 
 
-def check_outputs(stage, observed, expected, mask):
-  for name in (*a.cache_states(expected), "logits", "probabilities_0", "probabilities_1"):
+def check_outputs(stage, observed, expected, mask, *, export=False):
+  probabilities = () if export else ("probabilities_0", "probabilities_1")
+  for name in (*a.cache_states(expected), "logits", *probabilities):
     field = f"{stage}.{name}"
     actual = observed.get(name)
     if name.startswith("indexer_"):
       # Unlike the MLA states, compact keys occupy a contiguous prefix of each row.
       a.compare(field, actual, expected[name])
+      for row, length in enumerate(mask.sum(1).tolist()):
+        if actual[row, length:].count_nonzero():
+          raise NumericalConflict(f"{field}: nonzero unused index slots")
     else:
       a.compare_tokens(field, actual, expected[name], mask, torch.float32)
     if name.startswith("probabilities_"):
@@ -181,3 +190,133 @@ def test_sparse_prefix(pinned_yarn, budget, seed, monkeypatch):
     with pytest.raises(ValueError, match=name):
       check_outputs("final", {**observed, name: None}, expected, mask)
   check_outputs("final", observed, expected, mask)
+
+
+class IndexAttention(a.ExportAttention):
+  """Observe compact keys at the two supported V3.2 scoring operators."""
+
+  def __init__(self):
+    super().__init__()
+    self.keys = []
+    self.scores = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    out = super().__torch_function__(func, types, args, kwargs)
+    aten = torch.ops.aten
+    if func is aten.matmul.default and args[0].size(-1) == 128 and not a.is_fake(out):
+      self.keys.append(args[1].squeeze(1).transpose(-1, -2).clone())
+    if func is aten.einsum.default and args[0] == "bqhd,bkd->bqhk" and not a.is_fake(out):
+      self.keys.append(args[1][1].clone())
+    if func is aten.topk.default and not a.is_fake(args[0]):
+      self.scores.append(args[0].clone())
+    return out
+
+  def check_step(self, stage, history, results, expected, mask):
+    if len(self.keys) != 2 or len(self.scores) != 2:
+      raise ValueError(f"{stage}: missing or repeated index reads")
+    states = {
+      name: results[f"present_{name}"]
+      for name in a.cache_states(expected)
+      if f"present_{name}" in results
+    }
+    check_outputs(stage, {**states, "logits": results.get("logits")}, expected, mask, export=True)
+    self.errors(stage, expected, mask, torch.float32, 2, gain=1 + 0.1 * math.log(40))
+    self.check_cache(stage, history, results)
+    for i, read in enumerate(self.keys):
+      name = f"indexer_{i}"
+      check_scores(f"{stage}.{name}", self.scores[i], expected[f"index_scores_{i}"])
+      if read.dtype != torch.float32 or not torch.equal(read, states[name]):
+        raise NumericalConflict(f"{stage}.{name}: wrong index read")
+      for row, length in enumerate(mask[:, :-1].sum(1).tolist()):
+        if not torch.equal(read[row, :length], history[name][row, :length]):
+          raise NumericalConflict(f"{stage}.{name}: changed compact history")
+    return states
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize(
+  "budget,case", [(3, "mla_sparse_yarn_wide"), (2048, "mla_index_yarn_wide")]
+)
+@pytest.mark.parametrize("seed", [789, 790])
+@torch.no_grad()
+def test_sparse_export(pinned_yarn, budget, case, seed, monkeypatch):
+  model, weights, ids, grid, pos, mask = sparse_inputs(pinned_yarn, seed, budget)
+  use_rounded_phases(monkeypatch, grid)
+  cache = a.ObservedCache(model.config)
+  history = {}
+  start = 0
+  for end in (3, 5, 8):
+    prefix = mask[:, :end].contiguous()
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], start)
+    history, _ = eager_step(
+      model, cache, history, ids[:, start:end], pos[:, start:end], prefix, expected
+    )
+    start = end
+
+  for end in (9, 10):
+    stage = f"decode.{end - 8}"
+    prefix = mask[:, :end].contiguous()
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
+    prepared = a.prepare_export(case, model, stage, 2, 3, end - 1)
+    torch.testing.assert_close(
+      prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq"), grid, rtol=0, atol=0
+    )
+    inputs = {
+      "input_ids": ids[:, end - 1 : end],
+      "attention_mask": prefix,
+      "position_ids": pos[:, end - 1 : end],
+      **{f"past_{k}": v for k, v in history.items()},
+    }
+    with IndexAttention() as attention:
+      outputs = a.replay_program(prepared, inputs, stage, 128)
+    results = dict(zip(prepared.output_names, outputs, strict=True))
+    assert len(results) == len(outputs) == 7
+    present = attention.check_step(stage, history, results, expected, prefix)
+    if end == 9:
+      history = present
+
+  def check(values=results):
+    attention.check_step(stage, history, values, expected, prefix)
+
+  for name in history:
+    port = f"present_{name}"
+    with pytest.raises(ValueError, match=name):
+      check({k: v for k, v in results.items() if k != port})
+    with pytest.raises(NumericalConflict, match=name):
+      check({**results, port: results[port].flip(0)})
+  read = attention.keys[-1]
+  read[0, -1, 0] = 1e-8
+  with pytest.raises(NumericalConflict, match="indexer_1.*unused"):
+    check({**results, "present_indexer_1": read})
+  read[0, -1, 0] = 0
+  old = history["indexer_1"]
+  history["indexer_1"] = old.flip(0)
+  with pytest.raises(NumericalConflict, match="indexer_1.*history"):
+    check()
+  history["indexer_1"] = old
+  read = attention.keys.pop()
+  with pytest.raises(ValueError, match="index reads"):
+    check()
+  attention.keys.append(read.flip(0))
+  with pytest.raises(NumericalConflict, match="indexer_1"):
+    check()
+  attention.keys[-1] = read
+  args, options, result = attention.calls[1]
+  attention.calls[1] = ((*args[:3], ~args[3]), options, result)
+  with pytest.raises(NumericalConflict, match="sdpa_1.mask"):
+    check()
+  attention.calls[1] = (args, options, result)
+  check()
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_sparse_export_settings(pinned_yarn, monkeypatch):
+  model, *_ = sparse_inputs(pinned_yarn, 789, 3)
+  for name in ("index_topk", "index_n_heads", "index_head_dim"):
+    for bad in (None, float(getattr(model.config, name))):
+      with monkeypatch.context() as patch:
+        patch.setitem(vars(model.config), name, bad)
+        with pytest.raises(ValueError, match=f"decode.{name}"):
+          a.prepare_export("mla_sparse_yarn_wide", model, "decode", 2, 3, 8)
+  a.prepare_export("mla_sparse_yarn_wide", model, "decode", 2, 3, 8)

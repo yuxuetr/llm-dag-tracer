@@ -23,6 +23,7 @@ from llm_dag_tracer.meta_loader import prepare_meta_model
 
 PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
+INDEX_BUDGETS = {"mla_sparse_yarn_wide": 3, "mla_index_yarn_wide": 2048}
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 DECODER_CASES = (
   "llama",
@@ -58,7 +59,7 @@ SDPA_LIMITS = {
 
 def config(case: str):
   base, yarn, variant = case.partition("_yarn")
-  if yarn:
+  if yarn and case not in INDEX_BUDGETS:
     if base not in ("mla_complex", "mla_rank_pairs") or variant not in (
       "",
       "_rotary",
@@ -91,6 +92,16 @@ def config(case: str):
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
     )
+  elif case in INDEX_BUDGETS:
+    options = {
+      "num_key_value_heads": 4,
+      "kv_lora_rank": 12,
+      "first_k_dense_replace": 2,
+      "index_n_heads": 64,
+      "index_head_dim": 128,
+      "index_topk": INDEX_BUDGETS[case],
+    }
+    case = "deepseek_v32"
   elif case in (*DENSE_MLA, *ROUTED_MLA):
     routed = case in ROUTED_MLA
     options = {
@@ -1013,14 +1024,21 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
     bins = 64 if case == "llama3_scaled" else 4
     if case.endswith("_yarn_wide"):
       bins = 32
-      for name, size in (
+      sizes = (
         ("q_lora_rank", 20),
         ("kv_lora_rank", 12),
         ("qk_head_dim", 192),
         ("qk_nope_head_dim", 128),
         ("qk_rope_head_dim", 64),
         ("v_head_dim", 128),
-      ):
+      )
+      if case in INDEX_BUDGETS:
+        sizes += (
+          ("index_n_heads", 64),
+          ("index_head_dim", 128),
+          ("index_topk", INDEX_BUDGETS[case]),
+        )
+      for name, size in sizes:
         for cfg in (model.config, live.config):
           value = getattr(cfg, name, None)
           if value is None:

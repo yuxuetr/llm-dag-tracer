@@ -32989,3 +32989,34 @@ the nonzero probability support exactly on valid queries.
 Changing or dropping any of the nine final tensors failed and
 restoring the originals passed. Both feed-forward layers are
 dense. This short control does not exercise 2048-slot eviction.
+
+### T1017 results
+
+Both builds originally rejected the two V3.2 fixture names.
+Run the T1015 files with
+`-k 'sparse or yarn_wide_preparation or yarn_wide_export and not precision and not limits'`.
+All 23 cases passed on both builds, including V2/V3 controls.
+Ruff and targeted Pyright passed.
+
+Check the independent meta dimensions, index budget, grid
+and SDPA backend. For both seeds and budgets in T1016,
+hand the six eager tensors at length eight to a real exported
+program. Use its six outputs unmodified in the next exported
+program. Both programs use different example tokens, masks
+and state values during export. Check all eight steps per
+build against fresh FP64 prefixes, including the pre-selection
+scores, exact SDPA masks, Q/K/V, context, logits and returned
+states. The locked build reads compact keys via a transposed
+operand of matmul. The source build uses the second operand
+of einsum. In both cases check the complete operand against
+the returned index state and compare its occupied history
+exactly to the previous step. MLA cache handoff is exact even
+for padded slots, whose numerical values are excluded from
+the independent comparison.
+
+Dropping or swapping any state, losing or changing a key read,
+changing occupied history, inverting the mask or changing an
+index setting failed. A 1e-8 write to an unused slot originally
+passed the numerical tolerance. Unoccupied slots must now be
+exactly zero. Restored observations passed. This checks the
+visible operator boundaries on CPU.

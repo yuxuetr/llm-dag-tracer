@@ -32134,3 +32134,40 @@ and 25. A small output error alone can miss much larger
 changes to scores. The tests use two-layer synthetic CPU
 models and reconstruct the scores outside SDPA. They cannot
 establish a checkpoint's long-context accuracy.
+
+### T996 results
+
+At T994, change one entry in `past_kv_latent_1` at batch
+row 1, head 0, slot 0, channel 0 by one floating-point
+step toward positive infinity. Use direct construction,
+seed 751 and the [T992 sparse layout](#t992-results).
+Restore the past in the returned cache. Both builds
+accepted the change within the existing error bounds.
+The table counts elements changed in the non-rotary key
+and value at that slot across all four heads.
+
+| Fixture | Dtype | Changed key elements | Changed value elements |
+| --- | --- | ---: | ---: |
+| V2 | BF16 | 12 / 24 | 18 / 40 |
+| V2 | FP16 | 13 / 24 | 18 / 40 |
+| V3 | BF16 | 10 / 24 | 20 / 40 |
+| V3 | FP16 | 11 / 24 | 23 / 40 |
+
+In both builds these MLA fixtures have one 4D linear
+input per layer before SDPA. For decode lengths 9 and
+10 the inputs have shape [2, 1, length, 12] and the
+weights have shape [64, 12]. Check the actual read before
+projection. Its prefix must equal the retained latent and
+its full value must equal the returned cache. Expansion
+across heads is permissible only for the shared rotary key.
+This observation is specific to the two-layer CPU fixtures.
+
+Run the attention file with `-k 'mixed_scaled'`. The 16
+new one-step changes cover both layers, dtypes, construction
+paths and model families. All fail at the affected projection
+input. Six routed controls cover missing, extra, reordered,
+retyped and replicated observations and an edited new token.
+All 52 tests passed per build including the T993 controls.
+The 330 tests matching `sdpa_precision and (mla or moe)`
+also passed. The 336-request numerical report reproduced
+T957 byte for byte. No measurement threshold changed.

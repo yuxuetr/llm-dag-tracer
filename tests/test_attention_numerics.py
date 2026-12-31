@@ -3963,34 +3963,49 @@ def test_mla_yarn_scaled_fault(case, fault, monkeypatch):
   scaled_export_measurements(case, 751, positions, torch.float16, True, monkeypatch)
 
 
-@pytest.mark.parametrize("case", ["llama3_scaled", "mla_complex_yarn", "mla_rank_pairs_yarn"])
+@pytest.mark.parametrize(
+  "case,role",
+  [("llama3_scaled", "key")]
+  + [
+    (case, role)
+    for case in ("mla_complex_yarn", "mla_rank_pairs_yarn")
+    for role in ("k_rope", "kv_latent")
+  ],
+)
 @pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("layer", [0, 1])
 @torch.no_grad()
-def test_mixed_scaled_history(case, native, dtype, layer, monkeypatch):
+def test_mixed_scaled_history(case, role, native, dtype, layer, monkeypatch):
   import attention_numerics as a
 
   llama = case == "llama3_scaled"
   positions = torch.tensor(LLAMA3_SPARSE if llama else YARN_SPARSE).repeat(2, 1)
-  donor, weights, ids, _ = scaled_precision_fixture(case, 751, dtype, not native)
-  _, other = a.eager_prefix(
-    donor, weights, ids, torch.ones_like(ids), positions, (3, 2, 3), dtype=dtype
-  )
-  name = f"key_{layer}" if llama else f"k_rope_{layer}"
+  name = f"{role}_{layer}"
+  ids = other = None
+  if role != "kv_latent":
+    donor, weights, ids, _ = scaled_precision_fixture(case, 751, dtype, not native)
+    _, other = a.eager_prefix(
+      donor, weights, ids, torch.ones_like(ids), positions, (3, 2, 3), dtype=dtype
+    )
   replay = a.replay_program
 
   def exchange(prepared, inputs, stage, vocab):
     if stage != "decode.3":
       return replay(prepared, inputs, stage, vocab)
     original = inputs[f"past_{name}"]
-    assert torch.equal(inputs["input_ids"], ids[:, 8:9])
-    assert original.shape == other[name].shape and original.dtype == other[name].dtype
     changed = original.clone()
-    changed[1] = other[name][1]
+    if role == "kv_latent":
+      value = changed[1, 0, 0, 0]
+      value.copy_(torch.nextafter(value, torch.full_like(value, torch.inf)))
+    else:
+      assert ids is not None and other is not None
+      assert torch.equal(inputs["input_ids"], ids[:, 8:9])
+      assert original.shape == other[name].shape and original.dtype == other[name].dtype
+      changed[1] = other[name][1]
     assert not torch.equal(original, changed)
     outputs = replay(prepared, {**inputs, f"past_{name}": changed}, stage, vocab)
-    # Hide the swap in the returned history. Only the SDPA read exposes it exactly.
+    # Restore the returned history so only an exact read check exposes the change.
     restored = list(outputs)
     index = prepared.output_names.index(f"present_{name}")
     restored[index] = restored[index].clone()
@@ -3999,8 +4014,8 @@ def test_mixed_scaled_history(case, native, dtype, layer, monkeypatch):
 
   with monkeypatch.context() as patch:
     patch.setattr(a, "replay_program", exchange)
-    role = "key" if llama else "key_rope"
-    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_{layer}.{role}: changed history"):
+    port = "key_rope" if role == "k_rope" else role
+    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_{layer}.{port}: changed history"):
       scaled_export_measurements(case, 751, positions, dtype, native, patch)
   scaled_export_measurements(case, 751, positions, dtype, native, monkeypatch)
 
@@ -4053,6 +4068,49 @@ def test_mla_yarn_scaled_precision(case, offset, seed, dtype, native, monkeypatc
       for role in ("query_rope", "key_rope"):
         field = f"{stage}.sdpa_0.{role}"
         assert rounded[field]["relative"] < ideal[field]["relative"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "extra", "order", "dtype", "heads", "new"])
+def test_mixed_scaled_latent_read(fault, monkeypatch):
+  import attention_numerics as a
+
+  check = a.ExportAttention.check_cache
+
+  def edit(self, stage, history, results):
+    if stage == "decode.4":
+      reads = self.latent_reads
+      layer, value = reads[1]
+      if fault == "missing":
+        reads.pop()
+      elif fault == "extra":
+        reads.append(reads[1])
+      elif fault == "order":
+        reads.reverse()
+      elif fault == "dtype":
+        reads[1] = (layer, value.float())
+      elif fault == "heads":
+        reads[1] = (layer, value.expand(-1, 4, -1, -1))
+      else:
+        value[1, 0, -1, 0] += 1
+    check(self, stage, history, results)
+
+  def run():
+    return a.check_export("moe", 3, (2, 3, 1, 1), seed=717, dtype=torch.bfloat16)
+
+  message = {
+    "missing": "missing latent read",
+    "extra": "unexpected latent reads",
+    "order": "unexpected latent reads",
+    "dtype": "sdpa_1.kv_latent: wrong dtype",
+    "heads": "sdpa_1.kv_latent: wrong shape",
+    "new": "present_kv_latent_1: wrong cache",
+  }[fault]
+  with monkeypatch.context() as patch:
+    patch.setattr(a.ExportAttention, "check_cache", edit)
+    with pytest.raises(ValueError, match=f"decode.4.*{message}") as error:
+      run()
+    assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  run()
 
 
 @pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)

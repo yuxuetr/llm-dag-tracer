@@ -748,10 +748,14 @@ class ExportAttention(TorchFunctionMode):
   def __init__(self):
     super().__init__()
     self.calls = []
+    self.latent_reads = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     options = kwargs or {}
     result = func(*args, **options)
+    if func is torch.ops.aten.linear.default and args[0].ndim == 4 and not is_fake(args[0]):
+      # These MLA fixtures project one [batch, 1, tokens, rank] cache before each SDPA.
+      self.latent_reads.append((len(self.calls), args[0].clone()))
     if func is torch.ops.aten.scaled_dot_product_attention.default and not is_fake(args[0]):
       self.calls.append((args, options, result))
     return result
@@ -810,21 +814,30 @@ class ExportAttention(TorchFunctionMode):
 
   def check_cache(self, stage, history, results):
     """A single-token decode consumes the whole past before sliding eviction."""
+    if "kv_latent_0" in history:
+      if len(self.latent_reads) < len(self.calls):
+        raise ValueError(f"{stage}: missing latent read")
+      if [i for i, _ in self.latent_reads] != list(range(len(self.calls))):
+        raise NumericalConflict(f"{stage}: unexpected latent reads")
     for i, (args, _, _) in enumerate(self.calls):
       if f"k_rope_{i}" in history:
-        # MLA broadcasts the same rotary channels to every head without projection.
-        past = history[f"k_rope_{i}"]
-        keys = args[1][..., -past.size(-1) :]
-        if not torch.equal(keys[:, :, :-1], past.expand(-1, keys.size(1), -1, -1)):
-          raise NumericalConflict(f"{stage}.sdpa_{i}.key_rope: changed history")
-        for role in ("kv_latent", "k_rope"):
+        # Latents are read before projection. The rotary key reaches all heads unchanged.
+        latent = self.latent_reads[i][1]
+        if latent.shape != results[f"present_kv_latent_{i}"].shape:
+          raise NumericalConflict(f"{stage}.sdpa_{i}.kv_latent: wrong shape")
+        keys = args[1][..., -history[f"k_rope_{i}"].size(-1) :]
+        for role, port, read in (("kv_latent", "kv_latent", latent), ("k_rope", "key_rope", keys)):
           name = f"{role}_{i}"
+          past = history[name]
           present = results[f"present_{name}"]
-          if not torch.equal(present[:, :, :-1], history[name]):
+          if read.dtype != past.dtype:
+            raise NumericalConflict(f"{stage}.sdpa_{i}.{port}: wrong dtype")
+          if not torch.equal(read[:, :, :-1], past.expand(-1, read.size(1), -1, -1)):
+            raise NumericalConflict(f"{stage}.sdpa_{i}.{port}: changed history")
+          if not torch.equal(present[:, :, :-1], past):
             raise NumericalConflict(f"{stage}.present_{name}: changed history")
-        shared = results[f"present_k_rope_{i}"]
-        if not torch.equal(keys, shared.expand(-1, keys.size(1), -1, -1)):
-          raise NumericalConflict(f"{stage}.present_k_rope_{i}: wrong cache suffix")
+          if not torch.equal(read, present.expand(-1, read.size(1), -1, -1)):
+            raise NumericalConflict(f"{stage}.present_{name}: wrong cache suffix")
         continue
       for role, expanded in zip(("key", "value"), args[1:3], strict=True):
         name = f"{role}_{i}"

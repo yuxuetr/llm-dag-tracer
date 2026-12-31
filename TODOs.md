@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P702–P706](#p702p706-design-and-acceptance) — **1/5 tasks complete** (T953–T957).
+[P702–P706](#p702p706-design-and-acceptance) — **2/5 tasks complete** (T953–T957).
 
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
@@ -6881,9 +6881,9 @@ Keep FP32 bytes and both public protocols unchanged.
 
 ## P703 — Validate numerical evidence and share limits
 
-**Progress** — **0/1 engine tasks complete** (T954). **P0**
+**Progress** — **1/1 engine tasks complete** (T954). **P0**
 
-- [ ] **T954** *(TODO)* T953. Reject unavailable, invalid and non-finite metrics and incorrect exact markers. Check both sides of every limit class without recalibration.
+- [x] **T954** *(DONE)* T953. Reject unavailable, invalid and non-finite metrics and incorrect exact markers. Check both sides of every limit class without recalibration. — Both builds passed 42 tests and reproduced 17,544 pairs of bounds. [T954](calibration/verification.md#t954-results).
 
 ## P704 — Report each calibrated request
 

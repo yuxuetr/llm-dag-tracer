@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P689–P693](#p689p693-design-and-acceptance) — **3/5 tasks complete** (T940–T944).
+[P689–P693](#p689p693-design-and-acceptance) — **4/5 tasks complete** (T940–T944).
 
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
@@ -6720,9 +6720,9 @@ decisions. Check pinned local evidence before reporting coverage.
 
 ## P692 — Check routed reduction after weighting
 
-**Progress** — **0/1 engine tasks complete** (T943). **P1**
+**Progress** — **1/1 engine tasks complete** (T943). **P1**
 
-- [ ] **T943** *(TODO)* T942. Test whether changed weighted terms can evade the logits check. If so, verify the reduction and shared addition at their live operands and compare with FP64 on both routing policies.
+- [x] **T943** *(DONE)* T942. Test whether changed weighted terms can evade the logits check. If so, verify the reduction and shared addition at their live operands and compare with FP64 on both routing policies. — Both builds caught 96 edits and passed 360 new branch measurements without changing limits. [T943](calibration/verification.md#t943-results).
 
 ## P693 — Verify regressions and review outstanding evidence
 

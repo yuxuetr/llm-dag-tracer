@@ -4765,6 +4765,27 @@ def dense_decoder_paths(model, graphs: list[GraphIR]) -> dict[str, int]:
   return {"norm_sites": len(sites), kind: len(layers)}
 
 
+def _mla_score_scale(width: int, params: dict | None) -> float:
+  """DeepSeek applies the all-dimension gain to both Q and K, separately from RoPE."""
+  if not isinstance(params, dict) or not params.get("rope_type") or width <= 0:
+    raise ValueError("invalid MLA rotary parameters or width")
+  scale = width**-0.5
+  if params["rope_type"] == "default":
+    return scale
+  coefficient = params.get("mscale_all_dim")
+  if coefficient is None:
+    return scale
+  if type(coefficient) not in (int, float) or not 0 <= coefficient < math.inf:
+    raise ValueError("invalid MLA mscale_all_dim")
+  if not coefficient:
+    return scale
+  factor = params.get("factor", 0)
+  if type(factor) not in (int, float) or not 1 <= factor < math.inf:
+    raise ValueError("invalid MLA scaling factor")
+  gain = 1 + 0.1 * coefficient * math.log(factor)
+  return scale * gain * gain
+
+
 def attention_geometry(model, graph: GraphIR) -> str | None:
   """Check the full projections and their folded SDPA inputs for supported causal stacks."""
   cfg = model.config
@@ -4891,6 +4912,7 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
   if graph.model.head_dim != width or len(layers) != cfg.num_hidden_layers:
     raise ValueError("wrong head_dim or incomplete attention stack")
   rotary_width = cfg.qk_rope_head_dim if mla else width
+  score_scale = _mla_score_scale(width, cfg.rope_parameters) if mla else None
   if family in PARTIAL_ROTARY_FAMILIES:
     factor = (cfg.rope_parameters or {}).get("partial_rotary_factor")
     if (
@@ -4948,6 +4970,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
       ):
         raise ValueError(f"layer {i}: wrong indexer layout or owner")
     if mla:
+      if getattr(attn, "scaling", None) != score_scale:
+        raise ValueError(f"layer {i}: wrong MLA score scale")
       for key in (
         "qk_rope_head_dim",
         "qk_nope_head_dim",

@@ -234,6 +234,10 @@ Nested declarations include the component path, for example
 `declared:vision_config.depth`. Encoder and decoder position limits refer to
 their own sequences. For MLA, `model.head_dim` describes the complete query
 projection per head. DeepSeek-V3 uses 128 non-rotary and 64 rotary dimensions.
+The [DeepSeek MLA check](calibration/verification.md#t966-results)
+derives the attention score scale from this full width and the YaRN
+all-dimension gain. It checks each original layer and its exported
+SDPA scale separately from rotary amplitude and indexer scaling.
 The compressed cache stores a 512-wide latent and a 64-wide rotary key per token.
 DeepSeek-V3.2 also stores one 128-wide indexer key per layer and token.
 Its `past_indexer_i` and `present_indexer_i` tensors use batch, sequence

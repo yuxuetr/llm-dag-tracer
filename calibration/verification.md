@@ -30968,3 +30968,34 @@ checks passed. Both saved numerical comparisons remained exact.
    position_ids input. Check shared versus per-row coordinates and
    padding explicitly. Keep scaled RoPE and native eager chunks
    separate from the current decode denominator.
+
+### T966 results
+
+On both [T946 builds](#t946-results) at 2877927, set the second
+layer's score scale and its graph attribute to the same wrong
+value. The geometry check accepted all 12 combinations of V2,
+V3 and V3.2, default and YaRN, prefill and decode. It compared
+the graph with the module but lacked an independent scale.
+
+For width d, add the rotary and non-rotary Q/K dimensions.
+Use 1/sqrt(d) for the default grid. For these YaRN models,
+multiply it by the square of 1 + 0.1 m log(f), where m is
+`mscale_all_dim` and f is the extension factor. The gain on
+the rotary channels alone can equal one while the score gain
+exceeds one. Keep the V3.2 indexer normalization independent.
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py -k 'mla or rotary_angles'`.
+All 62 tests passed per build, including graph-only edits,
+shared errors, missing parameters, invalid coefficients and
+restoration. Both builds used Python 3.12.9, Torch 2.15.0 and
+Transformers 5.26.0 or 5.28.0.dev0 at clean 810061e9.
+
+From the T914 native passes select V2, V3 and V3.2. Use
+`read_config`, `full_model` and `read_pair` from `attention_fields`
+to check the pins and both graph digests. Compare all layers
+and representatives at d = 192 and f = 40. V2 and V2-Lite
+use m = 0.707 and scale 0.11472138679292612. V3, R1 and V3.2
+use m = 1 and scale 0.1352337788608801. All 270 layers and
+ten graphs passed per build. Replace the model and graph
+scales with the default. All ten failed at layer zero and
+passed after restoration. No trained weights were used.

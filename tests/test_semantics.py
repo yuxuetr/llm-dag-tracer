@@ -1920,6 +1920,57 @@ def test_mla_interleaved_grid(family, rank, mode):
 
 
 @pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("yarn", [False, True])
+def test_mla_score_scale(family, mode, yarn):
+  import math
+
+  from llm_dag_tracer import verify
+
+  params = {"rope_type": "default", "rope_theta": 10000.0}
+  gain = 0.707 if family == "deepseek_v2" else 1.0
+  if yarn:
+    params.update(
+      rope_type="yarn",
+      factor=40.0,
+      original_max_position_embeddings=4096,
+      mscale=gain,
+      mscale_all_dim=gain,
+    )
+  model = mla_model(family, 8, rope_parameters=params, max_position_embeddings=163840)
+  ir, (_, last) = mla_graph(model, mode)
+  attn = model.model.layers[1].self_attn
+  original = attn.scaling
+  multiplier = 1 + gain * math.log(40) / 10 if yarn else 1.0
+  assert original == pytest.approx(multiplier**2 / math.sqrt(6 + 8), rel=1e-14)
+  # A shared bug in the framework can affect both independently loaded copies.
+  attn.scaling = 14**-0.5 if yarn else 8**-0.5
+  last.attrs["scale"] = str(attn.scaling)
+  with pytest.raises(ValueError, match="layer 1: wrong MLA score scale"):
+    verify.attention_geometry(model, ir)
+  attn.scaling = original
+  with pytest.raises(ValueError, match="representative 1: wrong SDPA scale"):
+    verify.attention_geometry(model, ir)
+  last.attrs["scale"] = str(original)
+  if yarn:
+    for bad in (True, -1.0, float("nan"), float("inf"), "1"):
+      model.config.rope_parameters["mscale_all_dim"] = bad
+      with pytest.raises(ValueError, match="mscale_all_dim"):
+        verify.attention_geometry(model, ir)
+    model.config.rope_parameters["mscale_all_dim"] = gain
+    factor = model.config.rope_parameters.pop("factor")
+    with pytest.raises(ValueError, match="invalid MLA scaling factor"):
+      verify.attention_geometry(model, ir)
+    model.config.rope_parameters["factor"] = factor
+  settings = model.config.rope_parameters
+  model.config.rope_parameters = None
+  with pytest.raises(ValueError, match="invalid MLA rotary"):
+    verify.attention_geometry(model, ir)
+  model.config.rope_parameters = settings
+  assert verify.attention_geometry(model, ir) == "mla"
+
+
+@pytest.mark.parametrize("family", ["deepseek_v2", "deepseek_v3", "deepseek_v32"])
 def test_mla_yarn_amplitude(family):
   model = mla_model(
     family,

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P684–P688](#p684p688-design-and-acceptance) — **4/5 tasks complete** (T935–T939).
+[P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
@@ -6669,6 +6669,6 @@ Record any changed selections or holdout failures without retuning.
 
 ## P688 — Challenge exported dispatch and review coverage
 
-**Progress** — **0/1 engine tasks complete** (T939). **P1**
+**Progress** — **1/1 engine tasks complete** (T939). **P1**
 
-- [ ] **T939** *(TODO)* T938. Change live expert IDs, matrices and weight alignment separately. Verify stage attribution, recovery, adjacent regressions and outstanding public evidence.
+- [x] **T939** *(DONE)* T938. Change live expert IDs, matrices and weight alignment separately. Verify stage attribution, recovery, adjacent regressions and outstanding public evidence. — Both builds detected 28 graph edits and 72 one-step changes, with 5,531 Python and 93 Rust tests passing each. [T939](calibration/verification.md#t939-results).

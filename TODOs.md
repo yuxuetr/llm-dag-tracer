@@ -6790,6 +6790,15 @@ reports, public protocols and evidence decisions.
 
 ## P697 — Verify untouched seeds and model-specific faults
 
+At aa8701f, moving one Mistral K or V entry by one representable
+step after the two- or three-token chunk escaped all eight checks
+at seed 720 on each build. The prior history has already been evicted.
+For low precision native chunks, record the incoming tensors just
+before the official DynamicCache update. Check the exact surviving
+suffix against the returned cache, including full and compressed
+cases. Reject missing or repeated observations and retain the
+independent FP64 comparison.
+
 **Progress** — **0/1 engine tasks complete** (T948). **P0**
 
 - [ ] **T948** *(TODO)* T947. Check 720–722 against the committed limits. Challenge rotary positions, projection biases, window replacement, normalization and missing evidence. Confirm recovery.

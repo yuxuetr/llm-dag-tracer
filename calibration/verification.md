@@ -31499,3 +31499,26 @@ on the module. In each mode integer one passed. Both builds
 rejected all 12 boolean and missing-value edits and passed
 after each restoration. This exercise changes in-memory
 evidence only and does not read checkpoint weights.
+
+### T980 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'fp32_export_retention or mla_sdpa_precision_retention or chunked_export or padded_export or gqa_sdpa_precision_copies or test_export_vs_reference'`.
+On both [T979 builds](#t979-results) all eight new tests
+initially failed. A one-step `torch.nextafter` edit in a
+returned copy passed the ordinary FP64 comparison, including
+three edits behind the mask.
+
+Each single-token export must return one new entry per
+cache tensor. Use the independently expected sequence length
+minus one to select the tail of the actual incoming cache.
+Compare every copied element exactly after the shape and
+dtype checks. The same condition handles full K/V, sliding
+layers and compressed MLA. Keep the existing numerical test
+for the new token and the low precision SDPA read checks.
+
+All 80 selected tests passed per build. The eight edits now
+identify the affected decode step and returned cache port.
+The controls include both handoffs, masked and visible keys
+and values, and missing outputs. The default FP32 direct
+prefill still returns only logits. Its first decode receives
+a cast reference cache.

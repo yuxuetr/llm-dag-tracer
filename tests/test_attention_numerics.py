@@ -2224,6 +2224,28 @@ def test_mla_sdpa_precision_edit(case, role, monkeypatch):
 @pytest.mark.parametrize("role", ["kv_latent_0", "kv_latent_1", "k_rope_0", "k_rope_1"])
 @pytest.mark.parametrize("step", [1, 2, 3, 4])
 def test_mla_sdpa_precision_retention(role, step, monkeypatch):
+  dtype = torch.bfloat16 if step % 2 else torch.float16
+  check_retained_entry("mla_rank_pairs", role, step, dtype, -2, monkeypatch)
+
+
+@pytest.mark.parametrize(
+  "case,role,step,slot",
+  [
+    ("llama3_scaled", "key_0", 1, 0),
+    ("llama3_scaled", "value_1", 2, -2),
+    ("qwen2_padded", "key_1", 3, -2),
+    ("qwen2_padded", "value_0", 4, -3),
+    ("qwen3_window", "key_0", 3, -3),
+    ("qwen3_window", "value_1", 4, 0),
+    ("mistral", "value_0", 3, 0),
+    ("mistral", "key_1", 4, 0),
+  ],
+)
+def test_fp32_export_retention(case, role, step, slot, monkeypatch):
+  check_retained_entry(case, role, step, torch.float32, slot, monkeypatch)
+
+
+def check_retained_entry(case, role, step, dtype, slot, monkeypatch):
   import attention_numerics as a
 
   replay = a.replay_program
@@ -2236,18 +2258,21 @@ def test_mla_sdpa_precision_retention(role, step, monkeypatch):
     outputs = list(results)
     index = prepared.output_names.index(port)
     cache = outputs[index].clone()
-    assert torch.equal(cache[:, :, :-1], inputs["past_" + role])
+    past = inputs["past_" + role]
+    kept = cache.size(-2) - 1
+    assert kept > 0 and torch.equal(cache[:, :, :-1], past[:, :, -kept:])
+    if case == "qwen2_padded" or (case == "qwen3_window" and step == 3):
+      assert not inputs["attention_mask"][1, slot]
     # A retained value is copied, so even one representable step is a change.
-    value = cache[1, 0, -2, 0]
+    value = cache[1, 0, slot, 0]
     value.copy_(torch.nextafter(value, torch.full_like(value, torch.inf)))
     outputs[index] = cache
     return tuple(outputs)
 
   monkeypatch.setattr(a, "replay_program", drift)
   prefix, chunks = (7, (1, 1)) if step <= 2 else (3, (2, 3, 1, 1))
-  dtype = torch.bfloat16 if step % 2 else torch.float16
   with pytest.raises(NumericalConflict, match=f"decode.{step}.{port}: changed history"):
-    a.check_export("mla_rank_pairs", prefix, chunks, seed=717, dtype=dtype)
+    a.check_export(case, prefix, chunks, seed=717, dtype=dtype)
 
 
 def test_sdpa_precision_scope():

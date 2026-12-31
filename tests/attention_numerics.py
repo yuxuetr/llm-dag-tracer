@@ -984,10 +984,12 @@ def check_export(
     for name, target in targets.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, results[name], target, mask[:, :end], dtype)
-      # MLA appends one token. Existing latent and rotary entries are copied exactly.
-      if name.startswith(("present_kv_latent_", "present_k_rope_")):
+      # Only the final token is new. A sliding cache keeps a suffix of the past,
+      # including masked slots excluded from the numerical comparison above.
+      if name.startswith("present_"):
         past = history[name.removeprefix("present_")]
-        if not torch.equal(results[name][:, :, :-1], past):
+        kept = target.size(-2) - 1
+        if kept and not torch.equal(results[name][:, :, :-1], past[:, :, -kept:]):
           raise NumericalConflict(f"{field}: changed history")
     if attention is not None and "key_0" in history:
       attention.check_cache(stage, history, results)

@@ -1843,6 +1843,11 @@ use two explicit rows. The checks include positions at gaps and both
 sides of each chunk boundary. These structural tests use seed 721 and
 keep modified inputs outside the numerical calibration.
 
+On each single-token export the tests compare [retained K/V entries](calibration/verification.md#t980-results)
+exactly, including masked positions. A full layer keeps its entire
+history. A sliding layer copies only the surviving tail. The new
+token is compared numerically against the reference.
+
 For MLA, the tests separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)
 of the compressed history. The limits apply only to these synthetic

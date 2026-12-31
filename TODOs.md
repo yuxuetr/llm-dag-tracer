@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P734–P738](#p734p738-design-and-acceptance) — **1/5 tasks complete** (T985–T989).
 
+[P739](#p739--restore-implicit-parent-decode-positions) — **0/1 tasks complete** (T990, before T986).
+
 [P733](#p733--verify-the-frequency-source-on-split-half-paths) — **1/1 tasks complete** (T984).
 
 [P728–P732](#p728p732-design-and-acceptance) — **5/5 tasks complete** (T979–T983).
@@ -7304,3 +7306,20 @@ new evidence from the pinned releases.
 **Progress** — **0/1 engine tasks complete** (T989). **P1**
 
 - [ ] **T989** *(TODO)* T988. Reproduce the existing reports, reconcile test IDs in both environments, document reproducible measurements and distinguish synthetic controls from the remaining public evidence gaps.
+
+
+## P739 — Restore implicit parent decode positions
+
+Run this correction after T985 and before T986. A fresh
+suite on `e3bfeca` rejects both DeepSeek OCR and Unlimited
+SVG decode graphs. T984 reused earlier parent test results.
+The pinned parent replay builds its position from the cache
+length. It has no external position input. Check its exact
+range and offset through the same frequency product as
+prefill. Keep the public decode input contract for native
+models. Recheck both modes and replace the earlier suite
+counts with a fresh run.
+
+**Progress** — **0/1 engine tasks complete** (T990). **P0**
+
+- [ ] **T990** *(TODO)* T985. Restore both parent decode paths, reject edited cache offsets, range lengths and frequency sources, and recheck native decoder positions on both builds.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P665–P669](#p665p669-design-and-acceptance) — **3/5 tasks complete** (T916–T920).
+[P665–P669](#p665p669-design-and-acceptance) — **4/5 tasks complete** (T916–T920).
 
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
@@ -6403,9 +6403,9 @@ model denominators separate from all new synthetic evidence.
 
 ## P668 — Replay padded SDPA exports
 
-**Progress** — **0/1 engine tasks complete** (T919). **P1**
+**Progress** — **1/1 engine tasks complete** (T919). **P1**
 
-- [ ] **T919** *(TODO)* T918. Check direct replay and native cache handoff through two exported steps. Detect live mask, position and history changes. Include padded cases in the offline report and compare all T915 profiles and configuration digests twice per build.
+- [x] **T919** *(DONE)* T918. Check direct replay and native cache handoff through two exported steps. Detect live mask, position and history changes. Include padded cases in the offline report and compare all T915 profiles and configuration digests twice per build. — Both builds repeated 74 profiles exactly, including 266 new padded comparisons. All ten export edits were detected. [T919](calibration/verification.md#t919-results).
 
 ## P669 — Verify the greedy context boundary
 

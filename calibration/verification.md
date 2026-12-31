@@ -32961,3 +32961,31 @@ slots matched up to ordering. Missing scores or IDs, invalid
 scores, exposed padding, swapped rows and a zero-weight tie
 all failed. This measures the Transformers implementation
 on synthetic parameters. It does not cover an FP8 kernel.
+
+### T1016 results
+
+Both builds initially failed all four `test_sparse_prefix`
+cases at the missing grouped query projection. In
+`attention_numerics.reference`, V3.2 now uses the MLA residual
+query projection, interleaved pairs and a separate FP64 index
+mask for each layer. The next layer sees the reference residual
+from the previous layer. No native selection enters that path.
+
+Run the T1015 command with `-k sparse` on
+`tests/test_indexed_numerics.py`. All six cases passed per
+build, as did the four prefix cases together with 19 adjacent
+MLA checks (`mla_cache_and_expansion or mla_single_change`).
+Ruff and targeted Pyright passed. With seeds 789 and 790 and
+budgets three and 2048, recompute prefixes of 3, 5, 8, 9 and
+10 tokens. Both layers selected the exact physical sets on
+both rows. The smallest three-slot gap was 0.000173635.
+At 2048 all eight and seven final keys were retained.
+
+Maximum absolute differences across the 20 steps per build
+were below 2.41e-7 for logits, 4.74e-8 for attention probabilities
+and 1.63e-6 for cache values. Check valid physical positions for
+MLA and all slots for the indexer, including zero tails. Check
+the nonzero probability support exactly on valid queries.
+Changing or dropping any of the nine final tensors failed and
+restoring the originals passed. Both feed-forward layers are
+dense. This short control does not exercise 2048-slot eviction.

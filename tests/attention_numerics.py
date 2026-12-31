@@ -239,8 +239,9 @@ def latent_qkv(attn, cfg, x: Tensor, positions: Tensor):
     amplitude = 1.0
 
   def rotary(coords):
-    if cfg.model_type == "deepseek_v3":
-      return rotate_complex(coords, angle, cfg.rope_interleave) * amplitude
+    if cfg.model_type in ("deepseek_v3", "deepseek_v32"):
+      pairs = cfg.model_type == "deepseek_v32" or cfg.rope_interleave
+      return rotate_complex(coords, angle, pairs) * amplitude
     # V2 preserves adjacent real/imaginary pairs. Use real arithmetic for the reference.
     even, odd = coords[..., ::2], coords[..., 1::2]
     cos, sin = angle.cos() * amplitude, angle.sin() * amplitude
@@ -394,7 +395,8 @@ def reference(
   index = torch.arange(ids.size(1))
   age = index[:, None] - index
   causal = (age >= 0) & mask[:, None, None, None, :].bool()
-  mla = cfg.model_type in ("deepseek_v2", "deepseek_v3")
+  indexed = cfg.model_type == "deepseek_v32"
+  mla = indexed or cfg.model_type in ("deepseek_v2", "deepseek_v3")
   # YaRN stretches the complete MLA score, including the non-rotary coordinates.
   score_gain = 1.0
   if mla and cfg.rope_parameters["rope_type"] == "yarn":
@@ -408,6 +410,12 @@ def reference(
     allowed = causal & (age < cfg.sliding_window) if sliding else causal
     # During decode the current token joins the retained window before eviction.
     keep = 1 - cfg.sliding_window if sliding else 0
+    if indexed:
+      keys, scores, visible = indexed_selection(attn, cfg, x, positions, mask)
+      expected[f"indexer_{i}"] = keys
+      expected[f"index_scores_{i}"] = scores[:, start:]
+      expected[f"visible_{i}"] = visible[:, start:]
+      allowed = visible[:, None, None]
     if mla:
       q, k, v, latent, shared = latent_qkv(attn, cfg, x, positions)
       expected[f"kv_latent_{i}"] = latent
@@ -435,7 +443,7 @@ def reference(
       )
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
-    if cfg.model_type == "deepseek_v3" and i >= cfg.first_k_dense_replace:
+    if cfg.model_type in ("deepseek_v3", "deepseek_v32") and i >= cfg.first_k_dense_replace:
       terms = mixture(layer.mlp, cfg, x, include_selected=include_sdpa)
       expected.update({f"{name}_{i}": value[:, start:] for name, value in terms.items()})
       hidden = hidden + terms["moe"]
@@ -525,7 +533,9 @@ def check_decoder(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> d
 
 def cache_states(terms: dict[str, Tensor]) -> dict[str, Tensor]:
   return {
-    k: v for k, v in terms.items() if k.startswith(("key_", "value_", "kv_latent_", "k_rope_"))
+    k: v
+    for k, v in terms.items()
+    if k.startswith(("key_", "value_", "kv_latent_", "k_rope_", "indexer_"))
   }
 
 

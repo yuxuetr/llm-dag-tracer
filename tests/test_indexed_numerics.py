@@ -100,3 +100,84 @@ def test_sparse_indexer(pinned_yarn, seed, monkeypatch):
   selector.weights_proj.weight.zero_()
   with pytest.raises(ValueError, match="ambiguous"):
     a.indexed_selection(layer.self_attn, weights.config, x, pos, mask)
+
+
+def check_outputs(stage, observed, expected, mask):
+  for name in (*a.cache_states(expected), "logits", "probabilities_0", "probabilities_1"):
+    field = f"{stage}.{name}"
+    actual = observed.get(name)
+    if name.startswith("indexer_"):
+      # Unlike the MLA states, compact keys occupy a contiguous prefix of each row.
+      a.compare(field, actual, expected[name])
+    else:
+      a.compare_tokens(field, actual, expected[name], mask, torch.float32)
+    if name.startswith("probabilities_"):
+      visible = expected[f"visible_{name[-1]}"][:, None].expand_as(actual)
+      valid = mask[:, -actual.size(2) :].bool()
+      if not torch.equal((actual != 0).transpose(1, 2)[valid], visible.transpose(1, 2)[valid]):
+        raise NumericalConflict(f"{field}: wrong visible keys")
+
+
+def eager_step(model, cache, history, tokens, positions, mask, expected):
+  stage = f"prefix.{mask.size(1)}"
+  with observe_index(model) as (calls, columns):
+    out = model(
+      tokens,
+      cache=cache,
+      position_ids=positions,
+      attention_mask=mask,
+      use_cache=True,
+      output_attentions=True,
+    )
+  assert out.cache is cache and len(out.attentions) == len(cache.layers) == 2
+  assert len(calls) == len(columns) == 2, f"{stage}: missing or repeated indexer"
+  observed = {"logits": out.logits}
+  for i, layer in enumerate(cache.layers):
+    check_selection(
+      f"{stage}.index_{i}",
+      calls[i],
+      columns[i],
+      expected[f"index_scores_{i}"],
+      expected[f"visible_{i}"],
+      model.config.index_topk,
+    )
+    observed[f"kv_latent_{i}"] = layer.keys
+    observed[f"k_rope_{i}"] = layer.values
+    observed[f"indexer_{i}"] = layer.compressed_states["indexer"]
+    observed[f"probabilities_{i}"] = out.attentions[i]
+  cache.check_chunk(stage, history, observed, tokens.size(1), 2)
+  check_outputs(stage, observed, expected, mask)
+  return {k: t.clone() for k, t in a.cache_states(observed).items()}, observed
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("budget", [3, 2048])
+@pytest.mark.parametrize("seed", [789, 790])
+@torch.no_grad()
+def test_sparse_prefix(pinned_yarn, budget, seed, monkeypatch):
+  model, weights, ids, grid, pos, mask = sparse_inputs(pinned_yarn, seed, budget)
+  use_rounded_phases(monkeypatch, grid)
+  cache = a.ObservedCache(model.config)
+  history = {}
+  start = 0
+  for end in (3, 5, 8, 9, 10):
+    prefix = mask[:, :end].contiguous()
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], start)
+    history, observed = eager_step(
+      model, cache, history, ids[:, start:end], pos[:, start:end], prefix, expected
+    )
+    if end == 10:
+      count = [3, 3] if budget == 3 else [8, 7]
+      for i in range(2):
+        assert expected[f"visible_{i}"].sum(-1).flatten().tolist() == count
+    start = end
+
+  assert len(history) == 6
+  for name, original in observed.items():
+    changed = original.clone()
+    changed[0, ..., -1, 0] += 1
+    with pytest.raises(NumericalConflict, match=name):
+      check_outputs("final", {**observed, name: changed}, expected, mask)
+    with pytest.raises(ValueError, match=name):
+      check_outputs("final", {**observed, name: None}, expected, mask)
+  check_outputs("final", observed, expected, mask)

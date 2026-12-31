@@ -29156,3 +29156,26 @@ including changed offsets, bounds, padding, inverted and detached masks,
 in-place edits and missing operands. Ruff and both focused Pyright runs
 passed. The mask check follows meta producers and uses no dense CPU
 score or mask allocation. It covers the measured unpadded requests.
+
+### T913 results
+
+Probe rows 49, 50, 51, 54 and 55 of the [pinned pairs](#t908-results).
+These are Qwen3 0.6B, 1.7B, 14B, 32B and 4B. Their 28, 28, 40, 64
+and 36 layers respectively yielded 784 Q and K norms over both modes
+in each build. Each norm saw a split of its own projection with width
+128. Replacing either final head norm output with its input previously
+preserved all 20 BF16 product breakdowns. Both builds now reject all
+20 at the selected layer and reproduce each breakdown after removal.
+
+Check the same RMSNorm arithmetic as for residuals, using the split
+projection as the source. Require the unmodified norm output at the
+transpose into RoPE. Keep V on the direct path. Enable this only for
+dense `qwen3` in addition to the three prior families.
+
+Use `-k 'full_decoder and Qwen3'` with the [T907 tests](#t907-results).
+Both builds passed all 139 cases, Ruff and focused Pyright. Of the
+24 dedicated FP32 and BF16 changes, 20 previously passed. The four
+changes of reduction axis were already caught at the final call
+comparison and are now identified at the RMSNorm. Both equal-head
+and grouped-head cases include a head width independent of hidden
+size divided by head count.

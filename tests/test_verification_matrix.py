@@ -3300,11 +3300,62 @@ def test_full_conv_weight(family, mode, monkeypatch):
   assert matrix.expanded_products(model, graph) == clean
 
 
-@pytest.fixture(scope="module", params=["Qwen2", "Llama", "Mistral"])
+@pytest.fixture(scope="module", params=["Qwen2", "Llama", "Mistral", "Qwen3"])
 def decoder_pair(request):
   from test_archive_graphs import tiny_causal_capture
 
   return tiny_causal_capture(request.param)
+
+
+@pytest.mark.parametrize("decoder_pair", ["Qwen3"], indirect=True)
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("role", ["q", "k"])
+@pytest.mark.parametrize("site", ["input", "bypass", "detach", "layout", "inplace", "axis"])
+def test_full_decoder_head_norm(decoder_pair, mode, role, site):
+  from types import MethodType
+
+  import torch
+
+  from llm_dag_tracer import trace_model
+
+  cfg = json.loads(decoder_pair[0])
+  if site in ("input", "layout", "axis"):
+    cfg.update(num_key_value_heads=4, head_dim=16)
+  model = matrix.full_model(cfg)
+  graph = trace_model(
+    model.config,
+    mode=mode,
+    seq_len=4,
+    cache_len=5,
+    dtype="bfloat16" if site in ("input", "detach", "axis") else "float32",
+    enrich=False,
+  )
+  clean = matrix.expanded_products(model, graph)
+  norm = getattr(model.model.layers[-1].self_attn, role + "_norm")
+
+  def replace(module, x):
+    if x.shape[1] != graph.trace.seq_len:
+      return type(module).forward(module, x)
+    if site == "axis":
+      data = x.float()
+      inv = torch.rsqrt(data.pow(2).mean(-2, keepdim=True) + module.variance_epsilon)
+      return module.weight * (data * inv).to(x.dtype)
+    out = type(module).forward(module, x.detach() if site == "input" else x)
+    if site == "bypass":
+      return x
+    if site == "detach":
+      return out.detach()
+    if site == "layout":
+      return out.as_strided(out.shape, (*out.stride()[:-1], 0))
+    if site == "inplace":
+      out.zero_()
+    return out
+
+  norm.forward = MethodType(replace, norm)
+  with pytest.raises(ValueError, match=r"rotary.*layers\.1"):
+    matrix.expanded_products(model, graph)
+  del norm.forward
+  assert matrix.expanded_products(model, graph) == clean
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])

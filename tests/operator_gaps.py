@@ -538,6 +538,7 @@ class _DecoderOperands:
     self.frequencies = None
     self.table = None
     self.silu = model.config.hidden_act == "silu"
+    self.head_norms = model.config.model_type == "qwen3"
     self.skip = None
     self.projections = {}
     self.angles = {}
@@ -597,12 +598,15 @@ class _DecoderOperands:
     import torch
 
     weight, scaled = args
-    error = f"wrong norm operands at {owner}"
+    layer, _, name = owner.rpartition(".")
+    head = name in ("q_norm", "k_norm")
+    expected = self.projections.pop(f"{layer}.{name[0]}_proj", None) if head else self.skip
+    error = f"wrong rotary norm operands at {owner}" if head else f"wrong norm operands at {owner}"
     module = self.model.get_submodule(owner.partition(".")[2])
-    if self.skip is None or weight is not module.weight or scaled.dtype != self.skip.dtype:
+    if expected is None or weight is not module.weight or scaled.dtype != expected.dtype:
       raise ValueError(error)
-    # The two casts disappear for FP32. Follow both branches back to the same skip.
-    if self.skip.dtype != torch.float32:
+    # The two casts disappear for FP32. Both branches must read the same input.
+    if expected.dtype != torch.float32:
       (scaled,) = self.inputs(scaled, "aten._to_copy.default", error)
     data, inverse = self.inputs(scaled, "aten.mul.Tensor", error)
     (adjusted,) = self.inputs(inverse, "aten.rsqrt.default", error)
@@ -618,11 +622,21 @@ class _DecoderOperands:
       or eps != module.variance_epsilon
     ):
       raise ValueError(error)
-    if self.skip.dtype != torch.float32:
+    if expected.dtype != torch.float32:
       (source,) = self.inputs(source, "aten._to_copy.default", error)
-    if source is not self.skip:
+    if head:
+      # Dense Qwen3 normalizes the split projection before transposing the heads.
+      width = self.model.get_submodule(layer.partition(".")[2]).head_dim
+      if (
+        source._base is not expected
+        or source._version
+        or not _same_layout(source, expected.unflatten(-1, (-1, width)))
+      ):
+        raise ValueError(error)
+      self.projections[owner] = result
+      return
+    if source is not expected:
       raise ValueError(error)
-    layer, _, name = owner.rpartition(".")
     if name == "norm":
       self.normalized[owner.partition(".")[0] + ".lm_head"] = result
     elif name == "input_layernorm":
@@ -693,11 +707,12 @@ class _DecoderOperands:
       ):
         raise ValueError(f"wrong rotary table at {owner} for {expected}")
 
-    for key in (owner + ".q_proj", owner + ".k_proj"):
+    suffix = "_norm" if self.head_norms else "_proj"
+    for key in (owner + ".q" + suffix, owner + ".k" + suffix):
       if key in self.projections and head._base is self.projections[key]:
         projection = self.projections.pop(key)
-        heads = self.heads_of(owner, projection)
-        if not _same_layout(head, heads):
+        heads = projection.transpose(1, 2) if self.head_norms else self.heads_of(owner, projection)
+        if head._version or not _same_layout(head, heads):
           raise ValueError(f"wrong rotary head layout at {key}")
         break
     else:
@@ -711,7 +726,7 @@ class _DecoderOperands:
     for part, expected in zip((parts[1], second), heads.chunk(2, dim=-1), strict=True):
       if part._base is not projection or not _same_layout(part, expected):
         raise ValueError(f"wrong rotary half at {key}")
-    self.projections[key.removesuffix("_proj")] = result
+    self.projections[key.removesuffix(suffix)] = result
 
   def check_mask(self, owner, mask, query, key):
     import torch
@@ -847,7 +862,9 @@ class _DecoderOperands:
         self.mask_ops[result] = op, args
     elif owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
       self.skip = result
-    elif owner.endswith((".input_layernorm", ".post_attention_layernorm", ".model.norm")):
+    elif owner.endswith(
+      (".input_layernorm", ".post_attention_layernorm", ".model.norm", ".q_norm", ".k_norm")
+    ):
       if op == "aten.mul.Tensor" and args[0].ndim == 1:
         self.norm_output(owner, args, result)
       elif op in _FULL_CALLS or op in ("aten._to_copy.default", "aten.pow.Tensor_Scalar"):
@@ -1067,7 +1084,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
     decoder = (
       _DecoderOperands(model, graph.trace, kwargs)
-      if graph.model.model_type in ("qwen2", "llama", "mistral")
+      if graph.model.model_type in ("qwen2", "llama", "mistral", "qwen3")
       else None
     )
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.

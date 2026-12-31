@@ -1637,12 +1637,19 @@ The replay also checks [direct Linear weights](calibration/verification.md#t898-
 [convolution views](calibration/verification.md#t900-results).
 Bias-free projections participate in the same call comparison.
 For [Qwen2, Llama and Mistral](calibration/verification.md#t907-results)
+and [dense Qwen3](calibration/verification.md#t913-results),
 the replay follows each original layer's residuals through both
 [RMSNorms](calibration/verification.md#t906-results) into the attention
-and MLP projections. It checks the rotary [views](calibration/verification.md#t903-results),
+and MLP projections. For dense Qwen3 it also checks each Q and K head
+norm before the transpose. It follows the [request positions](calibration/verification.md#t911-results)
+into the rotary tables and checks the [views](calibration/verification.md#t903-results),
 [signed halves and sums](calibration/verification.md#t904-results)
 and the actual [Q, K and V inputs to SDPA](calibration/verification.md#t905-results),
 including cache concatenation and grouped head order.
+For these unpadded requests it checks [scale, dropout and causal mode](calibration/verification.md#t910-results)
+and traces the [boolean mask](calibration/verification.md#t912-results)
+back to absolute query and key positions, the layer's window and
+the request padding input.
 It also checks [the inputs to the output projections](calibration/verification.md#t909-results)
 against the merged attention heads, MLP product and final normalized
 states for full-sequence logits.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P702–P706](#p702p706-design-and-acceptance) — **4/5 tasks complete** (T953–T957).
+[P702–P706](#p702p706-design-and-acceptance) — **5/5 tasks complete** (T953–T957).
 
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
@@ -6899,6 +6899,6 @@ Keep FP32 bytes and both public protocols unchanged.
 
 ## P706 — Reconcile both builds and review remaining gaps
 
-**Progress** — **0/1 engine tasks complete** (T957). **P1**
+**Progress** — **1/1 engine tasks complete** (T957). **P1**
 
-- [ ] **T957** *(TODO)* T956. Compare all 336 requests to T952, independently recount both splits, verify digests, reconcile test IDs and inspect outstanding public evidence.
+- [x] **T957** *(DONE)* T956. Compare all 336 requests to T952, independently recount both splits, verify digests, reconcile test IDs and inspect outstanding public evidence. — Both builds reproduced 336 requests and passed 5,840 Python and 93 Rust tests. [T957](calibration/verification.md#t957-results).

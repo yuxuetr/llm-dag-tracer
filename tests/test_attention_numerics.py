@@ -1686,7 +1686,7 @@ def test_bamba_implicit_decode_positions():
     assert max(row["absolute"] for row in rows.values()) < 1e-5
 
 
-@pytest.mark.parametrize("case", ["qwen3_window", "bamba"])
+@pytest.mark.parametrize("case", ["qwen2", "mistral", "qwen3_window", "bamba"])
 def test_greedy_context_boundary(case):
   from attention_numerics import greedy_boundary
 
@@ -1694,9 +1694,12 @@ def test_greedy_context_boundary(case):
   reverse = greedy_boundary(case, reverse=True)
   assert original["tokens"] == reverse["tokens"][::-1]
   assert original["positions"] == [[i, i + 2] for i in range(6)]
-  assert original["full_lengths"] == [3, 4, 5, 6, 7, 8]
-  assert original["window_lengths"] == ([3] * 6 if case == "qwen3_window" else [])
-  assert len(original["errors"]) == 2 * 6 * (5 if case == "qwen3_window" else 9)
+  assert reverse["positions"] == [[i + 2, i] for i in range(6)]
+  for report in (original, reverse):
+    assert report["full_lengths"] == ([] if case == "mistral" else [3, 4, 5, 6, 7, 8])
+    assert report["window_lengths"] == {"qwen3_window": [3] * 6, "mistral": [2] * 6}.get(case, [])
+    assert len(report["errors"]) == 2 * 6 * (9 if case == "bamba" else 5)
+    assert "boundary.row1.value_1" in report["errors"]
 
 
 @pytest.mark.parametrize(
@@ -1709,12 +1712,16 @@ def test_greedy_context_boundary(case):
     ("bamba", "positions"),
     ("qwen3_window", "length"),
     ("bamba", "batch"),
+    ("qwen2", "key_0"),
+    ("qwen2", "length"),
+    ("mistral", "value_1"),
+    ("mistral", "length"),
   ],
 )
 def test_greedy_boundary_fault(monkeypatch, case, field):
   from attention_numerics import greedy_boundary
   from recurrent_numerics import native_states
-  from transformers import BambaModel, Qwen3Model
+  from transformers import BambaModel, MistralModel, Qwen2Model, Qwen3Model
   from transformers.cache_utils import DynamicLayer
 
   if field == "positions":
@@ -1729,7 +1736,12 @@ def test_greedy_boundary_fault(monkeypatch, case, field):
 
     monkeypatch.setattr(BambaRotaryEmbedding, "forward", reset)
   else:
-    cls = Qwen3Model if case == "qwen3_window" else BambaModel
+    cls = {
+      "qwen3_window": Qwen3Model,
+      "bamba": BambaModel,
+      "mistral": MistralModel,
+      "qwen2": Qwen2Model,
+    }[case]
     forward = cls.forward
 
     def swap(module, *args, **kwargs):
@@ -1750,6 +1762,34 @@ def test_greedy_boundary_fault(monkeypatch, case, field):
     monkeypatch.setattr(cls, "forward", swap)
   with pytest.raises(NumericalConflict, match=f"decode.2.*{field}"):
     greedy_boundary(case)
+  monkeypatch.undo()
+  greedy_boundary(case)
+
+
+@pytest.mark.parametrize("case", ["qwen2", "mistral"])
+@pytest.mark.parametrize("fault", ["missing", "missing_key", "swap"])
+def test_greedy_pending_token_cache(case, fault, monkeypatch):
+  import recurrent_numerics as shared
+  from attention_numerics import greedy_boundary
+
+  states = shared.native_states
+
+  def change(out):
+    if out.cache.get_seq_length(layer_idx=1) == 8:
+      layer = out.cache.layers[1]
+      if fault == "missing_key":
+        layer.keys = None
+      else:
+        layer.values = None if fault == "missing" else layer.values.flip(0)
+    return states(out)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(shared, "native_states", change)
+    field = "key_1" if fault == "missing_key" else "value_1"
+    with pytest.raises(ValueError, match=f"boundary.*{field}") as error:
+      greedy_boundary(case)
+    assert isinstance(error.value, NumericalConflict) == (fault == "swap")
+  greedy_boundary(case)
 
 
 def test_missing_rotary_boundary(monkeypatch):

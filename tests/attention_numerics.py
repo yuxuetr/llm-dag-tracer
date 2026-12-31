@@ -233,6 +233,13 @@ def mixture(mlp, cfg, x: Tensor) -> dict[str, Tensor]:
   }
 
 
+def sliding_layer(cfg, index: int) -> bool:
+  if cfg.model_type == "mistral":
+    return cfg.sliding_window is not None
+  types = getattr(cfg, "layer_types", None)
+  return bool(types) and types[index] == "sliding_attention"
+
+
 def reference(
   model, ids: Tensor, mask: Tensor, positions: Tensor, start: int, *, include_queries: bool = False
 ) -> dict[str, Tensor]:
@@ -246,10 +253,7 @@ def reference(
   for i, layer in enumerate(model.model.layers):
     attn = layer.self_attn
     x = rms(hidden, cfg.rms_norm_eps) * layer.input_layernorm.weight
-    if cfg.model_type == "mistral":
-      sliding = cfg.sliding_window is not None
-    else:
-      sliding = getattr(cfg, "layer_types", None) and cfg.layer_types[i] == "sliding_attention"
+    sliding = sliding_layer(cfg, i)
     allowed = causal & (age < cfg.sliding_window) if sliding else causal
     # During decode the current token joins the retained window before eviction.
     keep = 1 - cfg.sliding_window if sliding else 0
@@ -684,6 +688,8 @@ def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
     cfg.max_position_embeddings = 8
     cfg.pad_token_id, cfg.eos_token_id = 0, None
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval().float()
+    if case == "qwen2":
+      randomize_qwen2_bias(model)
     if case == "bamba":
       for i in (0, 2):
         mixer = model.model.layers[i].mamba
@@ -697,6 +703,12 @@ def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
   rotations = []
   frames = []
   stages = ["prefill", *(f"decode.{i}" for i in range(1, 5)), "boundary"]
+  windowed = {
+    f"{role}_{i}"
+    for i in range(cfg.num_hidden_layers)
+    if sliding_layer(cfg, i)
+    for role in ("key", "value")
+  }
 
   def rotary(module, args, kwargs, out):
     pos = args[1] if len(args) > 1 else kwargs.get("position_ids")
@@ -711,15 +723,20 @@ def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
       raise ValueError("missing generation cache")
     if out.logits.shape[:2] != (2, 1):
       raise NumericalConflict("unexpected greedy logits layout")
-    states = {name: value.clone() for name, value in native_states(out).items()}
+    states = {}
     # A malformed cache can break the next forward before the replay is available.
-    for key, value in states.items():
+    for key, value in native_states(out).items():
+      if value is None:
+        raise ValueError(f"{stages[step]}.{key}: missing cache tensor")
       if value.size(0) != 2:
         raise NumericalConflict(f"{stages[step]}.{key}: wrong cache batch")
       if key.startswith(("key_", "value_")):
-        retained = 3 if case == "qwen3_window" and key.endswith("_0") else 3 + step
+        retained = 3 + step
+        if key in windowed:
+          retained = min(retained, cfg.sliding_window - 1)
         if value.size(-2) != retained:
           raise NumericalConflict(f"{stages[step]}.{key}: wrong cache length")
+      states[key] = value.clone()
     frames.append((out.logits[:, -1:].clone(), states, out.cache))
 
   with (
@@ -766,8 +783,11 @@ def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
       else:
         terms = reference(weights, prefix, torch.ones_like(prefix), index, prefix.size(1) - 1)
         expected = {**cache_states(terms), "logits": terms["logits"]}
-      if states.keys() != expected.keys() - {"logits"}:
-        raise ValueError(f"{field}: missing or extra cache state")
+      expected_states = expected.keys() - {"logits"}
+      if missing := expected_states - states.keys():
+        raise ValueError(f"{field}: missing cache states {sorted(missing)}")
+      if extra := states.keys() - expected_states:
+        raise NumericalConflict(f"{field}: unexpected cache states {sorted(extra)}")
       for key, value in states.items():
         actual, target = value[row : row + 1], expected[key]
         if key.startswith(("key_", "value_")):
@@ -779,8 +799,9 @@ def greedy_boundary(case: str, *, reverse: bool = False) -> dict:
       errors[name] = compare(name, logits[row : row + 1], expected["logits"])
       if step < 5 and seq[row, length] != expected["logits"].argmax(-1).item():
         raise NumericalConflict(f"{field}.token: unexpected greedy choice")
-    full.append(states["key_1"].size(-2))
-    if case == "qwen3_window":
+    if "key_1" not in windowed:
+      full.append(states["key_1"].size(-2))
+    if "key_0" in windowed:
       window.append(states["key_0"].size(-2))
   return {
     "tokens": seq.tolist(),

@@ -29417,3 +29417,58 @@ had identical digests. Maximum absolute error over 133 comparisons
 per padded family was 1.597e-7 for Qwen2 and 1.621e-7 for Mistral.
 Run `shasum -a 256 --check SHA256SUMS` in the ignored directory
 `out/verification-matrix/t919` to check the saved pair.
+
+### T920 results
+
+In both [T916 builds](#t916-results), run the attention tests with
+`-k 'greedy or missing_rotary_boundary'`. Use seed 718, FP32, two
+layers and greedy generation with EOS disabled. Give Qwen2 nonzero
+biases. The three-token prompt contains two left pads on one row and
+none on the other. For each row and each of the six forwards compare
+the valid part of the cache and logits to an isolated unpadded FP64
+prefix. Check all five choices and explicitly consume the last
+returned token to reach length eight. Reverse the batch and repeat.
+
+Mistral previously failed at prefill because the length check assumed
+full history. Derive retention from the layer's window. The original
+missing value control also failed during cloning and a missing key
+had no field name. Report both as unavailable. On each build all 22
+cases passed, including wrong retention, swapped state and missing
+final evidence. Clean restoration passed. The two new families made
+240 tensor comparisons and 40 token choices including both batch orders.
+
+| Family | Retained lengths in both layers | Maximum absolute error |
+| --- | --- | ---: |
+| Qwen2 | 3, 4, 5, 6, 7, 8 | 9.581e-8 |
+| Mistral | 2 at every step | 7.498e-8 |
+
+The 74-profile audit reproduced T919 byte for byte per build. Ruff
+checked 106 files and both full Pyright checks passed. Each build
+passed the 1,524 tests in the numerical, evidence, operator, semantics
+and warning groups. Together with 3,438 unchanged IDs from the T914
+runs this accounts for the 4,962 collected tests at T920. The numerical
+control test kept synthetic observations outside the public release
+results. All 1,539 original T717 error records in 81 runs matched
+65dce26 on each build, as did the two Bamba direct-call comparisons.
+
+Checked the twelve saved T914 digests, recounted both matrix files
+and inspected the pinned local snapshots again. The three missing
+header sets, five unknown Mamba position limits and 36 opaque costs
+remain unsupported by additional evidence. There are still 476 open
+fields among 5,673 applicable native checks. Across all 75 releases
+5,300 of 6,296 are verified, none fully. No fresh public model replay
+or Rust test run was needed for these synthetic-only changes.
+
+#### Priorities after T920
+
+1. On both builds zeroing Llama's first Q projection on seeds
+   717–719 passes all 45 BF16 KV and logit checks. Maximum absolute
+   and relative L2 errors are 0.902 and 1.521 epsilon. Apply the
+   T917 query checks to Llama and retain its original limits.
+2. With `causal_precision("mistral_padded", 717, torch.float32)`,
+   decode.1 logit error reaches 0.1184 because only the reference
+   sees the mask. Supplying the mask on the native path reduces it
+   to 6.071e-8. For Qwen3 mixed windows the corresponding errors
+   are 0.2444 and 7.369e-8. Exclude invalid rows from prefill
+   comparisons and account for physical eviction in cached tensors.
+   The FP32 T919 audit already handles both.

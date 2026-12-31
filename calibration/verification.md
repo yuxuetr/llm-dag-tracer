@@ -31813,3 +31813,59 @@ input. Editing one returned layer-one history slot failed
 the suffix check. Restored runs and all 19 selected tests
 passed on both builds. This measurement path is separate
 from the ordinary calibrated report.
+
+### T987 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3_scaled_'`.
+Use the [T986](#t986-results) measurements plus one score
+tensor per layer per export. The SDPA kernel does not expose
+internal scores. Reconstruct them in FP64 from the observed
+expanded Q and K and the observed scale. Compare with the
+grouped FP64 reference using two original key heads, each
+serving two queries, and divide by the square root of 128.
+All 20 selected tests passed on both builds. The second
+export rejects a one-row position shift or one hidden key,
+as well as the two T986 interventions. All restorations pass.
+
+For each of seeds 741–743, both dtypes and both constructions
+call `llama3_export_measurements` with two rows containing
+each of the three T986 ranges or `LLAMA3_SPARSE`.
+The sparse positions are 0, 1, 2, 8188, 8189, 8191, 8192,
+8193, 131070 and 131071. Compare with the range starting
+at 131062. The tokens, weights, physical lengths and final
+two query positions are identical. Both builds produced
+the same 48 × 2 × 51 measurements.
+
+The table shows maximum relative L2 errors across both
+exports and all three calibration seeds. Scores are for
+layer zero. Each pair gives adjacent then sparse positions.
+
+| Construction | Dtype | Ideal scores | Adjusted scores | Ideal logits |
+| --- | --- | --- | --- | --- |
+| Direct | BF16 | 0.00694 / 0.00722 | 0.00697 / 0.00706 | 0.00772 / 0.00707 |
+| Direct | FP16 | 0.00139 / 0.00139 | 0.000850 / 0.000940 | 0.000742 / 0.000837 |
+| Cast | BF16 | 0.00777 / 0.955 | 0.00735 / 0.00700 | 0.00804 / 0.01256 |
+| Cast | FP16 | 0.00128 / 0.845 | 0.000884 / 0.000915 | 0.000838 / 0.00848 |
+
+After a whole-model cast the error in the rotation of
+nearby keys largely cancels against the query rotation.
+Large gaps expose it even with only ten physical tokens.
+The adjusted reference isolates the residual after grid
+and phase rounding. It cannot certify ideal-phase accuracy.
+
+**Freeze before validation.** Apply the [T946 rule](#t946-results)
+to the adjusted errors, rounding twice each maximum up to
+a power of two in input epsilon units. Separate reconstructed
+scores from the other 47 fields. Each group of 12 requests
+provides 48 scores and 564 other measurements.
+
+| Construction | Dtype | Score maxima (abs, rel) | Other maxima (abs, rel) | Score limits | Other limits |
+| --- | --- | --- | --- | --- | --- |
+| Direct | BF16 | 0.08285, 1.540 | 0.69390, 1.052 | 0.25, 4 | 2, 4 |
+| Direct | FP16 | 0.07494, 1.528 | 0.58480, 0.902 | 0.25, 4 | 2, 2 |
+| Cast | BF16 | 0.08281, 1.368 | 0.67776, 1.092 | 0.25, 4 | 2, 4 |
+| Cast | FP16 | 0.07701, 1.394 | 0.62942, 0.959 | 0.25, 4 | 2, 2 |
+
+Both initialization paths yield the same bounds independently.
+Reserve seeds 744–746 for T988. Keep the two reference scopes
+and both construction paths separate in the results.

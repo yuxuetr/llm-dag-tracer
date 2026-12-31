@@ -3582,6 +3582,15 @@ def llama3_export_measurements(seed, positions, dtype, native, monkeypatch):
       adjusted = a.reference(*args, include_sdpa=True)
     for measurements, expected in ((ideal, exact), (rounded, adjusted)):
       measurements.update(attention.errors(stage, expected, visible, dtype, 2))
+      for i, (operands, options, _) in enumerate(attention.calls):
+        # Reconstruct pre-softmax scores from the SDPA boundary in FP64.
+        # The reference groups four queries over the two original KV heads.
+        q, k = operands[:2]
+        scores = (q.double() @ k.double().transpose(-1, -2)) * options["scale"]
+        queries = expected[f"sdpa_{i}.query"].unflatten(1, (2, 2))
+        target = torch.einsum("bngtd,bnsd->bngts", queries, expected[f"key_{i}"])
+        field = f"{stage}.sdpa_{i}.scores"
+        measurements[field] = a.precision_error(scores, target.flatten(1, 2) / 128**0.5, field)
       for name, tensor in results.items():
         target = expected[name.removeprefix("present_")]
         field = f"{stage}.{name}"
@@ -3600,6 +3609,7 @@ def test_llama3_scaled_handoff(offset, dtype, native, monkeypatch):
   positions = torch.arange(offset, offset + 10).repeat(2, 1)
   ideal, rounded = llama3_export_measurements(741, positions, dtype, native, monkeypatch)
   required = a.sdpa_fields("llama3_scaled", (2, 3, 1, 1))
+  required.update(f"decode.{step}.sdpa_{i}.scores" for step in (3, 4) for i in range(2))
   assert ideal.keys() == rounded.keys() == required
   for stage in ("decode.3", "decode.4"):
     assert ideal[f"{stage}.sdpa_0.value"] == rounded[f"{stage}.sdpa_0.value"]
@@ -3609,7 +3619,32 @@ def test_llama3_scaled_handoff(offset, dtype, native, monkeypatch):
         assert rounded[field]["relative"] < ideal[field]["relative"]
 
 
-@pytest.mark.parametrize("fault", ["phase", "cache"])
+LLAMA3_SPARSE = (0, 1, 2, 8188, 8189, 8191, 8192, 8193, 131070, 131071)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+def test_llama3_scaled_distance(dtype, native, monkeypatch):
+  dense = torch.arange(131062, 131072).repeat(2, 1)
+  sparse = torch.tensor(LLAMA3_SPARSE).repeat(2, 1)
+  assert torch.equal(dense[:, -2:], sparse[:, -2:])
+  close, _ = llama3_export_measurements(741, dense, dtype, native, monkeypatch)
+  far, adjusted = llama3_export_measurements(741, sparse, dtype, native, monkeypatch)
+  for stage in ("decode.3", "decode.4"):
+    assert far[f"{stage}.sdpa_0.query"] == close[f"{stage}.sdpa_0.query"]
+    assert far[f"{stage}.sdpa_0.value"] == close[f"{stage}.sdpa_0.value"]
+    for layer in (0, 1):
+      field = f"{stage}.sdpa_{layer}.scores"
+      assert far[field]["dtype"] == "torch.float64"
+      assert far[field] != close[field]
+    if not native:
+      for name in ("sdpa_0.scores", "logits"):
+        field = f"{stage}.{name}"
+        assert far[field]["relative"] > close[field]["relative"]
+        assert far[field]["relative"] > adjusted[field]["relative"]
+
+
+@pytest.mark.parametrize("fault", ["phase", "cache", "position", "mask"])
 def test_llama3_scaled_handoff_fault(fault, monkeypatch):
   import attention_numerics as a
 
@@ -3621,6 +3656,11 @@ def test_llama3_scaled_handoff_fault(fault, monkeypatch):
     if fault == "phase":
       grid = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
       grid.copy_(grid.bfloat16())
+    if fault in ("position", "mask"):
+      name = "position_ids" if fault == "position" else "attention_mask"
+      inputs = dict(inputs)
+      inputs[name] = inputs[name].clone()
+      inputs[name][1, 0] -= 1
     outputs = replay(prepared, inputs, stage, vocab)
     if fault == "cache":
       key = outputs[prepared.output_names.index("present_key_1")].clone()
@@ -3631,8 +3671,13 @@ def test_llama3_scaled_handoff_fault(fault, monkeypatch):
       )
     return outputs
 
-  positions = torch.arange(131062, 131072).repeat(2, 1)
-  message = "rope.cos: wrong phase" if fault == "phase" else "present_key_1: wrong cache suffix"
+  positions = torch.tensor(LLAMA3_SPARSE).repeat(2, 1)
+  message = {
+    "phase": "rope.cos: wrong phase",
+    "position": "rope.cos: wrong phase",
+    "cache": "present_key_1: wrong cache suffix",
+    "mask": "sdpa_0.mask: wrong visible keys",
+  }[fault]
   with monkeypatch.context() as patch:
     patch.setattr(a, "replay_program", edit)
     with pytest.raises(NumericalConflict, match=f"decode.4.{message}"):

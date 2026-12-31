@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P658](#p658--check-decoder-output-projections) — **0/1 tasks complete** (T909).
+
 [P653–P657](#p653p657-design-and-acceptance) — **5/5 tasks complete** (T904–T908).
 
 [P652](#p652--check-live-qwen2-rotary-views) — **1/1 tasks complete** (T903).
@@ -6263,3 +6265,16 @@ the live contract. Preserve public protocols, counts and partial coverage.
 **Progress** — **1/1 engine tasks complete** (T908). **P1**
 
 - [x] **T908** *(DONE)* T904–T907. Replay the 17 affected public pairs with late-layer changes and restoration. Compare all 69 clean pairs, public field matrix and compute exports with T902. Run regression gates on both builds and reassess open fields from available independent evidence. — Both builds rejected 34 live edits and 12,332 graph or counter edits. All 12 files reproduced T902. [T908](calibration/verification.md#t908-results).
+
+
+## P658 — Check decoder output projections
+
+**Progress** — **0/1 engine tasks complete** (T909). **P0**
+
+[T908](calibration/verification.md#t908-results) exposed 18 undetected
+overlapping inputs. Follow the SDPA result through its transpose,
+optional copy and head merge. Require the MLP product and final norm
+at their respective consumers. Check origin even when a replacement
+has the correct layout. Keep these checks on the three proven families.
+
+- [ ] **T909** *(TODO)* T908. Reject overlap and lost provenance at the attention output, MLP down projection and logits head. Restore clean inputs, repeat the 17 pinned pairs and compare the 69-pair compute reports on both builds.

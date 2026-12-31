@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P702–P706](#p702p706-design-and-acceptance) — **0/5 tasks complete** (T953–T957).
+[P702–P706](#p702p706-design-and-acceptance) — **1/5 tasks complete** (T953–T957).
 
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
@@ -6875,9 +6875,9 @@ Keep FP32 bytes and both public protocols unchanged.
 
 ## P702 — Require complete stage evidence
 
-**Progress** — **0/1 engine tasks complete** (T953). **P0**
+**Progress** — **1/1 engine tasks complete** (T953). **P0**
 
-- [ ] **T953** *(TODO)* T952. Detect missing, replaced or extra fields on grouped, latent and routed paths. Verify both schedules and the original per-stage denominators.
+- [x] **T953** *(DONE)* T952. Detect missing, replaced or extra fields on grouped, latent and routed paths. Verify both schedules and the original per-stage denominators. — Both builds passed 37 tests and matched all 336 prior field sets. [T953](calibration/verification.md#t953-results).
 
 ## P703 — Validate numerical evidence and share limits
 

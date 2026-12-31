@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P653–P657](#p653p657-design-and-acceptance) — **0/5 tasks complete** (T904–T908).
+[P653–P657](#p653p657-design-and-acceptance) — **1/5 tasks complete** (T904–T908).
 
 [P652](#p652--check-live-qwen2-rotary-views) — **1/1 tasks complete** (T903).
 
@@ -6236,9 +6236,9 @@ the live contract. Preserve public protocols, counts and partial coverage.
 
 ## P653 — Check both halves and rotary sums
 
-**Progress** — **0/1 engine tasks complete** (T904). **P0**
+**Progress** — **1/1 engine tasks complete** (T904). **P0**
 
-- [ ] **T904** *(TODO)* T903. Bind the negative second half and positive first half to the same original Qwen2 head as the cosine product. Require both products in the corresponding sum.
+- [x] **T904** *(DONE)* T903. Bind the negative second half and positive first half to the same original Qwen2 head as the cosine product. Require both products in the corresponding sum. — Both builds rejected all 12 late-layer edits and passed 32 focused cases. [T904](calibration/verification.md#t904-results).
 
 ## P654 — Check live attention inputs
 

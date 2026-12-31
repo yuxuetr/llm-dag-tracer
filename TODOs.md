@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P708–P712](#p708p712-design-and-acceptance) — **0/5 tasks complete** (T959–T963).
+[P708–P712](#p708p712-design-and-acceptance) — **1/5 tasks complete** (T959–T963).
 
 [P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
@@ -6948,9 +6948,9 @@ public protocols and the numerical limits unchanged.
 
 ## P708 — Recheck pinned model evidence
 
-**Progress** — **0/1 engine tasks complete** (T959). **P0**
+**Progress** — **1/1 engine tasks complete** (T959). **P0**
 
-- [ ] **T959** *(TODO)* T958. Match the cached release digests and declarations, resolve all native-pass configs offline and reconcile remaining fields against T914 in both builds.
+- [x] **T959** *(DONE)* T958. Match the cached release digests and declarations, resolve all native-pass configs offline and reconcile remaining fields against T914 in both builds. — Both builds matched 75 pins and resolved 69 configs. All 476 open fields remain. [T959](calibration/verification.md#t959-results).
 
 ## P709 — Challenge both rows of padded attention
 

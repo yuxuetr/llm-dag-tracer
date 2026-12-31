@@ -30242,3 +30242,44 @@ the existing expert bounds. Across the new holdout rows the largest
 absolute error in input epsilons was 0.008795 (rounded up, raw FP16)
 and the largest relative L2 error was 1.397598 (normalized BF16).
 The native measurements remain independent of these observations.
+
+### T944 results
+
+Both [T940 builds](#t940-results) passed 5,599 distinct Python tests
+at 155d107. Match grouped `python tests/check_warnings.py -vv`
+results against `--with-generation --collect-only`, including
+`tests/generation_components.py`. The single loopback skip passed
+separately with two local Gloo ranks. The same 18 reviewed warnings
+remain. Pyright passed for `src tests` on both builds. Ruff checked
+all 122 files. Both runs of
+`cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli`
+passed 93 tests with existing macOS SDK lookup warnings.
+
+Both builds reproduced all 8,808 earlier measurements from T925–926,
+T930–931 and T933–934 and the 74-profile FP32 JSON from T919 byte
+for byte. The [T943](#t943-results) comparisons cover T937–938.
+All 12 T914 and two T919 report digests matched. Recounting both
+saved public matrices gave 5,197 verified of 5,673 applicable fields
+on 69 native passes. The 476 open fields include 414 partial, 56
+unknown, three conflicts and three mismatches. Across all 75 releases
+5,300 of 6,296 are verified and zero releases are complete. The pinned
+local snapshots still lack the three sets of headers and five explicit
+position limits. The 36 opaque kernel rows remain unknown. No public
+replay, trained weights or downstream run was involved.
+
+#### Priorities after T944
+
+1. Check history before the first export. After the two-token native
+   chunk in the Qwen3 handoff, change the first retained K or V entry
+   in row zero by one step toward infinity. Across seeds 720–722
+   and both dtypes, all 24 changes evaded the checks on both builds.
+   The sliding layer changed 12 reports within tolerance. The full
+   layer's masked slot preserved the other 12 reports exactly.
+2. Calibrate unpadded Llama, Qwen2, Mistral and full Qwen3 separately
+   before admitting them. The guard rejects all four. Isolated
+   measurements at seed 717 with no numerical acceptance decision
+   gave 35 direct and 47 handoff rows per dtype and fixture on both
+   builds. The largest absolute BF16 error in input epsilon units
+   was 3.5093 or less for Qwen3 and below 0.51 for the others.
+3. Revisit public coverage when pinned source evidence changes or
+   measurable operator work becomes available.

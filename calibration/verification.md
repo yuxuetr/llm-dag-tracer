@@ -30355,3 +30355,29 @@ For each column round twice the maximum up to a power of two across
 both builds. Replaying the 36 requests with the frozen limits matched
 all 1,476 calibration measurements per build. The limits apply only to
 these synthetic CPU requests. Padded fixtures retain their own limits.
+
+### T947 results
+
+On both [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k '(sdpa_precision_handoff and qwen3 and (717 or 718 or 719)) or sdpa_precision_scope'`.
+The 12 full-attention cases and the scope guard failed before
+admission. All 25 now pass, including 12 mixed-window controls.
+The full variant retains every position in both layers. Its two
+KV heads have width 16. Check the [T946](#t946-results) positions
+and shapes, including the second export's actual history.
+
+Apply the same rounding rule separately to normalized Q/K
+(including native and exported stored keys) and the remaining
+observations on 717–719. The two builds agreed on 492 measurements
+and replayed them exactly with the limits enabled.
+
+| Fixture | Dtype | Rows | Maximum absolute in eps | Maximum relative L2 in eps | Limits |
+| --- | --- | ---: | ---: | ---: | --- |
+| Qwen3 other | BF16 | 144 | 0.829523 | 1.085963 | 2, 4 |
+| Qwen3 Q/K | BF16 | 102 | 4.236843 | 0.854807 | 16, 2 |
+| Qwen3 other | FP16 | 144 | 0.996184 | 1.247978 | 2, 4 |
+| Qwen3 Q/K | FP16 | 102 | 3.892214 | 0.877857 | 8, 2 |
+
+The resulting limits coincide with [T941](#t941-results).
+Both Qwen3 variants use the same Q/K rule. Other fixtures and
+unsupported dtypes and request lengths keep their previous checks.

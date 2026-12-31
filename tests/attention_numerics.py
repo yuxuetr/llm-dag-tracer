@@ -21,11 +21,12 @@ PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 
-# Absolute and relative L2 limits in input epsilon units (T925–T946).
+# Absolute and relative L2 limits in input epsilon units (T925–T947).
 # Normalized Q/K, latent cache entries and small expert outputs have separate bounds.
 SDPA_LIMITS = {
   "llama": {torch.bfloat16: (2, 2), torch.float16: (1, 2)},
   "qwen2": {torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+  "qwen3": {torch.bfloat16: (2, 4), torch.float16: (2, 4)},
   "mistral": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
   "qwen2_padded": {torch.bfloat16: (1, 2), torch.float16: (2, 2)},
   "mistral_padded": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
@@ -821,7 +822,9 @@ def check_export(
         continue  # Already checked exactly at the dispatch boundary.
       if "kv_latent_" in field:
         absolute, relative = 8, 2
-      elif case == "qwen3_window" and field.endswith((".query", ".key", "key_0", "key_1")):
+      elif model.config.model_type == "qwen3" and field.endswith(
+        (".query", ".key", "key_0", "key_1")
+      ):
         absolute, relative = (16 if dtype == torch.bfloat16 else 8), 2
       elif field.endswith((".selected_1", ".shared_1", ".routed_1", ".moe_1")):
         absolute = 1 / 32 if case == "moe_raw" and dtype == torch.float16 else 1 / 64

@@ -1909,7 +1909,7 @@ def test_missing_rotary_boundary(monkeypatch):
 
 
 MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
-UNPADDED = ("llama", "qwen2", "mistral")
+UNPADDED = ("llama", "qwen2", "mistral", "qwen3")
 
 
 @pytest.mark.parametrize(
@@ -2232,7 +2232,7 @@ def test_sdpa_precision_scope():
   with pytest.raises(ValueError, match="uncalibrated"):
     check_export("mistral_padded", 6, dtype=torch.bfloat16)
   with pytest.raises(ValueError, match="unsupported"):
-    check_export("qwen3", 7, dtype=torch.float16)
+    check_export("unknown", 7, dtype=torch.float16)
   for case in (*UNPADDED, "moe", "moe_raw", "qwen3_window"):
     with pytest.raises(ValueError, match="uncalibrated"):
       check_export(case, 6, dtype=torch.bfloat16)

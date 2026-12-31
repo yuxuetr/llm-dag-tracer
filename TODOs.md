@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P659–P663](#p659p663-design-and-acceptance) — **1/5 tasks complete** (T910–T914).
+[P659–P663](#p659p663-design-and-acceptance) — **2/5 tasks complete** (T910–T914).
 
 [P658](#p658--check-decoder-output-projections) — **1/1 tasks complete** (T909).
 
@@ -6307,9 +6307,9 @@ protocols and never promote fields from unchanged counters alone.
 
 ## P660 — Check positions at rotary lookup
 
-**Progress** — **0/1 engine tasks complete** (T911). **P0**
+**Progress** — **1/1 engine tasks complete** (T911). **P0**
 
-- [ ] **T911** *(TODO)* T910. Bind the live rotary tables to the request positions and frequency source. Reject shifted positions even at identical cache lengths. Include prefill, batched decode, lost provenance and clean restoration.
+- [x] **T911** *(DONE)* T910. Bind the live rotary tables to the request positions and frequency source. Reject shifted positions even at identical cache lengths. Include prefill, batched decode, lost provenance and clean restoration. — Each build rejected 36 edits and passed all 60 batched position and layout checks. [T911](calibration/verification.md#t911-results).
 
 ## P661 — Verify the SDPA mask from request geometry
 

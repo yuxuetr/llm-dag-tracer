@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P726](#p726--verify-the-remaining-causal-score-scales) — **0/1 tasks complete** (T977).
+[P726](#p726--verify-the-remaining-causal-score-scales) — **1/1 tasks complete** (T977).
 
 [P721–P725](#p721p725-design-and-acceptance) — **5/5 tasks complete** (T972–T976).
 
@@ -7156,6 +7156,6 @@ existing family and layer selection. Check the clean, edited
 and restored paths on both builds and preserve the evidence
 schema and field totals.
 
-**Progress** — **0/1 engine tasks complete** (T977). **P0**
+**Progress** — **1/1 engine tasks complete** (T977). **P0**
 
-- [ ] **T977** *(TODO)* T976. Reject common score changes for the remaining supported SDPA owners, including folded, packed and hybrid cases. Recheck all 63 pinned pairs and the native matrix.
+- [x] **T977** *(DONE)* T976. Reject common score changes for the remaining supported SDPA owners, including folded, packed and hybrid cases. Recheck all 63 pinned pairs and the native matrix. — Both builds rejected all 126 edited graphs across 2,174 attention layers and passed all restorations. [T977](calibration/verification.md#t977-results).

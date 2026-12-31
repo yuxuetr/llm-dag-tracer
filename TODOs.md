@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P758–P762](#p758p762-design-and-acceptance) — **0/5 tasks complete** (T1009–T1013).
+[P758–P762](#p758p762-design-and-acceptance) — **1/5 tasks complete** (T1009–T1013).
 
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
@@ -7611,9 +7611,9 @@ No public coverage increase follows from synthetic tests alone.
 
 ## P758 — Validate full-width export preparation
 
-**Progress** — **0/1 engine tasks complete** (T1009). **P0**
+**Progress** — **1/1 engine tasks complete** (T1009). **P0**
 
-- [ ] **T1009** *(TODO)* T1007. Check independent width and low-rank settings, meta and materialized grids, changes, missing evidence and restoration in both builds.
+- [x] **T1009** *(DONE)* T1007. Check independent width and low-rank settings, meta and materialized grids, changes, missing evidence and restoration in both builds. — Both builds passed ten new preparation checks and twelve existing grid controls. [T1009](calibration/verification.md#t1009-results).
 
 ## P759 — Compare exported and eager MLA scores
 

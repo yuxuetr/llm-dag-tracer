@@ -32397,3 +32397,49 @@ sparse dot error with a cast grid was 7.562709. With the FP32
 grid the largest was 0.032627. The measurements concern the
 rotary contribution to an unscaled dot on fixed vectors.
 They cannot establish long-context accuracy or checkpoint quality.
+
+### T1001 results
+
+Repeat the [T989 commands](#t989-results) in both [T997
+environments](#t997-results). Include all attention tests
+and the separate YaRN file. Use fresh logs per build. The
+unique passing IDs exactly matched all 6,861 collected with
+generation enabled. Counts were 649 inventory including OCR
+and SVG, one two-rank Gloo test rerun on loopback, 773
+architecture, 33 decoder, 330 generation, 1,654 verification,
+1,195 adjacent, 2,070 attention and 156 YaRN. Pyright on
+`src tests`, Ruff on 123 files and all 93 Rust tests passed.
+The same 17 reviewed tensor assignment warnings, one legacy
+weight normalization warning and macOS SDK warnings remain.
+
+All 16 stored checksums passed. The 74 FP32 and 336 SDPA
+requests reproduced T919 and T957 byte for byte, including
+17,544 SDPA measurements. Both fresh native rebuilds matched
+T914 exactly. All 75 configuration digests matched. The 69
+native resolutions still verify 5,197 of 5,673 applicable
+fields. Of 476 gaps, 414 are partial compute claims, 36 are
+unknown kernel costs, 15 lack header evidence, five lack
+position limits, three have conflicting index totals and
+three have mismatched logits shapes or storage dtypes.
+Across 75 releases 5,300 of 6,296 fields are verified.
+No release has all applicable fields verified.
+
+#### V3.2 index selection experiment
+
+The existing scalar indexer control uses identity rotations,
+eight channels and budget two. The main MLA path in T999 uses
+adjacent input pairs. The V3.2 indexer rotates split halves.
+A separate CPU experiment used its pinned 128 channels, 64
+heads and budget 2048. Give two candidate keys at positions
+0 and 4096 a single active rotary pair at index 1. A third
+nonrotary key and 2045 synthetic copies of it fill the cache.
+Score one more nonrotary key at 163839. The 2047 nonrotary
+keys all beat both contenders. Only one more slot is available.
+
+On both builds the FP32 table kept physical slot 0 with BF16
+scores 1.679379 and 1.168761. Casting the table kept slot 1
+with scores 1.439073 and 1.670046. FP16 showed the same change.
+This is a constructed cutoff with positive separation. The
+next priority is to reproduce it with independent score and
+cache checks and an exact selected set. No operation cost or
+checkpoint field follows from this experiment.

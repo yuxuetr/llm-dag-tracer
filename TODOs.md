@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P728–P732](#p728p732-design-and-acceptance) — **3/5 tasks complete** (T979–T983).
+[P728–P732](#p728p732-design-and-acceptance) — **4/5 tasks complete** (T979–T983).
 
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
@@ -7220,9 +7220,9 @@ current protocol, offline inputs and public denominators.
 
 ## P731 — Measure scaled low precision separately
 
-**Progress** — **0/1 engine tasks complete** (T982). **P1**
+**Progress** — **1/1 engine tasks complete** (T982). **P1**
 
-- [ ] **T982** *(TODO)* T981. Measure native BF16 and FP16 offsets against ideal and rounded phases on two disjoint seed sets. Separate phase error from decoder error, check evidence coverage and leave uncalibrated exports disabled.
+- [x] **T982** *(DONE)* T981. Measure native BF16 and FP16 offsets against ideal and rounded phases on two disjoint seed sets. Separate phase error from decoder error, check evidence coverage and leave uncalibrated exports disabled. — Both builds reproduced 5,040 measurements and passed 116 selected tests. [T982](calibration/verification.md#t982-results).
 
 ## P732 — Reconcile the high-offset checks
 

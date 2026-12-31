@@ -29389,3 +29389,31 @@ Both environments passed all 49 selected cases. Each detected exposing
 the masked key, exchanging row positions, rolling the last layer's
 values and dropping them. Missing values remained unavailable and the
 other changes were conflicts. All eight restorations matched exactly.
+
+### T919 results
+
+Run the [offline attention audit](../README.md#offline-attention-and-routing-checks)
+twice in each [T916 environment](#t916-results). Before adding the
+padded rows the denominator test failed at 62 of 74 profiles.
+Each new family contributes three padded eager runs, a direct export,
+a chunked eager run and a handoff, with 21, 21, 21, 11, 28 and 31
+comparisons respectively. Use the T918 mask. A direct prefill takes
+no position IDs and returns only logits. Its reference cache uses the
+default position range. Shift decode positions by one and four in the
+two rows. For the handoff, continue from the actual cache after native
+chunks of two and three, preserving tensor identity into each export.
+
+Both builds passed the 55 selected tests, including ten new export
+controls and clean replays. Exposing the first masked prompt key changed
+logits. Exposing the gap in decode.1 changed the second layer key.
+Swapping decode.2 positions changed the first layer key. Rolling the
+handoff values changed the returned value cache. A missing second
+layer key on the last export was unavailable.
+
+All 74 profiles passed twice per build. Each repeat was byte-identical
+within its build. Removing the two padded cases reproduced every T915
+row and configuration digest. Padded and unpadded configurations also
+had identical digests. Maximum absolute error over 133 comparisons
+per padded family was 1.597e-7 for Qwen2 and 1.621e-7 for Mistral.
+Run `shasum -a 256 --check SHA256SUMS` in the ignored directory
+`out/verification-matrix/t919` to check the saved pair.

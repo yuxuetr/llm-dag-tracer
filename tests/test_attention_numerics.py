@@ -376,6 +376,8 @@ def test_ambiguous_cutoff_is_unavailable(monkeypatch, cutoff):
     "llama",
     "qwen2",
     "mistral",
+    "qwen2_padded",
+    "mistral_padded",
     "qwen3_window",
     "mla_complex",
     "mla_direct",
@@ -389,7 +391,7 @@ def test_export_vs_reference(case):
   errors = check_export(case, 7)
   key, value = (
     ("key", "value")
-    if case in ("llama", "qwen2", "mistral", "qwen3_window")
+    if case in ("llama", "qwen2", "mistral", "qwen2_padded", "mistral_padded", "qwen3_window")
     else ("kv_latent", "k_rope")
   )
   assert set(errors) == {"prefill.logits", "decode.1.logits", "decode.2.logits"} | {
@@ -454,10 +456,17 @@ def test_attention_profile_denominators():
   from attention_numerics import profiles
 
   cases = list(profiles())
-  assert len(cases) == len(set(cases)) == 62
-  assert sum(1 for _, _, export, _ in cases if export) == 18
-  assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 6
-  assert sum(1 for _, _, export, chunks in cases if export and chunks == (2, 3, 1, 1)) == 6
+  assert len(cases) == len(set(cases)) == 74
+  assert sum(1 for _, _, export, _ in cases if export) == 22
+  assert sum(1 for *_, chunks in cases if chunks == (2, 3, 1)) == 8
+  assert sum(1 for _, _, export, chunks in cases if export and chunks == (2, 3, 1, 1)) == 8
+  for case in ("qwen2_padded", "mistral_padded"):
+    assert {profile[1:] for profile in cases if profile[0] == case} == {
+      *((n, False, (1, 1)) for n in (2, 3, 5)),
+      (7, True, (1, 1)),
+      (5, False, (2, 3, 1)),
+      (3, True, (2, 3, 1, 1)),
+    }
   for family, lengths in (("qwen2", {1, 6, 17}), ("mistral", {2, 3, 5})):
     assert {
       n for f, n, export, steps in cases if f == family and not export and steps == (1, 1)
@@ -547,6 +556,8 @@ def test_chunked_history(monkeypatch, fault):
     ("llama", 7),
     ("qwen2", 7),
     ("mistral", 7),
+    ("qwen2_padded", 7),
+    ("mistral_padded", 7),
     ("qwen3_window", 7),
     ("mla_rank_pairs", 11),
     ("moe", 17),
@@ -625,6 +636,51 @@ def test_chunked_export_history_controls(monkeypatch, fault, field):
     a.check_export(case, 3, (2, 3, 1, 1))
   if fault == "missing":
     assert not isinstance(info.value, NumericalConflict)
+
+
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("prompt", "prefill.logits"),
+    ("mask", "decode.1.present_key_1"),
+    ("position", "decode.2.present_key_0"),
+    ("history", "decode.3.present_value_0"),
+    ("missing", "decode.4.present_key_1"),
+  ],
+)
+def test_padded_export_fault(case, fault, field, monkeypatch):
+  import attention_numerics as a
+
+  replay = a.replay_program
+  prefix, chunks = (3, (2, 3, 1, 1)) if fault in ("history", "missing") else (7, (1, 1))
+
+  def corrupt(prepared, inputs, stage, vocab):
+    if fault == "prompt" and stage == "prefill":
+      assert "position_ids" not in inputs
+      inputs["attention_mask"] = inputs["attention_mask"].clone()
+      inputs["attention_mask"][0, 0] = 1
+    if fault == "mask" and stage == "decode.1":
+      inputs["attention_mask"] = inputs["attention_mask"].clone()
+      inputs["attention_mask"][1, -2] = 1
+    if fault == "position" and stage == "decode.2":
+      inputs["position_ids"] = inputs["position_ids"].flip(0)
+    if fault == "history" and stage == "decode.3":
+      inputs["past_value_0"] = inputs["past_value_0"].roll(1, 2)
+    result = replay(prepared, inputs, stage, vocab)
+    if fault == "missing" and stage == "decode.4":
+      return tuple(
+        None if name == "present_key_1" else value
+        for name, value in zip(prepared.output_names, result, strict=True)
+      )
+    return result
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "replay_program", corrupt)
+    with pytest.raises(ValueError, match=field) as error:
+      a.check_export(case, prefix, chunks)
+    assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  assert len(a.check_export(case, prefix, chunks)) == (11 if prefix == 7 else 31)
 
 
 def test_chunked_export_report(monkeypatch):

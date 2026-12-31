@@ -1040,6 +1040,7 @@ def profiles():
     "llama",
     "qwen2",
     "mistral",
+    *PADDED,
     "qwen3",
     "qwen3_window",
     "mla_complex",
@@ -1052,7 +1053,7 @@ def profiles():
   ):
     if case == "qwen3_window":
       lengths = (3, 4, 5, 9, 17)
-    elif case == "mistral":
+    elif case == "mistral" or case in PADDED:
       lengths = (2, 3, 5)
     elif case in ("llama", "qwen2", "qwen3"):
       lengths = (1, 6, 17)
@@ -1061,7 +1062,7 @@ def profiles():
     for prefix in lengths:
       yield case, prefix, False, (1, 1)
     yield case, 7, True, (1, 1)
-  chunked = ("llama", "qwen2", "mistral", "qwen3_window", "mla_rank_pairs", "moe")
+  chunked = ("llama", "qwen2", "mistral", *PADDED, "qwen3_window", "mla_rank_pairs", "moe")
   for case in chunked:
     yield case, 5, False, (2, 3, 1)
   for case in chunked:

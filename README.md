@@ -1738,16 +1738,19 @@ from the repository root with the development dependencies installed.
 HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/attention_numerics.py > attention.json
 ```
 
-The JSON reports 62 profiles for tiny Llama, Qwen2, Mistral, Qwen3,
-DeepSeek-V2 and DeepSeek-V3 decoders. Of these, 50 check prefill and
-two single-token steps in eager execution (38) or exported SDPA (12).
+The JSON reports 74 profiles for tiny Llama, Qwen2, Mistral, Qwen3,
+DeepSeek-V2 and DeepSeek-V3 decoders. Of these, 58 check prefill and
+two single-token steps in eager execution (44) or exported SDPA (14).
 The [Qwen2 and Mistral checks](calibration/verification.md#t915-results)
 exercise nonzero Q/K/V biases and a uniform three-token window,
-respectively.
+respectively. Their [padded profiles](calibration/verification.md#t919-results)
+mask different keys in each row and vary decode positions. Direct SDPA
+prefill uses the model's default positions and returns only logits.
+Its first decode uses reference history.
 The [V2 checks](calibration/verification.md#t661-results) use real
 FP64 arithmetic to verify the complex rotation and cached coordinates.
-Six [chunked eager runs](calibration/verification.md#t635-results) continue
-a five-token prefix with two, three and one token. Six more
+Eight [chunked eager runs](calibration/verification.md#t635-results) continue
+a five-token prefix with two, three and one token. Eight more
 [cache handoff runs](calibration/verification.md#t645-results) start
 with three tokens, process chunks of two and three in eager mode
 and pass the resulting cache to two consecutive single-token exports.
@@ -1760,6 +1763,13 @@ change a transpose in a live export when token and head counts coincide.
 They verify that both graph validation and the FP64 comparison detect it.
 The command exits 1 on a conflict or unknown. No trained checkpoint
 is loaded or scored.
+
+For [precision checks](calibration/verification.md#t917-results), run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k causal_precision`.
+These separate CPU tests compare FP32, BF16 and FP16 with FP64
+full prefixes. They include the rotated queries entering the attention
+score products of Qwen2, Mistral and dense Qwen3. Some BF16 query
+errors pass every cache and logit check in these small fixtures.
 
 ### Choosing a sequence mode
 

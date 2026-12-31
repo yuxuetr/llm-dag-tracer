@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P728–P732](#p728p732-design-and-acceptance) — **0/5 tasks complete** (T979–T983).
+[P728–P732](#p728p732-design-and-acceptance) — **1/5 tasks complete** (T979–T983).
 
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
@@ -7202,9 +7202,9 @@ current protocol, offline inputs and public denominators.
 
 ## P728 — Compare typed rotary evidence
 
-**Progress** — **0/1 engine tasks complete** (T979). **P0**
+**Progress** — **1/1 engine tasks complete** (T979). **P0**
 
-- [ ] **T979** *(TODO)* T978. Reject boolean substitutions in graph settings, the rotary owner's configuration and the live gain. Preserve numeric equivalents and check missing evidence, restoration and pinned graphs in both modes.
+- [x] **T979** *(DONE)* T978. Reject boolean substitutions in graph settings, the rotary owner's configuration and the live gain. Preserve numeric equivalents and check missing evidence, restoration and pinned graphs in both modes. — Both builds passed 54 tests and rejected all 12 edits to the pinned pair. [T979](calibration/verification.md#t979-results).
 
 ## P729 — Check exact retained decoder history
 

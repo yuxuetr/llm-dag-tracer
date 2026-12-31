@@ -30447,3 +30447,45 @@ Both builds passed 20 tests. All 40 graphs passed the intervention,
 failed after the constant substitution and passed again after
 restoration. The changed requests have no numerical pass decision.
 `check_export` alone still measures only the original requests.
+
+### T950 results
+
+On both [T946 builds](#t946-results) collect with
+`python tests/check_warnings.py --with-generation --collect-only -q`.
+Run the groups in [T944](#t944-results) and reconcile exact test IDs.
+Each build passed 1,171 attention tests, 1,148 adjacent tests and
+3,438 other tests, including the two-rank Gloo case run separately
+with loopback access. All 5,757 distinct IDs passed. The warning
+guard accepted 18 existing warnings. Pyright passed on `src tests`.
+Ruff checked all 122 files. The offline locked Rust CLI tests passed
+93 cases per build with the existing macOS SDK lookup warnings.
+
+Replaying all 240 prior BF16 and FP16 requests on ten fixtures
+reproduced 13,608 floating measurements and 192 exact expert checks
+from T925–926, T930–931, T933–934, T937–938 with T943, and T941–942.
+The 74-profile FP32 report from `python tests/attention_numerics.py`
+matched T919 byte for byte. All 12 T914 and two T919 file digests
+matched.
+
+Recounting the two saved public matrices gave 5,197 verified out of
+5,673 applicable fields on the 69 native passes. The 476 outstanding
+fields comprise 414 partial, 56 unknown, three conflicts and three
+mismatches. The pinned local snapshots still lack headers for three
+releases and explicit position limits for five. The 36 opaque kernel
+rows have no measured FLOP count. On all 75 releases the total is
+5,300 of 6,296 with zero fully verified. No new public model replay,
+weight download or downstream run was performed.
+
+#### Priorities after T950
+
+1. Protect the history read by native attention before eviction.
+   At 15f4281 on the T948 Mistral handoffs, clone only the K or V
+   returned by layer zero's official cache update after the two- or
+   three-token continuation. Advance element [0, 0, 0, 0] one step
+   toward positive infinity. Leave the stored cache untouched.
+   All 24 edits escaped on each build. Fourteen left the reports
+   identical. Ten changed measurements within tolerance.
+2. Apply the T949 structural test to five dense and two routed MLA
+   fixtures. The same constant-mask edit on all 70 graphs preserved
+   all 28 seed 721 numerical reports on each build.
+3. Preserve the public unknowns until pinned evidence changes.

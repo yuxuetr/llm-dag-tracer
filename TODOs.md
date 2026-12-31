@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P720](#p720--check-dense-attention-score-scales) — **0/1 tasks complete** (T971).
+
 [P715–P719](#p715p719-design-and-acceptance) — **5/5 tasks complete** (T966–T970).
 
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
@@ -7064,3 +7066,18 @@ field counts and protocols. Use no trained weights.
 **Progress** — **1/1 engine tasks complete** (T970). **P1**
 
 - [x] **T970** *(DONE)* T969. Replay native public evidence against the pinned graphs, compare saved numerical reports byte for byte, reconcile test IDs and record unresolved fields and follow-up priorities. — Both builds passed 5,956 Python and 93 Rust tests. The 69 native rows and both numerical reports reproduced exactly. [T970](calibration/verification.md#t970-results).
+
+
+## P720 — Check dense attention score scales
+
+The [T970 edit](calibration/verification.md#t970-results)
+passed geometry checks on eight graphs in each build. Both
+framework versions set the score scale to the inverse square
+root of head width for all four dense rotary families. Enforce
+that relation at each original layer. Keep custom multipliers
+such as Granite's outside this rule. Confirm the 22 public
+pairs, check the shared error and restore all altered values.
+
+**Progress** — **0/1 engine tasks complete** (T971). **P0**
+
+- [ ] **T971** *(TODO)* T970. Reject shared scale changes for Llama, Qwen2, Qwen3 and Mistral in both modes. Recheck pinned geometry, custom scales and public evidence on both builds.

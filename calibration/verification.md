@@ -29809,3 +29809,32 @@ absolute and relative L2 limits in dtype epsilon units.
 | BF16 | Remaining | 300 | 0.3948, 0.9553 | 1, 2 |
 | FP16 | Latent | 42 | 2.1373, 0.6349 | 8, 2 |
 | FP16 | Remaining | 300 | 0.4238, 1.0318 | 1, 4 |
+
+### T931 results
+
+Use the [T930 loop](#t930-results) with seeds 720–722 after
+`e88797d`. Select `sdpa_precision and mla` in the attention tests.
+The builds agreed on all 684 holdout measurements. Maxima in epsilon
+units on each build were as follows. All four groups passed the
+limits unchanged.
+
+| Dtype | Latent | Remaining |
+| --- | --- | --- |
+| BF16 | 2.0810, 0.6474 | 0.4794, 0.8987 |
+| FP16 | 2.0865, 0.7448 | 0.3988, 0.9759 |
+
+In the BF16 native handoff on seed 720, suppressing the SDPA
+observations let six of seven graph edits pass. Erasing either Q or K
+block, using the value width for scale and removing the all-visible
+decode mask escaped the cache and logit checks. Removing this mask
+can be numerically equivalent. Its presence is a requirement of this
+specific export. Zero V instead failed at logits alone. The 37 tests
+on each build now identify each edit at the second SDPA call in
+decode.3 and reproduce the clean measurements after restoration.
+
+For each holdout chain independently intercept the second live
+`aten.scaled_dot_product_attention.default` in the first exported
+decode. Zero one Q/K block or all V, set the scale to 1/sqrt(10),
+or clear the last visible key in row zero, one edit per replay.
+Each build located all 84 changes by stage, layer and role and
+reproduced all 12 clean runs.

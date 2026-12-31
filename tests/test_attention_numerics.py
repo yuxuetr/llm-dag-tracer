@@ -1908,11 +1908,8 @@ def test_missing_rotary_boundary(monkeypatch):
   assert not isinstance(err.value, NumericalConflict)
 
 
-@pytest.mark.parametrize(
-  "case,seed",
-  [(c, s) for c in ("qwen2_padded", "mistral_padded") for s in range(717, 723)]
-  + [("mla_rank_pairs", s) for s in range(717, 720)],
-)
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded", "mla_rank_pairs"])
+@pytest.mark.parametrize("seed", range(717, 723))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
@@ -2100,6 +2097,52 @@ def test_mla_sdpa_precision_operands(fault, monkeypatch):
   with pytest.raises(ValueError, match="prefill.sdpa_1.key:") as err:
     check_export("mla_rank_pairs", 7, seed=717, dtype=torch.bfloat16)
   assert isinstance(err.value, NumericalConflict) == (fault == "width")
+
+
+@pytest.mark.parametrize(
+  "role", ["query_nope", "query_rope", "key_nope", "key_rope", "value", "mask", "scale"]
+)
+def test_mla_sdpa_precision_edit(role, monkeypatch):
+  import recurrent_numerics as shared
+  from attention_numerics import check_export
+
+  export = shared._export_program
+  aten = torch.ops.aten
+
+  def edit(prepared):
+    ep, strategy, warnings = export(prepared)
+    # Change only the second layer of the first exported decode.
+    if prepared.example_inputs[prepared.input_names.index("past_kv_latent_0")].size(-2) == 8:
+      node = [n for n in ep.graph.nodes if n.target == aten.scaled_dot_product_attention.default][1]
+      if role == "scale":
+        node.kwargs = {"scale": 10**-0.5}
+      elif role == "mask":
+        node.update_arg(3, None)
+      else:
+        operand, _, block = role.partition("_")
+        index = ("query", "key", "value").index(operand)
+        original = node.args[index]
+        with ep.graph.inserting_before(node):
+          if block:
+            bounds = (-1, 0, 6) if block == "nope" else (-1, 6, 14)
+            part = ep.graph.call_function(aten.slice.Tensor, (original, *bounds))
+            zeros = ep.graph.call_function(aten.zeros_like.default, (part,))
+            changed = ep.graph.call_function(aten.slice_scatter.default, (original, zeros, *bounds))
+          else:
+            changed = ep.graph.call_function(aten.zeros_like.default, (original,))
+          node.update_arg(index, changed)
+      ep.graph_module.recompile()
+    return ep, strategy, warnings
+
+  def run():
+    return check_export("mla_rank_pairs", 3, (2, 3, 1, 1), seed=720, dtype=torch.bfloat16)
+
+  clean = run()
+  with monkeypatch.context() as patch:
+    patch.setattr(shared, "_export_program", edit)
+    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_1.{role}:"):
+      run()
+  assert run() == clean
 
 
 def test_sdpa_precision_scope():

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P670–P671](#p670p671-design-and-acceptance) — **0/2 tasks complete** (T921–T922).
+[P670–P671](#p670p671-design-and-acceptance) — **1/2 tasks complete** (T921–T922).
 
 [P665–P669](#p665p669-design-and-acceptance) — **5/5 tasks complete** (T916–T920).
 
@@ -6440,9 +6440,9 @@ T916 rule. Freeze before evaluating the additional observations on
 
 ## P670 — Check Llama score inputs
 
-**Progress** — **0/1 engine tasks complete** (T921). **P0**
+**Progress** — **1/1 engine tasks complete** (T921). **P0**
 
-- [ ] **T921** *(TODO)* T920. Compare both live Llama queries at all three steps. Retain the original T717 bounds and K controls. Require the direct Q and V checks to catch projection erasures on the holdouts.
+- [x] **T921** *(DONE)* T920. Compare both live Llama queries at all three steps. Retain the original T717 bounds and K controls. Require the direct Q and V checks to catch projection erasures on the holdouts. — Both builds detected all 54 Q and V faults including nine BF16 stages missed by KV and logits. [T921](calibration/verification.md#t921-results).
 
 ## P671 — Align padded precision measurements
 

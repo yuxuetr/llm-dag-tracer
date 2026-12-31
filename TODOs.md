@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P689–P693](#p689p693-design-and-acceptance) — **0/5 tasks complete** (T940–T944).
+[P689–P693](#p689p693-design-and-acceptance) — **1/5 tasks complete** (T940–T944).
 
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
 
@@ -6702,9 +6702,9 @@ decisions. Check pinned local evidence before reporting coverage.
 
 ## P689 — Verify physical grouped attention copies
 
-**Progress** — **0/1 engine tasks complete** (T940). **P0**
+**Progress** — **1/1 engine tasks complete** (T940). **P0**
 
-- [ ] **T940** *(TODO)* T939. Check repeated heads, forwarded K/V including masked tokens and eviction against live inputs on existing padded exports. Require precise fault locations.
+- [x] **T940** *(DONE)* T939. Check repeated heads, forwarded K/V including masked tokens and eviction against live inputs on existing padded exports. Require precise fault locations. — Both builds detected all 16 one-step changes and passed 99 tests. [T940](calibration/verification.md#t940-results).
 
 ## P690 — Calibrate mixed window exports
 

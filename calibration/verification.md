@@ -31025,3 +31025,28 @@ of 3, 2 and 3 tokens of a ten-token BF16 request. Increment only
 the second row's masked position at index 6 for mixed Qwen3 or
 7 for padded Qwen2 and Mistral. All three dictionaries of
 numerical errors stayed identical on both builds.
+
+### T968 results
+
+Run the [T965 command](#t965-results) on the same two builds.
+The selection also includes `test_native_sdpa_precision_positions`.
+The initial ten Mistral, mixed Qwen3, V2 and routed controls
+missed position edits. The test now observes only the native
+rotary forward, keeping FP64 reference trigonometry outside
+the capture. Compare integer IDs and FP32 angles separately.
+
+For the eight-token history, slice both rows at 3, 5 and 8.
+Unpadded rows each use 0 through 7. With padding, the first row
+uses 2 through 9. The second uses 10, 11, 12, 13, 14, 15, 16, 16
+for Qwen2 and Mistral, or 10, 11, 12, 13, 14, 15, 15, 16 for
+mixed Qwen3. The oracle is independent of the layout passed to
+both the model and FP64 reference.
+
+All 14 fixtures in both dtypes matched, giving 84 chunks per
+build. The 22 unpadded edits at index 3 failed on decode.1.
+All six edits at the masked positions from [T967](#t967-results)
+preserved the numerical reports and failed on decode.2. Dropping
+one prefill phase observation and changing a final frequency
+channel in decode.1 failed at the expected sites on every
+fixture. Clean replays matched. Count these chunks separately
+from the 140 default exports.

@@ -1831,8 +1831,10 @@ the observed Q/K tokens. With these default RoPE settings the
 compare every FP32 input angle to the requested position times
 the rounded inverse frequency. All 28 [direct prefills](calibration/verification.md#t967-results)
 use a single broadcast row of positions zero through six, including
-padded slots. These structural tests use seed 721 and keep modified
-inputs outside the numerical calibration.
+padded slots. The 84 [native chunks](calibration/verification.md#t968-results)
+use two explicit rows. The checks include positions at gaps and both
+sides of each chunk boundary. These structural tests use seed 721 and
+keep modified inputs outside the numerical calibration.
 
 For MLA, the tests separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)

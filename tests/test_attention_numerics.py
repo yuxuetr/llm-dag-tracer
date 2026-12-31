@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 import torch
+from attention_numerics import ExportAttention
 from recurrent_numerics import NumericalConflict
 
 
@@ -2142,7 +2143,7 @@ def test_sdpa_precision_corruption(case, fault, port, monkeypatch):
 
 @pytest.mark.parametrize("fault", ["missing", "width"])
 def test_mla_sdpa_precision_operands(fault, monkeypatch):
-  from attention_numerics import ExportAttention, check_export
+  from attention_numerics import check_export
 
   errors = ExportAttention.errors
 
@@ -2919,8 +2920,6 @@ def edited_input(ep, slot, op, *args, column=None):
 
 
 def check_mask_key(module, request, windows, row, key):
-  from attention_numerics import ExportAttention
-
   stage, names, inputs = request
   mask = inputs["attention_mask"]
   changed = mask.clone()
@@ -3075,31 +3074,100 @@ def test_sdpa_precision_angle_evidence(case):
   check(calls)
 
 
+class RotaryAttention(ExportAttention):
+  def __init__(self):
+    super().__init__()
+    self.phases = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    aten = torch.ops.aten
+    if func in (aten.cos.default, torch.Tensor.cos, torch.cos):
+      self.phases.append(("cos", args[0]))
+    elif func in (aten.sin.default, torch.Tensor.sin, torch.sin):
+      self.phases.append(("sin", args[0]))
+    elif func in (aten.polar.default, torch.polar):
+      self.phases.append(("polar", args[1]))
+    return super().__torch_function__(func, types, args, kwargs)
+
+
+@pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_native_sdpa_precision_positions(case, dtype, monkeypatch):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7, 721)
+  weights = deepcopy(model).double()
+  model.to(dtype)
+  mask, positions = a.layout(case, ids)
+  rotary = model.model.rotary_emb
+  forward = rotary.forward
+  observed = []
+
+  def record(x, position_ids):
+    with RotaryAttention() as attention:
+      out = forward(x, position_ids)
+    observed.append((position_ids.clone(), attention.phases))
+    return out
+
+  def run(pos):
+    observed.clear()
+    return a.eager_prefix(model, weights, ids, mask, pos, (3, 2, 3), dtype=dtype)[0]
+
+  # Do not derive the oracle from layout(). The reference consumes that same input.
+  expected = torch.arange(8).repeat(2, 1)
+  if case in PADDED_GQA:
+    expected[0] += 2
+    expected[1] = torch.tensor([10, 11, 12, 13, 14, 15, 15 if case == "qwen3_window" else 16, 16])
+
+  def check():
+    for (stage, start, end), (actual, phases) in zip(
+      (("prefill", 0, 3), ("decode.1", 3, 5), ("decode.2", 5, 8)), observed, strict=True
+    ):
+      requested = expected[:, start:end]
+      if actual.dtype != torch.long or not torch.equal(actual, requested):
+        raise NumericalConflict(f"{stage}.rope: wrong positions")
+      check_rotary_angles(stage, case, dtype, requested, phases)
+
+  monkeypatch.setattr(rotary, "forward", record)
+  original = run(positions)
+  check()
+  changed = positions.clone()
+  if case in PADDED_GQA:
+    changed[1, 6 if case == "qwen3_window" else 7] += 1
+    assert run(changed) == original
+  else:
+    changed[1, 3] += 1
+    run(changed)
+  stage = "decode.2" if case in PADDED_GQA else "decode.1"
+  with pytest.raises(NumericalConflict, match=f"{stage}.rope: wrong positions"):
+    check()
+  assert run(positions) == original
+  _, prefill_phases = observed[0]
+  saved = prefill_phases.pop()
+  with pytest.raises(ValueError, match="prefill.rope: missing phase"):
+    check()
+  prefill_phases.append(saved)
+  _, decode_phases = observed[1]
+  _, angle = decode_phases[-1]
+  angle[0, -1, -1] = 0
+  with pytest.raises(NumericalConflict, match="decode.1.rope.*wrong phase"):
+    check()
+  assert run(positions) == original
+  check()
+
+
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()
 def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
-  from attention_numerics import ExportAttention
-
   # Cross each endpoint separately. A +1 shift of the lower row can stay inside a clamp.
   same_position = native and case not in PADDED_GQA
   shifts = (1, 1) if same_position else (-1, 1)
   aten = torch.ops.aten
-
-  class RotaryAttention(ExportAttention):
-    def __init__(self):
-      super().__init__()
-      self.phases = []
-
-    def __torch_function__(self, func, types, args=(), kwargs=None):
-      if func is aten.cos.default:
-        self.phases.append(("cos", args[0]))
-      elif func is aten.sin.default:
-        self.phases.append(("sin", args[0]))
-      elif func is aten.polar.default:
-        self.phases.append(("polar", args[1]))
-      return super().__torch_function__(func, types, args, kwargs)
 
   def observe(module, args):
     with RotaryAttention() as attention:

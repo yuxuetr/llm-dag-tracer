@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P721–P725](#p721p725-design-and-acceptance) — **0/5 tasks complete** (T972–T976).
+[P721–P725](#p721p725-design-and-acceptance) — **1/5 tasks complete** (T972–T976).
 
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
@@ -7110,9 +7110,9 @@ new evidence directly supports changing them.
 
 ## P721 — Reject malformed effective YaRN gains
 
-**Progress** — **0/1 engine tasks complete** (T972). **P0**
+**Progress** — **1/1 engine tasks complete** (T972). **P0**
 
-- [ ] **T972** *(TODO)* T971. Check both optional coefficients before fallback and explicit overrides. Cover omitted, zero, invalid and restored values through factor, graph and native checks.
+- [x] **T972** *(DONE)* T971. Check both optional coefficients before fallback and explicit overrides. Cover omitted, zero, invalid and restored values through factor, graph and native checks. — Both builds passed 54 checks and rejected all five previously missed controls. [T972](calibration/verification.md#t972-results).
 
 ## P722 — Separate MLA amplitude and score
 

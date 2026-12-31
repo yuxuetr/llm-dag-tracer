@@ -29663,3 +29663,30 @@ unexpected during prefill. Only the MoE case mapped the compressed
 states, and it measured no query. Both builds showed a score product
 with shapes (8, 4, 14) and (8, 14, 4) in each layer. Its 14 features
 distinguish this contraction from the four-token probability product.
+
+### T927 results
+
+In both [T916 environments](#t916-results) select
+`mla_precision or (causal_precision and 717) or causal_precision_score_input`
+from the attention tests. The original implementation failed 29
+expectations. Both builds now pass all 98 selected calibration and
+control tests. The checks distinguish unavailable batched products
+or missing compressed state from a duplicate product or an expanded
+batch of heads.
+
+Measure the actual left operand of the eager score product, before
+the full-width scaling check. Require its complete flattened layout.
+For each head split six unrotated features and eight rotated features.
+The V2 reference rotates adjacent pairs using real arithmetic. V3
+covers both direct and rank-20 queries with each rotary layout, plus
+the routed variants with and without probability normalization.
+Keep dispatch comparisons and use the native cache slots for the
+12-feature compressed KV and eight-feature shared rotary key.
+
+Freeze `MLA_LIMITS` in [the attention tests](../tests/test_attention_numerics.py)
+before evaluating seeds 720–722. Apply the [planned rule](../TODOs.md#p673p677-design-and-acceptance)
+separately for each fixture and dtype to the unrotated query, rotated
+query and remaining tensors. Seeds 717–719 give 18, 18 and 45
+measurements per cell respectively. All 1,701 measurements agreed
+exactly between builds. The original T717 MoE cache and logit
+limits remain unchanged.

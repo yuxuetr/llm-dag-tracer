@@ -1601,7 +1601,7 @@ def test_causal_precision(case, dtype, seed):
       for field in ("logits", "query_0", "key_0", "value_0", "query_1", "key_1", "value_1")
     }
   else:
-    assert len(rows) == 3 * (9 if case == "bamba" else 5)
+    assert len(rows) == 3 * 9
   for name, row in rows.items():
     assert row["device"] == "cpu"
     assert row["dtype"] == str(torch.float32 if "recurrent" in name else dtype)
@@ -2073,3 +2073,102 @@ def test_sdpa_precision_scope():
     check_export("mistral_padded", 6, dtype=torch.bfloat16)
   with pytest.raises(ValueError, match="unsupported"):
     check_export("qwen3_window", 7, dtype=torch.float16)
+
+
+# T927 calibration on 717–719. Each pair bounds absolute and relative L2 error
+# in epsilon units for unrotated Q, rotated Q, and cache/logit values respectively.
+MLA_LIMITS = {
+  "mla_complex": {
+    torch.float32: ((2, 4), (2, 4), (16, 4)),
+    torch.bfloat16: ((0.5, 2), (1, 2), (8, 2)),
+    torch.float16: ((1, 2), (1, 2), (4, 2)),
+  },
+  "mla_direct": {
+    torch.float32: ((2, 2), (2, 4), (16, 4)),
+    torch.bfloat16: ((1, 2), (1, 2), (4, 2)),
+    torch.float16: ((1, 2), (1, 2), (8, 2)),
+  },
+  "mla_direct_pairs": {
+    torch.float32: ((2, 4), (2, 4), (16, 4)),
+    torch.bfloat16: ((1, 2), (1, 2), (8, 2)),
+    torch.float16: ((1, 2), (1, 2), (4, 2)),
+  },
+  "mla_rank": {
+    torch.float32: ((1, 4), (1, 4), (16, 4)),
+    torch.bfloat16: ((0.5, 2), (1, 2), (8, 2)),
+    torch.float16: ((0.5, 2), (1, 2), (8, 2)),
+  },
+  "mla_rank_pairs": {
+    torch.float32: ((1, 4), (1, 4), (8, 4)),
+    torch.bfloat16: ((1, 2), (1, 2), (4, 2)),
+    torch.float16: ((0.5, 2), (1, 2), (8, 2)),
+  },
+  "moe": {
+    torch.float32: ((1, 4), (1, 4), (16, 4)),
+    torch.bfloat16: ((0.5, 2), (1, 2), (4, 2)),
+    torch.float16: ((0.5, 2), (1, 2), (8, 2)),
+  },
+  "moe_raw": {
+    torch.float32: ((1, 4), (1, 4), (16, 4)),
+    torch.bfloat16: ((0.5, 2), (1, 2), (4, 2)),
+    torch.float16: ((0.5, 2), (1, 2), (8, 2)),
+  },
+}
+
+
+@pytest.mark.parametrize("case", MLA_LIMITS)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("seed", [717, 718, 719])
+def test_mla_precision(case, dtype, seed):
+  from attention_numerics import causal_precision
+
+  report = causal_precision(case, seed, dtype)
+  stages = ("prefill", "decode.1", "decode.2")
+  fields = {
+    f"{role}_{i}" for i in (0, 1) for role in ("query_nope", "query_rope", "kv_latent", "k_rope")
+  }
+  assert report["positions"] == [[[0, 1, 2, 3]] * 2, [[4]] * 2, [[5]] * 2]
+  assert set(report["errors"]) == {f"{s}.{k}" for s in stages for k in fields | {"logits"}}
+  nope, rope, other = MLA_LIMITS[case][dtype]
+  eps = torch.finfo(dtype).eps
+  for name, row in report["errors"].items():
+    assert row["device"] == "cpu" and row["dtype"] == str(dtype)
+    absolute, relative = nope if ".query_nope" in name else rope if ".query_rope" in name else other
+    assert row["absolute"] <= absolute * eps and row["relative"] <= relative * eps, (name, row)
+  for observed in report["operators"].values():
+    assert str(dtype) in observed["bmm"]
+    assert observed["_softmax"] == ["torch.float32"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "layout", "latent", "rotary"])
+def test_mla_precision_evidence(monkeypatch, fault):
+  import recurrent_numerics as shared
+  from attention_numerics import causal_precision
+
+  matmul, states = torch.matmul, shared.native_states
+
+  def change(x, y):
+    if x.shape == (2, 4, 1, 14) and y.size(-1) == 5:
+      if fault == "missing":
+        return (x.transpose(-1, -2) * y).sum(-2, keepdim=True)
+      if fault == "duplicate":
+        matmul(x, y)
+      if fault == "layout":
+        return matmul(x.repeat_interleave(2, 1), y.repeat_interleave(2, 1))[:, ::2]
+    return matmul(x, y)
+
+  def drop(output):
+    result = states(output)
+    if result["key_0"].size(-2) == 5:
+      result.pop("key_0" if fault == "latent" else "value_0")
+    return result
+
+  field = {"latent": "kv_latent_0", "rotary": "k_rope_0"}.get(fault, "query_0")
+  with monkeypatch.context() as patch:
+    if fault in ("latent", "rotary"):
+      patch.setattr(shared, "native_states", drop)
+    else:
+      patch.setattr(torch, "matmul", change)
+    with pytest.raises(ValueError, match=f"decode.1.{field}") as error:
+      causal_precision("mla_rank_pairs", 717, torch.bfloat16)
+    assert isinstance(error.value, NumericalConflict) == (fault in ("duplicate", "layout"))

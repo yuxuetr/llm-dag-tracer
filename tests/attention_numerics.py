@@ -274,10 +274,10 @@ def reference(
       expected[f"expanded_value_{i}"] = v
     else:
       q, k, v = grouped_qkv(attn, cfg, x, positions)
-      if include_queries:
-        expected[f"query_{i}"] = q[:, :, start:]
       expected[f"key_{i}"] = k[:, :, keep:]
       expected[f"value_{i}"] = v[:, :, keep:]
+    if include_queries:
+      expected[f"query_{i}"] = q[:, :, start:]
     output, probs = attend(q, k, v, allowed)
     first = max(0, start + keep) if sliding else 0
     expected[f"probabilities_{i}"] = probs[:, :, start:, first:]
@@ -931,7 +931,8 @@ def causal_precision(
   from torch.utils._python_dispatch import TorchDispatchMode
 
   padded = case == "qwen3_window" or case in PADDED
-  check_queries = padded or case in ("llama", "qwen2", "mistral", "qwen3")
+  routed = case in ("moe", "moe_raw")
+  check_queries = case != "bamba"
   products: list[tuple[Tensor, Tensor]] = []
   softmaxes: list[tuple[Tensor, Tensor]] = []
 
@@ -944,7 +945,7 @@ def causal_precision(
         if name == "addmm":
           assert args[1].dtype == args[2].dtype == result.dtype
         seen.setdefault(name, set()).add(str(result.dtype))
-        # QK contracts over 12 or 16 features. Probability × V contracts
+        # QK contracts over 12, 14 or 16 features. Probability × V contracts
         # over at most six tokens in this fixed 4 + 1 + 1 fixture.
         if name == "bmm" and check_queries and args[0].size(-1) == expected["query_0"].size(-1):
           products.append((args[0].clone(), result.clone()))
@@ -959,6 +960,8 @@ def causal_precision(
     if len(products) != 1 or name in observed:
       raise NumericalConflict(f"{stage}.{name}: duplicate score product")
     query, product = products.pop()
+    if query.shape != expected[name].flatten(0, 1).shape:
+      raise NumericalConflict(f"{stage}.{name}: unexpected query layout")
     observed[name] = query.unflatten(0, (ids.size(0), -1))
 
     field = f"probabilities_{module.layer_idx}"
@@ -984,12 +987,13 @@ def causal_precision(
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(seed)
     cfg = tiny_config(case) if case == "bamba" else config(case)
-    if case == "moe":
+    mla = cfg.model_type in ("deepseek_v2", "deepseek_v3")
+    if routed:
       cfg._experts_implementation = "eager"
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval().float()
     if model.config.model_type == "qwen2":
       randomize_qwen2_bias(model)
-    if case == "moe":
+    if routed:
       # Guarantee an unambiguous selection across precision changes.
       bias = model.model.layers[1].mlp.gate.e_score_correction_bias
       bias.zero_()
@@ -1015,12 +1019,12 @@ def causal_precision(
     if erase:
       first = model.model.layers[0]
       if isinstance(erase, str):
-        if not check_queries or erase not in ("query", "value"):
+        if not check_queries or mla or erase not in ("query", "value"):
           raise ValueError(f"unsupported {case} projection {erase}")
         target = first.self_attn.q_proj if erase == "query" else first.self_attn.v_proj
       elif case == "bamba":
         target = first.mamba.in_proj
-      elif case == "moe":
+      elif mla:
         target = first.self_attn.kv_a_proj_with_mqa
       else:
         target = first.self_attn.k_proj
@@ -1046,25 +1050,25 @@ def causal_precision(
         if check_queries:
           for layer in model.model.layers:
             hooks.enter_context(layer.self_attn.register_forward_hook(record_attention))
-        if case == "moe":
+        if routed:
           observe_mixture(hooks, model.model.layers[1].mlp, tokens, observed)
         supplied = {} if implicit else {"position_ids": pos[:, start:end].clone()}
         if padded:
           supplied["attention_mask"] = mask[:, :end].clone()
         out = model(input_ids=tokens, cache=cache, use_cache=True, **supplied)
-      if case == "moe":
+      if routed:
         assert torch.equal(observed["dispatch"], terms["expert_ids_1"].flatten(0, 1))
       operators[stage] = {key: sorted(values) for key, values in seen.items()}
       cache = out.cache
       if cache is None:
         raise ValueError(f"{stage}: missing cache")
       actual = native_states(out)
-      if check_queries:
-        actual.update(observed)
-      if case == "moe":
-        for i in range(2):
-          actual[f"kv_latent_{i}"] = actual.pop(f"key_{i}")
-          actual[f"k_rope_{i}"] = actual.pop(f"value_{i}")
+      actual.update({k: v for k, v in observed.items() if k.startswith("query_")})
+      if mla:
+        for i in range(cfg.num_hidden_layers):
+          for slot, role in (("key", "kv_latent"), ("value", "k_rope")):
+            if f"{slot}_{i}" in actual:
+              actual[f"{role}_{i}"] = actual.pop(f"{slot}_{i}")
       actual["logits"] = out.logits
       if extra := actual.keys() - expected.keys():
         raise NumericalConflict(f"{stage}: unexpected states {sorted(extra)}")
@@ -1074,7 +1078,18 @@ def causal_precision(
           raise ValueError(f"{stage}.{key}: missing measurement")
         if padded:
           value, target = valid_tokens(f"{stage}.{key}", value, target, mask[:, :end])
-        rows[f"{stage}.{key}"] = precision_error(value, target)
+        if mla and key.startswith("query_"):
+          # The score scale uses the full width. Measure each channel block separately.
+          split = cfg.qk_nope_head_dim
+          index = key.removeprefix("query_")
+          rows[f"{stage}.query_nope_{index}"] = precision_error(
+            value[..., :split], target[..., :split]
+          )
+          rows[f"{stage}.query_rope_{index}"] = precision_error(
+            value[..., split:], target[..., split:]
+          )
+        else:
+          rows[f"{stage}.{key}"] = precision_error(value, target)
   return {"errors": rows, "operators": operators, "positions": positions}
 
 

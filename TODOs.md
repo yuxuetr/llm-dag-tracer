@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P653–P657](#p653p657-design-and-acceptance) — **1/5 tasks complete** (T904–T908).
+[P653–P657](#p653p657-design-and-acceptance) — **2/5 tasks complete** (T904–T908).
 
 [P652](#p652--check-live-qwen2-rotary-views) — **1/1 tasks complete** (T903).
 
@@ -6242,9 +6242,9 @@ the live contract. Preserve public protocols, counts and partial coverage.
 
 ## P654 — Check live attention inputs
 
-**Progress** — **0/1 engine tasks complete** (T905). **P0**
+**Progress** — **1/1 engine tasks complete** (T905). **P0**
 
-- [ ] **T905** *(TODO)* T904. Require the rotated Q and K and the original V at SDPA. Check cache joins against each layer's actual history and trace grouped repeats through materialization. Reject swaps and detached inputs at consumption.
+- [x] **T905** *(DONE)* T904. Require the rotated Q and K and the original V at SDPA. Check cache joins against each layer's actual history and trace grouped repeats through materialization. Reject swaps and detached inputs at consumption. — Each build rejected 15 substitutions, passed 47 focused cases and replayed eight pinned pairs. [T905](calibration/verification.md#t905-results).
 
 ## P655 — Check the normalized projection inputs
 

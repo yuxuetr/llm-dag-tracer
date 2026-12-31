@@ -21,9 +21,12 @@ PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 
-# Absolute and relative L2 limits in input epsilon units (T925–T941).
+# Absolute and relative L2 limits in input epsilon units (T925–T946).
 # Normalized Q/K, latent cache entries and small expert outputs have separate bounds.
 SDPA_LIMITS = {
+  "llama": {torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+  "qwen2": {torch.bfloat16: (2, 2), torch.float16: (1, 2)},
+  "mistral": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
   "qwen2_padded": {torch.bfloat16: (1, 2), torch.float16: (2, 2)},
   "mistral_padded": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
   "qwen3_window": {torch.bfloat16: (2, 4), torch.float16: (2, 4)},

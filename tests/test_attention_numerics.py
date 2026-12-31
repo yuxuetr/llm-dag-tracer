@@ -1909,10 +1909,12 @@ def test_missing_rotary_boundary(monkeypatch):
 
 
 MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
+UNPADDED = ("llama", "qwen2", "mistral")
 
 
 @pytest.mark.parametrize(
-  "case", ("qwen2_padded", "mistral_padded", "qwen3_window", *MLA_EXPORTS, "moe", "moe_raw")
+  "case",
+  (*UNPADDED, "qwen2_padded", "mistral_padded", "qwen3_window", *MLA_EXPORTS, "moe", "moe_raw"),
 )
 @pytest.mark.parametrize("seed", range(717, 723))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -1929,6 +1931,8 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
 
   def remember(module, args, output):
     for i, layer in enumerate(output.cache.layers):
+      if case == "mistral":
+        assert layer.keys.shape == layer.values.shape == (2, 2, 2, 16)
       history[f"{roles[0]}_{i}"] = layer.keys
       history[f"{roles[1]}_{i}"] = layer.values
 
@@ -1940,8 +1944,13 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
 
   def inspect(prepared, inputs, stage, vocab):
     stages.append(stage)
+    if case in UNPADDED:
+      assert inputs["attention_mask"].eq(1).all()
     if stage != "prefill":
       end = inputs["attention_mask"].size(1)
+      if case in UNPADDED:
+        positions = [end - 1] * 2 if native else [end, end + 3]
+        assert inputs["position_ids"].flatten().tolist() == positions
       if case == "qwen3_window":
         gap = 6 if native else 5
         assert inputs["attention_mask"].eq(0).nonzero().tolist() == [[0, 0], [1, gap]]
@@ -1950,7 +1959,9 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
       for role in (f"{name}_{i}" for name in roles for i in range(2)):
         past = inputs["past_" + role]
         assert past.dtype == dtype
-        length = 2 if case == "mistral_padded" else end - 1
+        length = 2 if case in ("mistral", "mistral_padded") else end - 1
+        if case in UNPADDED:
+          assert past.shape == (2, 2, length, 12 if case == "qwen2" else 16)
         if case == "qwen3_window":
           if role.endswith("_0"):
             length = 3
@@ -2222,7 +2233,7 @@ def test_sdpa_precision_scope():
     check_export("mistral_padded", 6, dtype=torch.bfloat16)
   with pytest.raises(ValueError, match="unsupported"):
     check_export("qwen3", 7, dtype=torch.float16)
-  for case in ("moe", "moe_raw", "qwen3_window"):
+  for case in (*UNPADDED, "moe", "moe_raw", "qwen3_window"):
     with pytest.raises(ValueError, match="uncalibrated"):
       check_export(case, 6, dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="unsupported"):

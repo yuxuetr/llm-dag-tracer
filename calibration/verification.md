@@ -30322,3 +30322,36 @@ documentation. The T944 public counts and Rust results still apply.
    the sliding layer when an incoming chunk replaces all old slots.
 2. Preserve the public unknowns until new pinned metadata or operator
    evidence can support field-level verification.
+
+### T946 results
+
+Both offline builds use Python 3.12.9, PyTorch 2.15.0, Diffusers
+0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 from the clean tree
+at `/Users/hal/build/google-ai/transformers` revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Set `HF_HUB_OFFLINE=1 PYTHONPATH=tests:src OMP_NUM_THREADS=1`.
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision_handoff and (717 or 718 or 719) and (llama or qwen2 or mistral) and not padded or sdpa_precision_scope'`.
+All 37 initially failed at the fixture guard. All now pass.
+
+Repeat [T941](#t941-results) for `llama`, `qwen2` and `mistral`
+on seeds 717–719. Both rows have all keys enabled by the input mask.
+Check positions at total length N against N and N + 3 on direct
+decode, or N − 1 on both rows after native chunks. Qwen2 uses width
+12 and nonzero Q/K/V biases. Llama and Mistral use width 16.
+Mistral retains two slots after each native chunk, even after
+receiving three tokens. Full layers retain every physical slot.
+Check object identity at both handoffs.
+
+| Fixture | Dtype | Rows | Maximum absolute in eps | Maximum relative L2 in eps | Limits |
+| --- | --- | ---: | ---: | ---: | --- |
+| Llama | BF16 | 246 | 0.508848 | 0.856730 | 2, 2 |
+| Llama | FP16 | 246 | 0.416142 | 0.793606 | 1, 2 |
+| Qwen2 | BF16 | 246 | 0.526297 | 0.856671 | 2, 2 |
+| Qwen2 | FP16 | 246 | 0.440973 | 0.839532 | 1, 2 |
+| Mistral | BF16 | 246 | 0.474654 | 0.830968 | 1, 2 |
+| Mistral | FP16 | 246 | 0.471514 | 0.826357 | 1, 2 |
+
+For each column round twice the maximum up to a power of two across
+both builds. Replaying the 36 requests with the frozen limits matched
+all 1,476 calibration measurements per build. The limits apply only to
+these synthetic CPU requests. Padded fixtures retain their own limits.

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P726](#p726--verify-the-remaining-causal-score-scales) — **0/1 tasks complete** (T977).
+
 [P721–P725](#p721p725-design-and-acceptance) — **5/5 tasks complete** (T972–T976).
 
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
@@ -7137,3 +7139,23 @@ new evidence directly supports changing them.
 **Progress** — **1/1 engine tasks complete** (T976). **P1**
 
 - [x] **T976** *(DONE)* T975. Rebuild native evidence, replay both numerical reports, reconcile test IDs on both builds and document remaining limits and next priorities. — Both builds passed 5,989 Python and 93 Rust tests. Native and numerical reports reproduced exactly. [T976](calibration/verification.md#t976-results).
+
+
+## P726 — Verify the remaining causal score scales
+
+The [T976 intervention](calibration/verification.md#t976-results)
+exposed shared mistakes on 72 graphs from 36 pins. Both
+Transformers builds define the same scales. For the supported
+causal stacks derive the expected value once, then compare
+every active owner before the existing representative check.
+Use the explicit attention multiplier for Granite variants,
+half the projected head width for Zamba and the reciprocal of
+the square root for Falcon. Preserve the DeepSeek gain and
+use the inverse root of head width elsewhere. Keep the
+existing family and layer selection. Check the clean, edited
+and restored paths on both builds and preserve the evidence
+schema and field totals.
+
+**Progress** — **0/1 engine tasks complete** (T977). **P0**
+
+- [ ] **T977** *(TODO)* T976. Reject common score changes for the remaining supported SDPA owners, including folded, packed and hybrid cases. Recheck all 63 pinned pairs and the native matrix.

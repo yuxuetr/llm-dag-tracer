@@ -29557,3 +29557,43 @@ Public model coverage remains as recorded at T920.
    currently covers only dense decoders.
 3. Keep public release decisions tied to new independent model,
    checkpoint or kernel evidence. See the [T920 review](#t920-results).
+
+### T924 results
+
+Use the two [T916 environments](#t916-results) offline. Run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision or chunked_export_handoff or export_vs_reference'`.
+The 12 new tests first failed on the unavailable precision request.
+For the calibration subset run the following with `PYTHONPATH=tests:src`.
+
+```python
+import torch
+from attention_numerics import PADDED, check_export
+
+for case in PADDED:
+  for dtype in (torch.bfloat16, torch.float16):
+    for seed in (717, 718, 719):
+      for prefix, chunks in ((7, (1, 1)), (3, (2, 3, 1, 1))):
+        rows = check_export(case, prefix, chunks, seed=seed, dtype=dtype)
+```
+
+Take the FP64 reference copy before casting the model. Cast only the
+initial reference-derived history for direct decode. In the native
+chain, check object identity from the third eager call through both
+exported decodes. Verify original shapes, then exclude masked positions.
+A missing or nonfinite value is unavailable. A shortened or promoted
+cache is a conflict. Each control identified `decode.3.present_key_1`.
+
+Both builds passed 30 selected tests and agreed exactly on all 504
+calibration measurements. Direct exports yielded 11 output comparisons
+per chain. Native chains added 21 eager observations including
+probabilities before 10 exported output comparisons. Maximum absolute
+and relative L2 errors in dtype epsilon units over the 126 observations
+per cell were as follows.
+
+| Padded fixture | BF16 | FP16 |
+| --- | --- | --- |
+| Qwen2 | 0.4451, 0.8142 | 0.6005, 0.8874 |
+| Mistral | 0.4190, 0.8235 | 0.4715, 0.8615 |
+
+These numbers cover the exported outputs and any eager prefix only.
+T925 adds observations inside the exported program.

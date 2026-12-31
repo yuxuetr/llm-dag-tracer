@@ -8,7 +8,7 @@ from copy import deepcopy
 
 import torch
 import transformers
-from recurrent_numerics import NumericalConflict, compare, project, replay_program, rms
+from recurrent_numerics import NumericalConflict, compare, measure, project, replay_program, rms
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
@@ -92,9 +92,9 @@ def randomize_qwen2_bias(model):
       proj.bias.uniform_(-0.04, 0.04)
 
 
-def fixture(case: str, prefix: int, continuation: int = 2):
+def fixture(case: str, prefix: int, continuation: int = 2, seed: int = 609):
   with torch.random.fork_rng(devices=[]):
-    torch.default_generator.manual_seed(609)
+    torch.default_generator.manual_seed(seed)
     model = (
       AutoModelForCausalLM.from_config(config(case), attn_implementation="eager").eval().float()
     )
@@ -292,11 +292,19 @@ def valid_tokens(field: str, actual: Tensor, target: Tensor, mask: Tensor) -> tu
   return actual.movedim(-2, 1)[valid], target.movedim(-2, 1)[valid]
 
 
-def compare_tokens(field: str, actual: Tensor | None, target: Tensor, mask: Tensor) -> float:
-  if isinstance(actual, Tensor):
-    actual, target = valid_tokens(field, actual, target, mask)
-  dtype = torch.long if target.dtype == torch.long else torch.float32
-  return compare(field, actual, target, dtype)
+def compare_tokens(
+  field: str, actual: Tensor | None, target: Tensor, mask: Tensor, dtype: torch.dtype
+) -> float | dict:
+  if not isinstance(actual, Tensor):
+    return compare(field, actual, target, dtype)
+  actual, target = valid_tokens(field, actual, target, mask)
+  if target.dtype == torch.long:
+    return compare(field, actual, target, torch.long)
+  if dtype == torch.float32:
+    return compare(field, actual, target, dtype)
+  # Validate the measurement first. Low precision uses separate calibrated limits.
+  measure(field, actual, target, dtype)
+  return precision_error(actual, target)
 
 
 def observe_mixture(stack: ExitStack, block, tokens: Tensor, observed: dict[str, Tensor]):
@@ -381,6 +389,7 @@ def eager_prefix(
   lengths: tuple[int, ...],
   *,
   routing: dict | None = None,
+  dtype: torch.dtype = torch.float32,
 ):
   """Measure native chunks and preserve the last cache tensors for a possible handoff."""
   errors = {}
@@ -428,7 +437,7 @@ def eager_prefix(
       raise ValueError(f"{stage}: missing expert dispatch")
     for name, target in expected.items():
       field = f"{stage}.{name}"
-      errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end])
+      errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end], dtype)
     if routing is not None and "dispatch" in observed:
       if not mask[:, start:end].all():
         raise ValueError(f"{stage}: padded assignments not checked")
@@ -437,16 +446,26 @@ def eager_prefix(
 
 
 @torch.no_grad()
-def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> dict[str, float]:
-  """Replay two SDPA exports with either reference history or an observed eager cache."""
+def check_export(
+  case: str,
+  prefix: int,
+  chunks: tuple[int, ...] = (1, 1),
+  *,
+  seed: int = 609,
+  dtype: torch.dtype = torch.float32,
+) -> dict:
+  """Check FP32 exports or return per-tensor low precision errors for calibration."""
   if chunks[-2:] != (1, 1) or min(prefix, *chunks) <= 0:
     raise ValueError("expected positive lengths ending in two single-token exports")
-  model, ids = fixture(case, prefix, sum(chunks))
+  model, ids = fixture(case, prefix, sum(chunks), seed)
   weights = deepcopy(model).double()
+  model.to(dtype)
   mask, positions = layout(case, ids)
   native = chunks[:-2]
   if native:
-    errors, history = eager_prefix(model, weights, ids, mask, positions, (prefix, *native))
+    errors, history = eager_prefix(
+      model, weights, ids, mask, positions, (prefix, *native), dtype=dtype
+    )
   else:
     # The exported prefill has no position input. Vary both decode rows.
     positions = torch.arange(ids.size(1)).repeat(ids.size(0), 1)
@@ -466,7 +485,7 @@ def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> di
       seq_len=prefix,
       cache_len=end - 1,
       fold_layers=False,
-      dtype_override="float32",
+      dtype_override=str(dtype).removeprefix("torch."),
     )
     # Preserve the selected model class and export backends, including batched MoE.
     live = prepared.wrapper.get_submodule("m")
@@ -502,9 +521,9 @@ def check_export(case: str, prefix: int, chunks: tuple[int, ...] = (1, 1)) -> di
     results = dict(zip(prepared.output_names, values, strict=True))
     for name, target in targets.items():
       field = f"{stage}.{name}"
-      errors[field] = compare_tokens(field, results[name], target, mask[:, :end])
+      errors[field] = compare_tokens(field, results[name], target, mask[:, :end], dtype)
     # Only a logits-only exported prefill needs a reference-derived history.
-    history = {k: results[f"present_{k}"] if step else v.float() for k, v in states.items()}
+    history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
   return errors
 
 

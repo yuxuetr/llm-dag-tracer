@@ -1906,3 +1906,80 @@ def test_missing_rotary_boundary(monkeypatch):
   with pytest.raises(ValueError, match="missing.*positions") as err:
     greedy_boundary("bamba")
   assert not isinstance(err.value, NumericalConflict)
+
+
+@pytest.mark.parametrize("case", ["qwen2_padded", "mistral_padded"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [False, True])
+def test_sdpa_precision_handoff(case, dtype, native, monkeypatch):
+  import attention_numerics as a
+
+  fixture, replay = a.fixture, a.replay_program
+  history = {}
+  stages = []
+
+  def remember(module, args, output):
+    for i, layer in enumerate(output.cache.layers):
+      history[f"key_{i}"] = layer.keys
+      history[f"value_{i}"] = layer.values
+
+  def sample(*args):
+    model, ids = fixture(*args)
+    assert model.dtype == torch.float32
+    model.register_forward_hook(remember)
+    return model, ids
+
+  def inspect(prepared, inputs, stage, vocab):
+    stages.append(stage)
+    if stage != "prefill":
+      for role in ("key_0", "value_0", "key_1", "value_1"):
+        past = inputs["past_" + role]
+        assert past.dtype == dtype
+        length = 2 if case == "mistral_padded" else inputs["attention_mask"].size(1) - 1
+        assert past.size(-2) == length
+        if native or stage == "decode.2":
+          assert past is history[role]
+    result = replay(prepared, inputs, stage, vocab)
+    if stage != "prefill":
+      for name, value in zip(prepared.output_names, result, strict=True):
+        if name.startswith("present_"):
+          history[name.removeprefix("present_")] = value
+    return result
+
+  monkeypatch.setattr(a, "fixture", sample)
+  monkeypatch.setattr(a, "replay_program", inspect)
+  prefix, chunks = (3, (2, 3, 1, 1)) if native else (7, (1, 1))
+  rows = a.check_export(case, prefix, chunks, seed=717, dtype=dtype)
+  assert stages == (["decode.3", "decode.4"] if native else ["prefill", "decode.1", "decode.2"])
+  assert len(rows) == (31 if native else 11)
+  assert sum("probabilities_" in name for name in rows) == (6 if native else 0)
+  for row in rows.values():
+    assert row["dtype"] == str(dtype) and row["device"] == "cpu"
+    assert row["absolute"] > 0 and row["relative"] > 0
+
+
+@pytest.mark.parametrize("fault", ["missing", "dtype", "length", "nonfinite"])
+def test_sdpa_precision_output(fault, monkeypatch):
+  import attention_numerics as a
+
+  replay = a.replay_program
+
+  def change(prepared, inputs, stage, vocab):
+    result = replay(prepared, inputs, stage, vocab)
+    if stage != "decode.3":
+      return result
+    values = list(result)
+    slot = prepared.output_names.index("present_key_1")
+    key = values[slot]
+    values[slot] = {
+      "missing": None,
+      "dtype": key.float(),
+      "length": key[:, :, 1:],
+      "nonfinite": torch.full_like(key, torch.nan),
+    }[fault]
+    return tuple(values)
+
+  monkeypatch.setattr(a, "replay_program", change)
+  with pytest.raises(ValueError, match="decode.3.present_key_1") as error:
+    a.check_export("mistral_padded", 3, (2, 3, 1, 1), seed=717, dtype=torch.bfloat16)
+  assert isinstance(error.value, NumericalConflict) == (fault in ("dtype", "length"))

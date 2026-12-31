@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P702–P706](#p702p706-design-and-acceptance) — **0/5 tasks complete** (T953–T957).
+
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
 [P695–P699](#p695p699-design-and-acceptance) — **5/5 tasks complete** (T946–T950).
@@ -6846,3 +6848,57 @@ test IDs with T950. Leave public decisions unchanged.
 **Progress** — **1/1 engine tasks complete** (T952). **P0**
 
 - [x] **T952** *(DONE)* T951. Challenge all 70 MLA graphs with the same constant-mask control and reconcile both suites, including native and grouped attention. — Both builds caught all 70 MLA edits and passed 5,805 distinct Python tests. The offline numerical recount covers 336 requests. [T952](calibration/verification.md#t952-results).
+
+
+## P702–P706 design and acceptance
+
+At 7c19ee2 the default JSON covers 74 FP32 profiles. The T952
+low precision recount requires a separate loop. On both builds a
+Llama BF16 direct request at seed 717 accepted 34 measurements
+after dropping decode.2.sdpa_0.query. Renaming it or replacing
+its absolute error with NaN also passed with 35 measurements.
+
+Before reporting a pass, check the named stage outputs against
+the two calibrated schedules and two-layer fixture roles. Keep
+expert ID equality separate from floating errors. Share the existing
+epsilon limits between check_export and the report. Reject malformed
+measurements and distinguish an observed disagreement from missing
+evidence. Do not change tolerances or infer work inside kernels.
+
+Add a separate offline JSON mode to tests/attention_numerics.py.
+Use the 14 calibrated fixtures, BF16 and FP16 and both schedules.
+Split seeds 717–719 from 720–722. Retain each request, configuration
+digest, build, cache origin, stage measurements and applied limits.
+Keep denominators on failure. A missing or conflicting request must
+fail the command. Mask interventions remain separate structural tests.
+Keep FP32 bytes and both public protocols unchanged.
+
+## P702 — Require complete stage evidence
+
+**Progress** — **0/1 engine tasks complete** (T953). **P0**
+
+- [ ] **T953** *(TODO)* T952. Detect missing, replaced or extra fields on grouped, latent and routed paths. Verify both schedules and the original per-stage denominators.
+
+## P703 — Validate numerical evidence and share limits
+
+**Progress** — **0/1 engine tasks complete** (T954). **P0**
+
+- [ ] **T954** *(TODO)* T953. Reject unavailable, invalid and non-finite metrics and incorrect exact markers. Check both sides of every limit class without recalibration.
+
+## P704 — Report each calibrated request
+
+**Progress** — **0/1 engine tasks complete** (T955). **P0**
+
+- [ ] **T955** *(TODO)* T954. Add a separate low precision audit with seed splits, request provenance, counts, per-field bounds and exact expert selections. Retain failed cases and their neighbours.
+
+## P705 — Expose the offline report
+
+**Progress** — **0/1 engine tasks complete** (T956). **P1**
+
+- [ ] **T956** *(TODO)* T955. Add an opt-in CLI with strict JSON and exit status. Document reproduction and scope. Compare default output with T919.
+
+## P706 — Reconcile both builds and review remaining gaps
+
+**Progress** — **0/1 engine tasks complete** (T957). **P1**
+
+- [ ] **T957** *(TODO)* T956. Compare all 336 requests to T952, independently recount both splits, verify digests, reconcile test IDs and inspect outstanding public evidence.

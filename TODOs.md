@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P740–P744](#p740p744-design-and-acceptance) — **1/5 tasks complete** (T991–T995).
+[P740–P744](#p740p744-design-and-acceptance) — **2/5 tasks complete** (T991–T995).
 
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
@@ -7363,9 +7363,9 @@ field counts only with new independent release evidence.
 
 ## P741 — Measure both DeepSeek decode paths
 
-**Progress** — **0/1 engine tasks complete** (T992). **P0**
+**Progress** — **1/1 engine tasks complete** (T992). **P0**
 
-- [ ] **T992** *(TODO)* T991. Reuse the scaled decode comparison for both MLA fixtures and the unequal gains. Check native and exported phases, rotary amplitude, full score scale, compressed histories, expanded operands, scores and logits under both references.
+- [x] **T992** *(DONE)* T991. Reuse the scaled decode comparison for both MLA fixtures and the unequal gains. Check native and exported phases, rotary amplitude, full score scale, compressed histories, expanded operands, scores and logits under both references. — Both builds passed 27 tests with 71 comparisons per MLA reference. [T992](calibration/verification.md#t992-results).
 
 ## P742 — Detect a cache from a different construction
 

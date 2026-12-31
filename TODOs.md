@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P734–P738](#p734p738-design-and-acceptance) — **1/5 tasks complete** (T985–T989).
+[P734–P738](#p734p738-design-and-acceptance) — **2/5 tasks complete** (T985–T989).
 
 [P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
 
@@ -7285,9 +7285,9 @@ new evidence from the pinned releases.
 
 ## P735 — Measure the exported low-precision handoff
 
-**Progress** — **0/1 engine tasks complete** (T986). **P0**
+**Progress** — **1/1 engine tasks complete** (T986). **P0**
 
-- [ ] **T986** *(TODO)* T985. Compare both single-token exports at starts 0, 8188 and 131062 with the two references. Check phase inputs, complete observation sets, exact history, new writes and logits. Preserve the ordinary request guard.
+- [x] **T986** *(DONE)* T985. Compare both single-token exports at starts 0, 8188 and 131062 with the two references. Check phase inputs, complete observation sets, exact history, new writes and logits. Preserve the ordinary request guard. — Both builds passed 19 tests and measured all 47 fields per reference on 12 requests. [T986](calibration/verification.md#t986-results).
 
 ## P736 — Compare widely separated keys
 

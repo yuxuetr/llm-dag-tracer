@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P733](#p733--verify-the-frequency-source-on-split-half-paths) — **0/1 tasks complete** (T984).
+
 [P728–P732](#p728p732-design-and-acceptance) — **5/5 tasks complete** (T979–T983).
 
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
@@ -7229,3 +7231,18 @@ current protocol, offline inputs and public denominators.
 **Progress** — **1/1 engine tasks complete** (T983). **P1**
 
 - [x] **T983** *(DONE)* T982. Rebuild the native evidence, compare both saved numerical reports, reconcile both test collections and document the limits, outstanding fields and next priorities. — Both builds passed 6,081 Python and 93 Rust tests and reproduced the three baselines. [T983](calibration/verification.md#t983-results).
+
+
+## P733 — Verify the frequency source on split-half paths
+
+The [T983 experiment](calibration/verification.md#t983-results)
+found 120 accepted dtype changes among 244 interventions.
+Use the existing live position product check for known
+split-half policies. Verify the direct Bamba prefill range
+and OLMo 3's named grids while preserving its full-model
+layer selection check. Keep unsupported policies and stacks
+without rotary attention outside this change.
+
+**Progress** — **0/1 engine tasks complete** (T984). **P0**
+
+- [ ] **T984** *(TODO)* T983. Reject coordinated BF16 and FP16 frequency substitutions, missing buffers and changed position products. Check both modes on dense, routed, partial and mixed stacks. Recheck all 63 public SDPA pairs, the native matrix and adjacent regressions in both environments.

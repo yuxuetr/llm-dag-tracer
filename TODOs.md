@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P707](#p707--check-batch-positions-at-native-handoff) — **0/1 tasks complete** (T958).
+
 [P702–P706](#p702p706-design-and-acceptance) — **5/5 tasks complete** (T953–T957).
 
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
@@ -6902,3 +6904,22 @@ Keep FP32 bytes and both public protocols unchanged.
 **Progress** — **1/1 engine tasks complete** (T957). **P1**
 
 - [x] **T957** *(DONE)* T956. Compare all 336 requests to T952, independently recount both splits, verify digests, reconcile test IDs and inspect outstanding public evidence. — Both builds reproduced 336 requests and passed 5,840 Python and 93 Rust tests. [T957](calibration/verification.md#t957-results).
+
+
+## P707 — Check batch positions at native handoff
+
+At 62e5370 both builds accepted all 44 unpadded decode graphs
+with swapped position rows in the [T957 probe](calibration/verification.md#t957-results).
+The two batch entries have the same position at each export.
+
+Reuse the mask test's live programs and input capture. Move one
+row's position independently, keeping tokens and past tensors fixed.
+Check both layers and both rows. At the SDPA boundary the rotary
+query and current key in the selected row must respond. Keep the
+other row and earlier keys unchanged. Test swaps, an ignored input
+and restoration. Keep these structural interventions outside the
+336 calibrated requests, with no new numerical limits.
+
+**Progress** — **0/1 engine tasks complete** (T958). **P0**
+
+- [ ] **T958** *(TODO)* T957. Verify independent row positions on both single-token exports for 11 unpadded fixtures in BF16 and FP16. Reconcile the suite and retain the mask controls.

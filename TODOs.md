@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P734–P738](#p734p738-design-and-acceptance) — **1/5 tasks complete** (T985–T989).
 
-[P739](#p739--restore-implicit-parent-decode-positions) — **0/1 tasks complete** (T990, before T986).
+[P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
 
 [P733](#p733--verify-the-frequency-source-on-split-half-paths) — **1/1 tasks complete** (T984).
 
@@ -7320,6 +7320,6 @@ prefill. Keep the public decode input contract for native
 models. Recheck both modes and replace the earlier suite
 counts with a fresh run.
 
-**Progress** — **0/1 engine tasks complete** (T990). **P0**
+**Progress** — **1/1 engine tasks complete** (T990). **P0**
 
-- [ ] **T990** *(TODO)* T985. Restore both parent decode paths, reject edited cache offsets, range lengths and frequency sources, and recheck native decoder positions on both builds.
+- [x] **T990** *(DONE)* T985. Restore both parent decode paths, reject edited cache offsets, range lengths and frequency sources, and recheck native decoder positions on both builds. — Both builds passed 18 tests and rejected six parent graph edits. [T990](calibration/verification.md#t990-results).

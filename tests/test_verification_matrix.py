@@ -3399,6 +3399,45 @@ def test_full_decoder_rotary_layout(decoder_pair, mode, site):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("site", ["shift", "inplace", "detach", "frequency", "half", "angle"])
+def test_full_decoder_positions(decoder_pair, mode, site, monkeypatch):
+  from types import MethodType
+
+  import torch
+
+  from llm_dag_tracer import trace_model
+
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = trace_model(
+    model.config, mode=mode, batch_size=2, seq_len=4, cache_len=5, dtype="bfloat16", enrich=False
+  )
+  clean = matrix.expanded_products(model, graph)
+  rotary = model.model.rotary_emb
+
+  def replace(module, x, position_ids):
+    if x.shape[1] != graph.trace.seq_len:
+      return type(module).forward(module, x, position_ids)
+    if site == "shift":
+      position_ids = position_ids + 1
+    if site == "inplace":
+      position_ids.add_(1)
+    if site == "detach":
+      position_ids = position_ids.detach()
+    inv = module.inv_freq
+    freq = position_ids[..., None].float() * (inv.detach() if site == "frequency" else inv)
+    table = torch.cat((freq, freq.detach() if site == "half" else freq), dim=-1)
+    cos = table.cos() * module.attention_scaling
+    sin = (table.detach() if site == "angle" else table).sin() * module.attention_scaling
+    return cos.to(x.dtype), sin.to(x.dtype)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(rotary, "forward", MethodType(replace, rotary))
+    with pytest.raises(ValueError, match=r"rotary.*model\.rotary_emb"):
+      matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["scale", "dropout_p", "is_causal"])
 def test_full_decoder_settings(decoder_pair, mode, site, monkeypatch):
   from types import MethodType

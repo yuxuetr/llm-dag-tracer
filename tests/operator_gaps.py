@@ -527,8 +527,14 @@ def _same_operand(actual, expected) -> bool:
 class _DecoderOperands:
   """Follow live residual, normalization and attention tensors through each original layer."""
 
-  def __init__(self, model):
+  def __init__(self, model, trace):
     self.model = model
+    self.trace = trace
+    self.ranges = {}
+    self.position_ids = None
+    self.positions = None
+    self.frequencies = None
+    self.table = None
     self.silu = model.config.hidden_act == "silu"
     self.skip = None
     self.projections = {}
@@ -618,6 +624,54 @@ class _DecoderOperands:
       for role in ("gate", "up"):
         self.normalized[f"{layer}.mlp.{role}_proj"] = result
 
+  def range_view(self, tensor, start, shape):
+    base = tensor._base
+    return (
+      base is not None
+      and self.ranges.get(base) == start
+      and base.numel() == math.prod(shape)
+      and not base._version
+      and _same_layout(tensor, base.view(shape))
+    )
+
+  def rotary_table(self, owner, op, args, result):
+    import torch
+
+    module = self.model.model.rotary_emb
+    if op == "aten._to_copy.default" and args[0].dtype == torch.long:
+      # Prefill generates a range, while decode receives the actual request index.
+      view = args[0]
+      if self.position_ids is None:
+        valid = self.range_view(view, 0, (1, self.trace.seq_len, 1))
+      else:
+        valid = (
+          view._base is self.position_ids
+          and not view._version
+          and _same_layout(view, self.position_ids.unsqueeze(-1))
+        )
+      if not valid or result.dtype != torch.float32:
+        raise ValueError(f"wrong rotary positions at {owner}")
+      self.positions = result
+    elif op == "aten.mul.Tensor" and args[0] is self.positions:
+      if args[1] is not module.inv_freq or args[0]._version:
+        raise ValueError(f"wrong rotary frequencies at {owner}")
+      self.frequencies = result
+    elif op == "aten.cat.default":
+      parts, axis = args
+      if (
+        axis != -1 or len(parts) != 2 or any(t is not self.frequencies or t._version for t in parts)
+      ):
+        raise ValueError(f"wrong rotary frequency halves at {owner}")
+      self.table = result
+    elif op in ("aten.cos.default", "aten.sin.default"):
+      if args[0] is not self.table or args[0]._version:
+        raise ValueError(f"wrong rotary table at {owner}")
+      self.angles[result] = op
+    elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in self.angles:
+      if op == "aten.mul.Tensor" and args[1] != module.attention_scaling:
+        raise ValueError(f"wrong rotary scaling at {owner}")
+      self.angles[result] = self.angles.pop(args[0])
+
   def rotary_sum(self, owner, args, result):
     error = f"wrong rotary operands at {owner}"
     head, cos = self.inputs(args[0], "aten.mul.Tensor", error)
@@ -689,8 +743,23 @@ class _DecoderOperands:
       if not _same_operand(actual, expected):
         raise ValueError(f"wrong SDPA operand at {path}")
 
-  def observe(self, owner, op, args, result):
-    if owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
+  def observe(self, owner, op, args, result, kwargs):
+    import torch
+
+    if owner.endswith(".model"):
+      if op == "aten.arange.default" and result.dtype == torch.long:
+        self.ranges[result] = 0
+      elif op == "aten.detach.default" and args[0] in self.ranges and not args[0]._version:
+        self.ranges[result] = self.ranges[args[0]]
+      elif (
+        op == "aten.add.Tensor"
+        and args[0] in self.ranges
+        and not args[0]._version
+        and isinstance(args[1], int)
+        and not kwargs
+      ):
+        self.ranges[result] = self.ranges[args[0]] + args[1]
+    elif owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
       self.skip = result
     elif owner.endswith((".input_layernorm", ".post_attention_layernorm", ".model.norm")):
       if op == "aten.mul.Tensor" and args[0].ndim == 1:
@@ -698,11 +767,7 @@ class _DecoderOperands:
       elif op in _FULL_CALLS or op in ("aten._to_copy.default", "aten.pow.Tensor_Scalar"):
         self.producers[result] = op, args
     elif owner.endswith(".model.rotary_emb"):
-      if op in ("aten.cos.default", "aten.sin.default"):
-        self.angles[result] = op
-      elif op in ("aten.mul.Tensor", "aten._to_copy.default") and args[0] in self.angles:
-        # Scaling and the optional cast to the request dtype preserve the table's role.
-        self.angles[result] = self.angles.pop(args[0])
+      self.rotary_table(owner, op, args, result)
     elif self.silu and owner.endswith(".mlp.act_fn") and op == "aten.silu.default":
       gate = owner.rpartition(".")[0] + ".gate_proj"
       if args[0] is not self.projections.pop(gate, None):
@@ -860,7 +925,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         observed[owner, op, tuple(inputs), tuple(sorted(attrs.items()))] += 1
       result = func(*args, **(kwargs or {}))
       if decoder is not None and not fused.inside:
-        decoder.observe(max(counter.mod_tracker.parents, key=len), op, args, result)
+        decoder.observe(max(counter.mod_tracker.parents, key=len), op, args, result, kwargs)
       return result
 
   batch, length = graph.trace.batch_size, graph.trace.seq_len
@@ -868,7 +933,9 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   with torch.device("meta"), torch.no_grad():
     model = deepcopy(model).requires_grad_(False).eval()
     decoder = (
-      _DecoderOperands(model) if graph.model.model_type in ("qwen2", "llama", "mistral") else None
+      _DecoderOperands(model, graph.trace)
+      if graph.model.model_type in ("qwen2", "llama", "mistral")
+      else None
     )
     # LFM2 MoE keeps its selection bias in FP32 even for BF16 projections.
     _cast_floating_params_inplace(model, getattr(torch, graph.model.dtype))
@@ -916,6 +983,7 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
       else:
         kwargs = {"cache": initial.cache, "position_ids": torch.full_like(ids, history)}
         if decoder is not None:
+          decoder.position_ids = kwargs["position_ids"]
           # DynamicCache replaces these references during the measured call.
           for i, layer in enumerate(initial.cache.layers):
             owner = f"{type(model).__name__}.model.layers.{i}.self_attn"

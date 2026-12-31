@@ -29114,3 +29114,22 @@ all 18 with the layer and option, and recover the clean subtotals.
 Repeat the [T907 command](#t907-results) with
 `-k 'full_decoder_settings or full_decoder_sdpa'` for all 54 cases.
 Both focused Pyright runs and Ruff passed.
+
+### T911 results
+
+Use `-k 'full_decoder_positions or full_decoder_rotary_layout'`
+with the [T907 tests](#t907-results). Both builds previously accepted
+36 changes across the three families in BF16 with two rows. Advance
+the index by one out of place or in place, detach the index, substitute
+the inverse frequency buffer at multiplication, detach one frequency
+half or feed sine a different tensor. History remains five tokens.
+
+Check the broadcast view of the zero-based prefill range or the exact
+decode position tensor constructed from the request's cache length.
+Require an unmodified input, the cast to FP32, the live inverse
+frequency buffer, two copies of that product and a shared argument
+to sine and cosine. Inside ATen dispatch, constructing a comparison
+view can omit its base. Comparing the live base directly and using the
+constructed view only for layout restored clean decode. Both builds
+passed all 60 tests, Ruff and focused Pyright. This establishes tensor
+origin on meta. The numeric contents of the buffer remain unobserved.

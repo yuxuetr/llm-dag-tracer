@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P695–P699](#p695p699-design-and-acceptance) — **1/5 tasks complete** (T946–T950).
+[P695–P699](#p695p699-design-and-acceptance) — **2/5 tasks complete** (T946–T950).
 
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
 
@@ -6784,9 +6784,9 @@ reports, public protocols and evidence decisions.
 
 ## P696 — Calibrate full attention Qwen3
 
-**Progress** — **0/1 engine tasks complete** (T947). **P0**
+**Progress** — **1/1 engine tasks complete** (T947). **P0**
 
-- [ ] **T947** *(TODO)* T946. Verify both full layers and freeze separate normalized Q/K bounds, retaining mixed-window coverage and request guards.
+- [x] **T947** *(DONE)* T946. Verify both full layers and freeze separate normalized Q/K bounds, retaining mixed-window coverage and request guards. — Both builds reproduced 492 measurements and passed 25 tests. All four fixtures now have frozen limits. [T947](calibration/verification.md#t947-results).
 
 ## P697 — Verify untouched seeds and model-specific faults
 

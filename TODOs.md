@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P684–P688](#p684p688-design-and-acceptance) — **0/5 tasks complete** (T935–T939).
+[P684–P688](#p684p688-design-and-acceptance) — **1/5 tasks complete** (T935–T939).
 
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
@@ -6645,9 +6645,9 @@ Record any changed selections or holdout failures without retuning.
 
 ## P684 — Verify native mixed precision routing
 
-**Progress** — **0/1 engine tasks complete** (T935). **P0**
+**Progress** — **1/1 engine tasks complete** (T935). **P0**
 
-- [ ] **T935** *(TODO)* T934. Check FP32 routing and int64 expert sets with BF16 and FP16 expert outputs. Challenge dtype, missing evidence and dispatch.
+- [x] **T935** *(DONE)* T934. Check FP32 routing and int64 expert sets with BF16 and FP16 expert outputs. Challenge dtype, missing evidence and dispatch. — Both builds passed 37 tests, including exact selections for 192 tokens. [T935](calibration/verification.md#t935-results).
 
 ## P685 — Trace actual batched expert consumption
 

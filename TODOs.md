@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P758–P762](#p758p762-design-and-acceptance) — **0/5 tasks complete** (T1009–T1013).
+
 [P752–P756](#p752p756-design-and-acceptance) — **5/5 tasks complete** (T1003–T1007).
 
 [P757](#p757--check-the-combined-mla-head-width) — **1/1 tasks complete** (T1008, before T1007).
@@ -7577,3 +7579,62 @@ matrix check and affected regressions after this fix.
 **Progress** — **1/1 engine tasks complete** (T1008). **P0**
 
 - [x] **T1008** *(DONE)* T1006. Detect inconsistent declared and per-layer Q/K widths in prefill and decode. Check missing evidence, type changes, restoration and unaffected neighboring models. — Both builds rejected the six previously accepted edits and passed 18 checks. [T1008](calibration/verification.md#t1008-results).
+
+
+## P758–P762 design and acceptance
+
+Follow the [T1007 priorities](calibration/verification.md#priorities-after-t1007).
+At `08af420`, the existing YaRN export fixtures require four
+frequency pairs and V2 has a direct query projection. T1005
+uses 32 pairs and rank 20. The ten T1007 manual requests cannot
+yet run through the regular export checks.
+
+Keep the four-pair cases and their limits unchanged. Prepare
+independent V2 and V3 meta decoders for the two-layer synthetic
+fixture, check the requested widths and ranks before loading,
+then check the actual phase table and inputs. Hand off the
+eight-token eager cache to two consecutive exported SDPA steps.
+Compare each boundary tensor and output with the rounded-phase
+FP64 prefix. Compare FP64 products of the captured Q/K with both
+that reference and the directly observed eager scores on the
+same inputs. Fused internal arithmetic remains unobserved.
+
+Use seeds 783–785 for calibration. Freeze per-field absolute
+and relative L2 limits in input epsilon units using the T946
+rule before running 786–788. Include BF16 and FP16, constructor
+and cast grids, adjacent and sparse positions. Keep the T1006
+eager checks separate. In V3.2 give two rows different counts
+at a common capacity, with 2049 and 2048 valid keys. A broadcast
+of either row's ranks, scores or mask must fail. Keep the real
+index budget, synthetic weights and offline scope of T1003.
+No public coverage increase follows from synthetic tests alone.
+
+## P758 — Validate full-width export preparation
+
+**Progress** — **0/1 engine tasks complete** (T1009). **P0**
+
+- [ ] **T1009** *(TODO)* T1007. Check independent width and low-rank settings, meta and materialized grids, changes, missing evidence and restoration in both builds.
+
+## P759 — Compare exported and eager MLA scores
+
+**Progress** — **0/1 engine tasks complete** (T1010). **P0**
+
+- [ ] **T1010** *(TODO)* T1009. Replay both FP32 decodes, verify phase inputs, SDPA ports, cache reads and outputs, and compare reconstructed scores to both references. Test missing calls and isolated corruptions.
+
+## P760 — Calibrate exported MLA measurements
+
+**Progress** — **0/1 engine tasks complete** (T1011). **P1**
+
+- [ ] **T1011** *(TODO)* T1010. Freeze independent BF16 and FP16 export limits, check fresh holdouts and reject missing, nonfinite, mislabeled and out-of-bounds measurements.
+
+## P761 — Verify batched V3.2 index selection
+
+**Progress** — **0/1 engine tasks complete** (T1012). **P1**
+
+- [ ] **T1012** *(TODO)* T1011. Compare compact cache contents, scores, ranks, physical columns and masks to independent per-row expectations across chunk boundaries. Reject cross-row leakage and padding errors.
+
+## P762 — Reconcile verification results
+
+**Progress** — **0/1 engine tasks complete** (T1013). **P1**
+
+- [ ] **T1013** *(TODO)* T1012. Reconcile fresh test IDs in both environments, check numerical and public baselines, record limitations and identify the next reproducible gap.

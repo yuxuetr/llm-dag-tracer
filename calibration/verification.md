@@ -29179,3 +29179,72 @@ changes of reduction axis were already caught at the final call
 comparison and are now identified at the RMSNorm. Both equal-head
 and grouped-head cases include a head width independent of hidden
 size divided by head count.
+
+### T914 results
+
+Use the [T902 builds and replay commands](#t902-results) and the
+[T908 rows](#t908-results) plus the five [T913 pairs](#t913-results).
+Keep prefix creation unchanged. For each prefill and decode request
+double the last SDPA scale, invert the last mask, then advance the
+positions entering the shared rotary module by one. Apply each change
+alone. Require the error to identify the final layer or the shared
+module respectively. Remove the changes and replay each clean request.
+
+| Family | Pairs | Original layers per mode | Rejected changes | Restored requests |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen2 | 8 | 340 | 48 | 16 |
+| Llama | 6 | 158 | 36 | 12 |
+| Mistral | 3 | 112 | 18 | 6 |
+| Qwen3 | 5 | 196 | 30 | 10 |
+| Total per build | 22 | 806 | 132 | 44 |
+
+Both builds recovered all clean product subtotals. All 230,409
+monitored calls over 69 pairs matched T908 by owner, input, overload,
+attributes and multiplicity. The independent scalar recount reproduced
+both operator exports. Both builds rejected all 12,332
+[T902 negative controls](#t902-results).
+
+**CPU cross-check.** Repeat the two-layer T907 shapes on CPU in FP32
+with seed 609, batch two, SDPA, no padding and the same compiling
+context. Use a four-token prompt and a single token after a separate
+five-token prefix. For Qwen2 and Qwen3 make only the second layer
+sliding with width three. Use the same width on both Mistral layers
+and full attention on both Llama layers. Compare each actual boolean
+mask to `k <= q`, additionally requiring `k > q - 3` for sliding
+layers. Compare the rotary inputs to positions zero through three
+or position five. All 16 masks and eight position tensors agreed per
+build. Inverted masks and shifted positions all disagreed. These are
+synthetic checks with no pretrained weights.
+
+The native rebuild reproduced 5,197 verified of 5,673 applicable
+fields. Among the remaining 476, all 414 compute fields stay partial.
+The 56 unknowns still include 36 opaque costs, 15 checkpoint checks
+and five position limits. Both pinned caches still lack additional
+headers for RWKV, Nemotron Mini and Dots1 and position limits for
+the five Mamba rows. The three DeepSeek index conflicts, two RWKV
+logits shape mismatches and one SmolLM storage dtype mismatch remain.
+
+Ruff passed on all 106 files. Both full Pyright runs passed. Each
+build passed all 4,843 collected Python tests including Gloo, with
+18 reviewed warnings, and 93 Rust tests with existing macOS SDK
+discovery warnings. Gemma repeated byte for byte, including 54 FP32
+scan comparisons within the original tolerance and 108 reduced
+precision comparisons outside it.
+
+
+The full matrix and compute exports reproduced T908 byte for byte.
+Across 75 public releases, 69 have native passes, 5,300 of 6,296
+applicable fields are verified and no release is complete. The T773
+LFM2 comparison remains the only historical difference. To check
+the twelve local artifacts run `shasum -a 256 --check SHA256SUMS`
+inside the ignored directory `out/verification-matrix/t914`.
+
+**Next numerical gap.** Both builds passed the existing 50 synthetic
+attention profiles, but `check_decoder("qwen2", 5)` and
+`check_decoder("mistral", 5)` both rejected the fixture name.
+With two layers, hidden size 48, four heads and two KV heads, the
+Qwen2 config omits `head_dim` and the official projection uses 12.
+The FP64 helper reads a missing attribute. With a Mistral window of
+three, the helper expected five cached tokens after prefill while
+the official cache retained two. The Mistral config uses a single
+window for all layers and omits the per-layer list.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P679–P683](#p679p683-design-and-acceptance) — **2/5 tasks complete** (T930–T934).
+[P679–P683](#p679p683-design-and-acceptance) — **3/5 tasks complete** (T930–T934).
 
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
@@ -6602,9 +6602,9 @@ separate evidence of stable expert selection across precisions.
 
 ## P681 — Test compressed cache continuity
 
-**Progress** — **0/1 engine tasks complete** (T932). **P0**
+**Progress** — **1/1 engine tasks complete** (T932). **P0**
 
-- [ ] **T932** *(TODO)* T931. Probe whether a one-step representable change to a retained latent or rotary value can evade the numerical limits. If reproduced, require exact retention of the supplied history in both decode returns and challenge both layers.
+- [x] **T932** *(DONE)* T931. Probe whether a one-step representable change to a retained latent or rotary value can evade the numerical limits. If reproduced, require exact retention of the supplied history in both decode returns and challenge both layers. — Each build detected all 16 previously missed changes and reproduced the 74 FP32 profiles. [T932](calibration/verification.md#t932-results).
 
 ## P682 — Cover dense MLA projection and rotation variants
 

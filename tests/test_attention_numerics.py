@@ -3644,14 +3644,18 @@ def scaled_export_measurements(case, seed, positions, dtype, native, monkeypatch
 LLAMA3_SPARSE = (0, 1, 2, 8188, 8189, 8191, 8192, 8193, 131070, 131071)
 
 
-def check_llama3_measurements(dtype, ideal, rounded):
+def check_scaled_measurements(case, dtype, ideal, rounded):
   import attention_numerics as a
 
-  required = a.sdpa_fields("llama3_scaled", (2, 3, 1, 1))
+  required = a.sdpa_fields(case, (2, 3, 1, 1))
   required.update(f"decode.{step}.sdpa_{i}.scores" for step in (3, 4) for i in range(2))
   eps = torch.finfo(dtype).eps
-  # Both T987 construction paths independently gave these bounds.
-  other = {torch.bfloat16: (2 * eps, 4 * eps), torch.float16: (2 * eps, 2 * eps)}[dtype]
+  # T987 and T994 calibration in units of input epsilon.
+  other = {
+    "llama3_scaled": {torch.bfloat16: (2, 4), torch.float16: (2, 2)},
+    "mla_complex": {torch.bfloat16: (1, 4), torch.float16: (1, 2)},
+    "mla_rank_pairs": {torch.bfloat16: (1, 2), torch.float16: (2, 4)},
+  }[case.partition("_yarn")[0]][dtype]
   for scope, rows in (("ideal", ideal), ("rounded", rounded)):
     if extra := rows.keys() - required:
       raise NumericalConflict(f"{scope}.{min(extra)}: unexpected measurement")
@@ -3659,49 +3663,76 @@ def check_llama3_measurements(dtype, ideal, rounded):
       raise ValueError(f"{scope}.{min(missing)}: missing measurement")
     for field, row in rows.items():
       score = field.endswith(".scores")
-      bounds = (eps / 4, 4 * eps) if score else other
+      absolute, relative = (0.25, 4) if score else other
+      if "kv_latent_" in field:
+        absolute, relative = 8, 2
       a.check_float_measurement(
         f"{scope}.{field}",
         row,
         torch.float64 if score else dtype,
-        bounds if scope == "rounded" else None,
+        (absolute * eps, relative * eps) if scope == "rounded" else None,
       )
 
 
 @pytest.mark.parametrize("dtype,relative", [(torch.bfloat16, 4), (torch.float16, 2)])
 def test_llama3_scaled_limits(dtype, relative, monkeypatch):
-  import math
-
   positions = torch.tensor(LLAMA3_SPARSE).repeat(2, 1)
   ideal, rounded = scaled_export_measurements(
     "llama3_scaled", 741, positions, dtype, False, monkeypatch
   )
+  check_scaled_limits("llama3_scaled", dtype, ideal, rounded, 2, relative)
+
+
+@pytest.mark.parametrize(
+  "case,dtype,absolute,relative",
+  [
+    ("mla_complex_yarn", torch.bfloat16, 1, 4),
+    ("mla_complex_yarn_all", torch.float16, 1, 2),
+    ("mla_rank_pairs_yarn", torch.bfloat16, 1, 2),
+    ("mla_rank_pairs_yarn_rotary", torch.float16, 2, 4),
+  ],
+)
+def test_mla_yarn_scaled_limits(case, dtype, absolute, relative, monkeypatch):
+  positions = torch.tensor(YARN_SPARSE).repeat(2, 1)
+  ideal, rounded = scaled_export_measurements(case, 751, positions, dtype, False, monkeypatch)
+  check_scaled_limits(case, dtype, ideal, rounded, absolute, relative)
+
+
+def check_scaled_limits(case, dtype, ideal, rounded, absolute, relative):
+  import math
+
   eps = torch.finfo(dtype).eps
-  for field, absolute, limit in (
-    ("decode.3.sdpa_0.scores", 0.25, 4),
-    ("decode.4.logits", 2, relative),
-  ):
-    at = {**rounded[field], "absolute": absolute * eps, "relative": limit * eps}
-    check_llama3_measurements(dtype, ideal, {**rounded, field: at})
+  limits = [("decode.3.sdpa_0.scores", 0.25, 4), ("decode.4.logits", absolute, relative)]
+  if "_yarn" in case:
+    limits.extend(
+      [
+        ("prefill.kv_latent_0", 8, 2),
+        ("decode.4.present_kv_latent_1", 8, 2),
+        ("decode.3.sdpa_0.key_rope", absolute, relative),
+      ]
+    )
+  for field, abs_limit, rel_limit in limits:
+    at = {**rounded[field], "absolute": abs_limit * eps, "relative": rel_limit * eps}
+    check_scaled_measurements(case, dtype, ideal, {**rounded, field: at})
     for key in ("absolute", "relative"):
       above = {**at, key: math.nextafter(at[key], math.inf)}
       with pytest.raises(NumericalConflict, match=field):
-        check_llama3_measurements(dtype, ideal, {**rounded, field: above})
+        check_scaled_measurements(case, dtype, ideal, {**rounded, field: above})
     for rows in (ideal, rounded):
       saved = rows.pop(field)
       with pytest.raises(ValueError, match=f"{field}: missing") as error:
-        check_llama3_measurements(dtype, ideal, rounded)
+        check_scaled_measurements(case, dtype, ideal, rounded)
       assert not isinstance(error.value, NumericalConflict)
       rows[field] = {**saved, "relative": math.nan}
       with pytest.raises(ValueError, match=f"{field}: invalid"):
-        check_llama3_measurements(dtype, ideal, rounded)
+        check_scaled_measurements(case, dtype, ideal, rounded)
       rows[field] = {**saved, "dtype": "torch.float32"}
       with pytest.raises(NumericalConflict, match=field):
-        check_llama3_measurements(dtype, ideal, rounded)
+        check_scaled_measurements(case, dtype, ideal, rounded)
       rows[field] = saved
   with pytest.raises(NumericalConflict, match="unexpected"):
-    check_llama3_measurements(dtype, ideal, {**rounded, "extra": {}})
-  check_llama3_measurements(dtype, ideal, rounded)
+    check_scaled_measurements(case, dtype, ideal, {**rounded, "extra": {}})
+  check_scaled_measurements(case, dtype, ideal, rounded)
 
 
 @pytest.mark.parametrize("seed", range(741, 747))
@@ -3714,7 +3745,7 @@ def test_llama3_scaled_handoff(seed, offset, dtype, native, monkeypatch):
   ideal, rounded = scaled_export_measurements(
     "llama3_scaled", seed, positions, dtype, native, monkeypatch
   )
-  check_llama3_measurements(dtype, ideal, rounded)
+  check_scaled_measurements("llama3_scaled", dtype, ideal, rounded)
   for stage in ("decode.3", "decode.4"):
     assert ideal[f"{stage}.sdpa_0.value"] == rounded[f"{stage}.sdpa_0.value"]
     if offset and not native:
@@ -3998,6 +4029,30 @@ def test_mixed_scaled_shared_key(case, slot, monkeypatch):
     with pytest.raises(NumericalConflict, match=f"decode.3.{field}"):
       run()
   run()
+
+
+@pytest.mark.parametrize(
+  "case,offset",
+  [
+    (case, offset)
+    for case, mscale, all_dim in MLA_YARN_CASES
+    for offset in ((0, 4092, 163830, "sparse") if mscale == all_dim else (163830, "sparse"))
+  ],
+)
+@pytest.mark.parametrize("seed", range(751, 757))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+def test_mla_yarn_scaled_precision(case, offset, seed, dtype, native, monkeypatch):
+  row = YARN_SPARSE if offset == "sparse" else range(offset, offset + 10)
+  positions = torch.tensor(row).repeat(2, 1)
+  ideal, rounded = scaled_export_measurements(case, seed, positions, dtype, native, monkeypatch)
+  check_scaled_measurements(case, dtype, ideal, rounded)
+  for stage in ("decode.3", "decode.4"):
+    assert ideal[f"{stage}.sdpa_0.value"] == rounded[f"{stage}.sdpa_0.value"]
+    if offset and not native:
+      for role in ("query_rope", "key_rope"):
+        field = f"{stage}.sdpa_0.{role}"
+        assert rounded[field]["relative"] < ideal[field]["relative"]
 
 
 @pytest.mark.parametrize("case,mscale,all_dim", MLA_YARN_CASES)

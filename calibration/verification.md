@@ -32067,3 +32067,70 @@ This compares the exact retained tensors within one request.
 It cannot identify an external cache's origin from its shape
 or prove that different constructors always produce distinct
 keys. Projected latent channels still use numerical checks.
+
+### T994 results
+
+Use the [T991 builds](#t991-results). For each entry in
+`MLA_YARN_CASES`, call `scaled_export_measurements` with seed,
+two identical position rows, dtype, direct construction flag
+and a fresh pytest monkeypatch context. Evaluate both dtypes
+and both constructors on each seed. Use adjacent positions
+163830–163839 and [the sparse layout](#t992-results) for
+all six entries. For the two equal-gain fixtures also run
+adjacent positions 0–9 and 4092–4101. These are short
+synthetic requests even at high absolute positions.
+
+On seeds 751–753 both builds produced the same 192 requests.
+For each row pool both constructors and all three coefficient
+settings within a family. Each of the 48 requests contributes
+four reconstructed scores, ten compressed latent tensors
+and 57 other observations. Divide the adjusted reference
+errors by the input dtype epsilon. The following maxima
+give absolute then relative L2 errors. Apply the
+[T946 rule](#t946-results) separately to each column before
+using any data from seeds 754–756.
+
+| Family | Dtype | Scores | Latents | Other | Other limits |
+| --- | --- | --- | --- | --- | --- |
+| V2 | BF16 | 0.09743, 1.01449 | 2.45033, 0.73451 | 0.43720, 1.03032 | 1, 4 |
+| V2 | FP16 | 0.08338, 1.10879 | 2.79329, 0.71725 | 0.42315, 0.85986 | 1, 2 |
+| V3 | BF16 | 0.09141, 1.34329 | 2.67670, 0.68173 | 0.45762, 0.95433 | 1, 2 |
+| V3 | FP16 | 0.08354, 1.51616 | 2.14172, 0.66363 | 0.55023, 1.11301 | 2, 4 |
+
+All four rows yield limits of 0.25 and 4 for reconstructed
+scores, 8 and 2 for latents. Only the rounded-phase
+comparison uses these bounds. Both references require
+complete, finite, nonnegative errors and the correct device
+and dtype. Run the attention file with `-k 'scaled_limits'`
+to check each bound and the next floating-point step above
+it. The tests also remove observations and change reported
+dtypes. Both builds passed these six boundary tests.
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'mla_yarn_scaled_precision'`
+for all 384 cases. The two builds reproduced all 192
+calibration requests and passed all 192 held-out requests
+at the frozen limits. Both references matched across builds
+on 384 × 71 × 2 = 54,528 measurements. The earlier 9,792
+Llama 3 measurements also reproduced exactly.
+
+For the held-out seeds compare two layouts with identical
+last positions and physical lengths. Each pair below gives
+the maximum relative L2 error for adjacent then sparse
+positions over 18 paired requests and both exported steps.
+Use layer zero for scores. The layer-zero query, non-rotary
+key and value errors match across layouts.
+
+| Construction | Dtype | Ideal scores | Rounded scores | Ideal logits |
+| --- | --- | --- | --- | --- |
+| Direct | BF16 | 0.00808 / 0.00742 | 0.00796 / 0.00745 | 0.00639 / 0.00632 |
+| Direct | FP16 | 0.00100 / 0.00116 | 0.00098 / 0.00116 | 0.00071 / 0.00071 |
+| Cast | BF16 | 0.00852 / 1.30775 | 0.00840 / 0.00822 | 0.00645 / 0.00789 |
+| Cast | FP16 | 0.00103 / 1.28005 | 0.00103 / 0.00129 | 0.00076 / 0.00560 |
+
+After a whole-model cast, the sparse score error against
+ideal phases increased on all 36 paired steps per dtype.
+The corresponding counts for direct construction were 23
+and 25. A small output error alone can miss much larger
+changes to scores. The tests use two-layer synthetic CPU
+models and reconstruct the scores outside SDPA. They cannot
+establish a checkpoint's long-context accuracy.

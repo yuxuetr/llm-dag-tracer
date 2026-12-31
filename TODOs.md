@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P700–P701](#p700p701-design-and-acceptance) — **0/2 tasks complete** (T951–T952).
+[P700–P701](#p700p701-design-and-acceptance) — **1/2 tasks complete** (T951–T952).
 
 [P695–P699](#p695p699-design-and-acceptance) — **5/5 tasks complete** (T946–T950).
 
@@ -6837,9 +6837,9 @@ test IDs with T950. Leave public decisions unchanged.
 
 ## P700 — Verify native cache reads before eviction
 
-**Progress** — **0/1 engine tasks complete** (T951). **P0**
+**Progress** — **1/1 engine tasks complete** (T951). **P0**
 
-- [ ] **T951** *(TODO)* T950. Detect all 24 read-only Mistral edits and test full and compressed paths. Recheck all 168 calibrated native reports.
+- [x] **T951** *(DONE)* T950. Detect all 24 read-only Mistral edits and test full and compressed paths. Recheck all 168 calibrated native reports. — Both builds detected all 24 changes, passed 73 tests and reproduced all 168 native reports. [T951](calibration/verification.md#t951-results).
 
 ## P701 — Verify MLA mask dependence
 

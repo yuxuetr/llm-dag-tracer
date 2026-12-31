@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P707](#p707--check-batch-positions-at-native-handoff) — **0/1 tasks complete** (T958).
+[P707](#p707--check-batch-positions-at-native-handoff) — **1/1 tasks complete** (T958).
 
 [P702–P706](#p702p706-design-and-acceptance) — **5/5 tasks complete** (T953–T957).
 
@@ -6920,6 +6920,6 @@ other row and earlier keys unchanged. Test swaps, an ignored input
 and restoration. Keep these structural interventions outside the
 336 calibrated requests, with no new numerical limits.
 
-**Progress** — **0/1 engine tasks complete** (T958). **P0**
+**Progress** — **1/1 engine tasks complete** (T958). **P0**
 
-- [ ] **T958** *(TODO)* T957. Verify independent row positions on both single-token exports for 11 unpadded fixtures in BF16 and FP16. Reconcile the suite and retain the mask controls.
+- [x] **T958** *(DONE)* T957. Verify independent row positions on both single-token exports for 11 unpadded fixtures in BF16 and FP16. Reconcile the suite and retain the mask controls. — Both builds caught all 88 edits across 44 graphs and passed 5,862 distinct Python tests. [T958](calibration/verification.md#t958-results).

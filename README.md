@@ -1796,12 +1796,14 @@ contains this history followed by the new K/V inputs, even when a
 Mistral chunk replaces all past slots. They check the retained
 history and new writes separately in storage. Both Qwen3 variants
 use separate bounds for normalized Q/K.
-On the four unpadded fixtures a [separate mask test](calibration/verification.md#t949-results)
-replays each graph with a single hidden key and checks both layers.
-This tests mask dependence without extending numerical calibration
-to the modified input.
-For MLA, the tests
-separate unrotated and rotary features in Q and K. They check both
+
+For [four unpadded grouped fixtures](calibration/verification.md#t949-results)
+and [seven MLA fixtures](calibration/verification.md#t952-results),
+a separate test replays each graph with a single hidden key and
+checks both layers. This tests mask dependence without extending
+numerical calibration to the modified input.
+
+For MLA, the tests separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)
 of the compressed history. The limits apply only to these synthetic
 CPU requests. Internal accumulation precision remains unknown.

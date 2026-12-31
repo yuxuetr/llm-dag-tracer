@@ -30512,3 +30512,55 @@ On each build rerun `check_export(case, 3, (2, 3, 1, 1), seed=seed, dtype=dtype)
 for all 14 admitted fixtures, BF16 and FP16, seeds 717–722. The
 168 reports reproduced 10,224 floating measurements and 120 expert
 checks from T945 and T946–948 exactly.
+
+### T952 results
+
+On the [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k unpadded_sdpa_precision_mask`.
+The [T950 probe](#t950-results) showed that a constant mask escaped
+on all 70 MLA graphs. No MLA cases were selected by this test before
+the change. The 44 tests now include 28 dense and routed MLA requests
+alongside 16 grouped requests. All 110 graphs passed with the single
+hidden key, failed after the constant edit and passed after restoration.
+These are structural controls at seed 721.
+
+For a numerical recount, use this offline loop in the same environments.
+Each of the 14 fixtures contributes 24 reports. Check calibration
+and holdout separately. Both builds covered 336 distinct requests
+with 17,544 floating measurements and 192 exact expert selections
+by stage. Each split contributed 168 requests, 8,772 measurements
+and 96 exact checks. This recount combines T950 and T951 records.
+
+```python
+from attention_numerics import SDPA_LIMITS, check_export
+
+for seeds in (range(717, 720), range(720, 723)):
+  runs = measurements = selections = 0
+  for case, dtypes in SDPA_LIMITS.items():
+    for dtype in dtypes:
+      for seed in seeds:
+        for prefix, chunks in ((7, (1, 1)), (3, (2, 3, 1, 1))):
+          rows = check_export(case, prefix, chunks, seed=seed, dtype=dtype)
+          runs += 1
+          measurements += sum(isinstance(row, dict) for row in rows.values())
+          selections += sum(k.endswith(".expert_ids_1") for k in rows)
+  assert (runs, measurements, selections) == (168, 8772, 96)
+```
+
+After T950 rerun the native paths with
+`-k '(sdpa_precision and not False and not unpadded_sdpa_precision_mask) or native_moe_precision'`.
+All 376 passed, including 20 new read controls. Reconcile their IDs
+and those of the 44 mask tests with the 5,757 T950 passes against a
+fresh collection. The 20 new reads and 28 additional mask cases
+bring the total to 5,805 distinct passes per build. Pyright passed
+for `src tests` on both builds and repository Ruff checks passed.
+T950 Rust and public results are unchanged.
+
+#### Priorities after T952
+
+1. Make the low precision recount reproducible as a separate offline
+   report. The current 74-profile JSON covers FP32. Preserve that
+   output and separate seeds, numerical measurements, structural
+   controls and unavailable observations in any additional report.
+2. Keep the public evidence gaps open until headers, explicit
+   position limits or measured operator evidence become available.

@@ -1909,12 +1909,12 @@ def test_missing_rotary_boundary(monkeypatch):
 
 
 MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
-UNPADDED = ("llama", "qwen2", "mistral", "qwen3")
+UNPADDED_GQA = ("llama", "qwen2", "mistral", "qwen3")
 
 
 @pytest.mark.parametrize(
   "case",
-  (*UNPADDED, "qwen2_padded", "mistral_padded", "qwen3_window", *MLA_EXPORTS, "moe", "moe_raw"),
+  (*UNPADDED_GQA, "qwen2_padded", "mistral_padded", "qwen3_window", *MLA_EXPORTS, "moe", "moe_raw"),
 )
 @pytest.mark.parametrize("seed", range(717, 723))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -1944,11 +1944,11 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
 
   def inspect(prepared, inputs, stage, vocab):
     stages.append(stage)
-    if case in UNPADDED:
+    if case in UNPADDED_GQA:
       assert inputs["attention_mask"].eq(1).all()
     if stage != "prefill":
       end = inputs["attention_mask"].size(1)
-      if case in UNPADDED:
+      if case in UNPADDED_GQA:
         positions = [end - 1] * 2 if native else [end, end + 3]
         assert inputs["position_ids"].flatten().tolist() == positions
       if case == "qwen3_window":
@@ -1960,7 +1960,7 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
         past = inputs["past_" + role]
         assert past.dtype == dtype
         length = 2 if case in ("mistral", "mistral_padded") else end - 1
-        if case in UNPADDED:
+        if case in UNPADDED_GQA:
           assert past.shape == (2, 2, length, 12 if case == "qwen2" else 16)
         if case == "qwen3_window":
           if role.endswith("_0"):
@@ -2253,7 +2253,7 @@ def test_sdpa_precision_scope():
     check_export("mistral_padded", 6, dtype=torch.bfloat16)
   with pytest.raises(ValueError, match="unsupported"):
     check_export("unknown", 7, dtype=torch.float16)
-  for case in (*UNPADDED, "moe", "moe_raw", "qwen3_window"):
+  for case in (*UNPADDED_GQA, "moe", "moe_raw", "qwen3_window"):
     with pytest.raises(ValueError, match="uncalibrated"):
       check_export(case, 6, dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="unsupported"):
@@ -2860,7 +2860,7 @@ def test_native_sdpa_precision_writes(case, step, field, dtype):
   assert run() == clean
 
 
-@pytest.mark.parametrize("case", UNPADDED)
+@pytest.mark.parametrize("case", (*UNPADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 @torch.no_grad()

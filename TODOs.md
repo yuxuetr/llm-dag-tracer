@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P715–P719](#p715p719-design-and-acceptance) — **3/5 tasks complete** (T966–T970).
+[P715–P719](#p715p719-design-and-acceptance) — **4/5 tasks complete** (T966–T970).
 
 [P714](#p714--verify-live-rotary-angles) — **1/1 tasks complete** (T965).
 
@@ -7055,9 +7055,9 @@ field counts and protocols. Use no trained weights.
 
 ## P718 — Compare scaled MLA numerics
 
-**Progress** — **0/1 engine tasks complete** (T969). **P1**
+**Progress** — **1/1 engine tasks complete** (T969). **P1**
 
-- [ ] **T969** *(TODO)* T968. Exercise DeepSeek V2 and V3 YaRN on tiny FP32 native and exported requests. Check independent frequency bands, score gain, caches and logits. Keep current reports and precision limits stable.
+- [x] **T969** *(DONE)* T968. Exercise DeepSeek V2 and V3 YaRN on tiny FP32 native and exported requests. Check independent frequency bands, score gain, caches and logits. Keep current reports and precision limits stable. — Both builds matched 174 FP32 comparisons and ten exports. Maximum absolute error stayed below 7.31e-7. [T969](calibration/verification.md#t969-results).
 
 ## P719 — Reconcile both builds
 

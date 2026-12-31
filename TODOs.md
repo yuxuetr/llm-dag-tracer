@@ -7456,7 +7456,7 @@ Recheck public evidence if a digest or native result changes.
 
 **Progress** — **1/1 engine tasks complete** (T999). **P0**
 
-- [x] **T999** *(DONE)* T998. Apply official V2, V3 and V3.2 main rotations to fixed vectors and independently reconstruct coordinates and dot products for both position layouts. Reject swapped pairs and wrong histories. — undefined [T999](calibration/verification.md#t999-results).
+- [x] **T999** *(DONE)* T998. Apply official V2, V3 and V3.2 main rotations to fixed vectors and independently reconstruct coordinates and dot products for both position layouts. Reject swapped pairs and wrong histories. — Both builds passed 30 tests and agreed on all 60 FP32 error maxima. [T999](calibration/verification.md#t999-results).
 
 ## P749 — Validate error limits on disjoint vectors
 

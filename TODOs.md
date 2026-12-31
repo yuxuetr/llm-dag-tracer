@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P752–P756](#p752p756-design-and-acceptance) — **3/5 tasks complete** (T1003–T1007).
+[P752–P756](#p752p756-design-and-acceptance) — **4/5 tasks complete** (T1003–T1007).
 
 [P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
@@ -7546,9 +7546,9 @@ public evidence changes an individual field.
 
 ## P755 — Calibrate full-width decoder precision
 
-**Progress** — **0/1 engine tasks complete** (T1006). **P1**
+**Progress** — **1/1 engine tasks complete** (T1006). **P1**
 
-- [ ] **T1006** *(TODO)* T1005. Freeze separate low-precision limits, exercise both table paths and disjoint seeds, reject incomplete, nonfinite and excessive measurements and report observed maxima.
+- [x] **T1006** *(DONE)* T1005. Freeze separate low-precision limits, exercise both table paths and disjoint seeds, reject incomplete, nonfinite and excessive measurements and report observed maxima. — Both builds matched 7,200 measurements. The revised latent limit passed 48 fresh holdouts. [T1006](calibration/verification.md#t1006-results).
 
 ## P756 — Reconcile regressions and public evidence
 

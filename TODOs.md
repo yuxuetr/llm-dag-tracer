@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P694](#p694--verify-native-cache-retention) — **0/1 tasks complete** (T945).
+
 [P689–P693](#p689p693-design-and-acceptance) — **5/5 tasks complete** (T940–T944).
 
 [P684–P688](#p684p688-design-and-acceptance) — **5/5 tasks complete** (T935–T939).
@@ -6729,3 +6731,18 @@ decisions. Check pinned local evidence before reporting coverage.
 **Progress** — **1/1 engine tasks complete** (T944). **P1**
 
 - [x] **T944** *(DONE)* T943. Reconcile both test suites, prior measurements and report digests. Recount public evidence, check local snapshots and rank reproducible remaining gaps. — Both builds passed 5,599 Python and 93 Rust tests. Public coverage is unchanged. A native cache gap was reproduced. [T944](calibration/verification.md#t944-results).
+
+## P694 — Verify native cache retention
+
+At 111ca7b the [T944 probe](calibration/verification.md#t944-results)
+shows that the export can faithfully copy an already changed history.
+Snapshot low precision native cache tensors before each chunk so an
+in-place write cannot alter both sides of the comparison. For a chunk
+of length C, check exactly the first max(0, returned length − C) slots
+against the preceding physical suffix. Cover masked, full, sliding
+and compressed caches, including chunks that evict all history.
+Preserve missing evidence errors, numerical bounds and handoff identity.
+
+**Progress** — **0/1 engine tasks complete** (T945). **P0**
+
+- [ ] **T945** *(TODO)* T944. Reproduce native retention errors before export, check the surviving suffix and repeat the 24 changes and all supported low precision handoffs on both builds.

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P740–P744](#p740p744-design-and-acceptance) — **0/5 tasks complete** (T991–T995).
+
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
 [P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
@@ -7323,3 +7325,62 @@ counts with a fresh run.
 **Progress** — **1/1 engine tasks complete** (T990). **P0**
 
 - [x] **T990** *(DONE)* T985. Restore both parent decode paths, reject edited cache offsets, range lengths and frequency sources, and recheck native decoder positions on both builds. — Both builds passed 18 tests and rejected six parent graph edits. [T990](calibration/verification.md#t990-results).
+
+
+## P740–P744 design and acceptance
+
+At `d1c10f4` both DeepSeek YaRN fixtures declare four FP32
+frequencies on both builds. Casting the model changes three.
+At position 163839 the maximum phase change is 16 radians
+for BF16 and 4 for FP16. Rounding the ideal interpolated
+frequency just once also misses the constructor by one FP32
+step. The existing scaled decode check covers Llama 3 only.
+The ordinary attention observer assumes an unscaled score.
+
+Follow the [T989 priorities](calibration/verification.md#priorities-after-t989).
+Use the same FP32 parameters in direct and cast models.
+Check the FP32 declaration before replacing any buffers.
+Verify V2 polar and V3 cosine and sine inputs, the rotary
+gain and the separate full-score scale. Compare ideal FP64
+phases and independently rounded products on the same CPU
+exports. Feed three native chunks of 3, 2 and 3 tokens into
+two single-token exports. Check the first read against the
+retained history even when shapes and dtypes agree.
+
+Use starts 0, 4092 and 163830 plus a sparse layout ending
+at 163839 on both base fixtures. Repeat the high and sparse
+layouts for four variants with unequal gains. Calibrate on
+seeds 751–753 before evaluating 754–756. Preserve failures
+and keep limits fixed on the held-out set. Keep T919, T957
+and the public evidence contracts unchanged. Revisit public
+field counts only with new independent release evidence.
+
+## P740 — Verify the YaRN grid at construction and replay
+
+**Progress** — **0/1 engine tasks complete** (T991). **P0**
+
+- [ ] **T991** *(TODO)* T989. Verify the four-bin declaration and materialized frequencies for both construction paths and both dtypes. Reject missing or edited declarations, grids and phase inputs. Keep the ordinary precision guard.
+
+## P741 — Measure both DeepSeek decode paths
+
+**Progress** — **0/1 engine tasks complete** (T992). **P0**
+
+- [ ] **T992** *(TODO)* T991. Reuse the scaled decode comparison for both MLA fixtures and the unequal gains. Check native and exported phases, rotary amplitude, full score scale, compressed histories, expanded operands, scores and logits under both references.
+
+## P742 — Detect a cache from a different construction
+
+**Progress** — **0/1 engine tasks complete** (T993). **P0**
+
+- [ ] **T993** *(TODO)* T992. Substitute actual same-shape and same-dtype histories in both directions for Llama 3 and DeepSeek. Locate the first changed read even with a restored return value. Keep clean controls for both layers.
+
+## P743 — Calibrate and validate YaRN error bounds
+
+**Progress** — **0/1 engine tasks complete** (T994). **P1**
+
+- [ ] **T994** *(TODO)* T993. Freeze rounded-reference limits from the calibration set. Test missing, malformed and over-limit evidence, run the disjoint holdout, and quantify the effect of position spacing separately from ideal-phase drift.
+
+## P744 — Reconcile regression and model coverage
+
+**Progress** — **0/1 engine tasks complete** (T995). **P1**
+
+- [ ] **T995** *(TODO)* T994. Recheck both builds with fresh test IDs including OCR and SVG, reproduce the numerical and public baselines, and record remaining gaps and reproducible next steps.

@@ -32856,3 +32856,81 @@ queries in prefill and decode. Preserve an explicit null rank on
 direct projections and reject a missing attribute. Also cover
 the separate selector head count in the source build. No graph
 or evidence format changed.
+
+### T1013 results
+
+Repeat the [T1007 procedure](#t1007-results) in fresh log
+directories using the two [T946 builds](#t946-results).
+After T1014 repeat the group containing `test_semantics.py`,
+the 105 neighboring IDs, the native matrix and final collection
+and type checks. Include the two-rank Gloo test over loopback.
+The separate Gloo run accounts for the sandbox skip.
+
+Each build passed exactly the 7,065 distinct collected Python
+test IDs, including 344 YaRN and 2,070 attention numerical
+tests. Exclude repeated IDs from the total. Both builds also
+passed 93 locked offline Rust tests with the CLI feature and
+Pyright on `src tests`. Ruff passed on 123 files. The 17 known
+tensor assignment warnings, one legacy weight normalization
+warning and the macOS SDK lookup warnings remain.
+
+All 16 baseline digests matched. The 74 FP32 and 336 SDPA
+requests (17,544 SDPA measurements) reproduced T919 and T957
+byte for byte. These counts exclude the new synthetic requests.
+Both T914 native rebuilds matched before and after the stricter
+layer checks. All 75 pinned configuration digests matched and
+69 resolved natively. The three missing header sets and five
+absent position limits remain unobserved.
+
+| Public scope | Verified | Applicable | Fully verified models |
+| --- | ---: | ---: | ---: |
+| 69 native | 5,197 | 5,673 | 0 |
+| All 75 | 5,300 | 6,296 | 0 |
+
+The 476 open native fields comprise 414 partial, 56 unknown,
+three conflicts and three mismatches. The 36 unknown kernel
+costs still include top-k. Neither numerical selection checks
+nor exact mask agreement establish those costs. The six other
+releases still lack a native pass. No weights were downloaded
+and no remote model code was executed.
+
+#### V3.2 decoder experiment
+
+Use `wide_decoder(pinned_yarn, 789)` on the V3.2 configuration
+in FP32. Use the same high and sparse position rows as T1010.
+Append five valid tokens to the two T1012 prefix masks and
+pass contiguous mask slices. At the released budget of 2048
+the final attention in both layers has eight and seven visible
+keys per head. This short example cannot test eviction by score.
+
+Deep-copy the configuration, set only `index_topk=3`, construct
+a second CPU eager decoder and load the same synthetic parameters.
+Record physical IDs with forward hooks on both indexers. Compare
+a single ten-token prefix with 3+2+3+1+1 cached execution. On
+both builds, for both final queries every head's positive
+probabilities matched its row's three physical selections.
+The full and chunked ID sets matched in both layers. Maximum
+absolute logit differences were 1.193e-7 and 1.491e-7 at tokens
+nine and ten. Reducing the budget changed the last two tokens'
+logits by up to 0.322421. This is a sensitivity experiment on
+a synthetic budget.
+
+Calling `attention_numerics.reference(weights, ids, mask, positions, 9)`
+on the V3.2 weights routes to grouped QKV and fails on the
+missing `q_proj`. The native replays above share the framework
+implementation and cannot establish independent numerical agreement.
+
+#### Priorities after T1013
+
+1. Reconstruct the two-layer V3.2 indexer in FP64 on the
+   synthetic three-slot case. Separate split-half index RoPE
+   from interleaved MLA rotation. Check raw scores, cutoff
+   gaps and physical selections per row before using any mask.
+2. Feed the independent sparse mask into the full-prefix MLA
+   reference. Compare only valid queries, including the two
+   final logits, all six cache tensors and both layers' attention
+   probabilities. Keep 2048 as a no-eviction control on short inputs.
+3. Carry the six actual states through two exported V3.2 decodes
+   and check the SDPA masks and cache reads. Keep T1012 as the
+   real-budget selection test until the decoder itself exercises
+   more than 2048 valid keys.

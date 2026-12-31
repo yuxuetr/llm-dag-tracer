@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P728–P732](#p728p732-design-and-acceptance) — **2/5 tasks complete** (T979–T983).
+[P728–P732](#p728p732-design-and-acceptance) — **3/5 tasks complete** (T979–T983).
 
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
@@ -7214,9 +7214,9 @@ current protocol, offline inputs and public denominators.
 
 ## P730 — Verify high-offset exported decode
 
-**Progress** — **0/1 engine tasks complete** (T981). **P1**
+**Progress** — **1/1 engine tasks complete** (T981). **P1**
 
-- [ ] **T981** *(TODO)* T980. Hand native chunks of 3 + 2 + 3 tokens to two single-token exports. Check independent positions, live phases, per-head Q/K changes, retained history, cache writes and logits. Reject graph edits and replay restored graphs.
+- [x] **T981** *(DONE)* T980. Hand native chunks of 3 + 2 + 3 tokens to two single-token exports. Check independent positions, live phases, per-head Q/K changes, retained history, cache writes and logits. Reject graph edits and replay restored graphs. — Both builds passed 309 comparisons, rejected six row swaps and passed 100 selected tests. [T981](calibration/verification.md#t981-results).
 
 ## P731 — Measure scaled low precision separately
 

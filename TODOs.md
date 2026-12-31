@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P752–P756](#p752p756-design-and-acceptance) — **1/5 tasks complete** (T1003–T1007).
+[P752–P756](#p752p756-design-and-acceptance) — **2/5 tasks complete** (T1003–T1007).
 
 [P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
@@ -7534,9 +7534,9 @@ public evidence changes an individual field.
 
 ## P753 — Separate ties from stable index cutoffs
 
-**Progress** — **0/1 engine tasks complete** (T1004). **P0**
+**Progress** — **1/1 engine tasks complete** (T1004). **P0**
 
-- [ ] **T1004** *(TODO)* T1003. Compare a separated pair, a near tie and an exact tie at the 2048th slot. Verify the error budget, unique membership, tie alternatives, invalid selections and restoration.
+- [x] **T1004** *(DONE)* T1003. Compare a separated pair, a near tie and an exact tie at the 2048th slot. Verify the error budget, unique membership, tie alternatives, invalid selections and restoration. — Both builds passed 20 index cases. All four near ties remained uncertain. [T1004](calibration/verification.md#t1004-results).
 
 ## P754 — Replay full-width MLA decoder scores
 

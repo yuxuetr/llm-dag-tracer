@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P702–P706](#p702p706-design-and-acceptance) — **2/5 tasks complete** (T953–T957).
+[P702–P706](#p702p706-design-and-acceptance) — **3/5 tasks complete** (T953–T957).
 
 [P700–P701](#p700p701-design-and-acceptance) — **2/2 tasks complete** (T951–T952).
 
@@ -6887,9 +6887,9 @@ Keep FP32 bytes and both public protocols unchanged.
 
 ## P704 — Report each calibrated request
 
-**Progress** — **0/1 engine tasks complete** (T955). **P0**
+**Progress** — **1/1 engine tasks complete** (T955). **P0**
 
-- [ ] **T955** *(TODO)* T954. Add a separate low precision audit with seed splits, request provenance, counts, per-field bounds and exact expert selections. Retain failed cases and their neighbours.
+- [x] **T955** *(DONE)* T954. Add a separate low precision audit with seed splits, request provenance, counts, per-field bounds and exact expert selections. Retain failed cases and their neighbours. — Both builds passed all four tests. Missing limits retained 24 unknown requests. [T955](calibration/verification.md#t955-results).
 
 ## P705 — Expose the offline report
 

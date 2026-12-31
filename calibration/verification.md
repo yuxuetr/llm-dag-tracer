@@ -33078,3 +33078,107 @@ The indexed MoE measurement is for native eager execution only.
 
 Run `python tests/check_warnings.py -q tests/test_indexed_numerics.py tests/test_attention_numerics.py -k 'sparse_mlp or grouped_moe or mla_cache_and_expansion'`.
 All 32 cases passed on both builds. Ruff and targeted Pyright passed.
+
+### T1019 results
+
+Use the two [T946 environments](#t946-results) and the
+[T1013 regression procedure](#t1013-results). Include
+`tests/test_indexed_numerics.py` in the YaRN group. Compare
+the union of passed node IDs with a fresh
+`python tests/check_warnings.py --with-generation --collect-only -q`
+per build. The single sandbox skip in the inventory group
+passed on local Gloo on both builds.
+
+| Check | Locked | Source |
+| --- | ---: | ---: |
+| Unique Python test IDs passed | 7082 | 7082 |
+| Rust tests passed with the CLI feature | 93 | 93 |
+| Reviewed Python warnings | 18 | 18 |
+| Pyright errors and warnings | 0 | 0 |
+
+The 17 new cases are in the indexed decoder file. The
+attention group ran alongside development. The final V3.2
+and adjacent V3 paths were also exercised after the schedule
+fix. Both Ruff checks passed on 124 files. The Python warnings
+remain 17 tensor assignments in torch.export and one legacy
+weight normalization. Cargo still reports xcrun SDK diagnostics.
+
+All 16 baseline digests matched. The FP32 and SDPA replays
+reproduced the T919 and T957 reports byte for byte on each
+build, including 74 FP32 requests, 336 lower-precision requests
+and 17,544 SDPA measurements. These baselines exclude the new
+V3.2 fixtures. The T914 offline native rebuild using the pinned
+configs and saved graphs matched both previous results. All 75
+configuration digests matched and 69 resolved natively.
+No model weights were downloaded or remote model code run.
+
+| Public scope | Verified fields | Applicable fields | Fully verified models |
+| --- | ---: | ---: | ---: |
+| 69 native | 5197 | 5673 | 0 |
+| All 75 | 5300 | 6296 | 0 |
+
+Among the 69 native cases, 414 fields remain partial,
+56 unknown, three conflicting and three mismatched. The
+three missing header sets and five absent position limits
+remain unresolved. The 36 opaque cost fields still include
+top-k. Matching its results gives no internal operation count.
+
+#### V3.2 low-precision experiment
+
+On each build use the T1016 two-row mask and positions.
+Run `wide_decoder(pinned_yarn, seed, dtype, cast, index_topk=3)`
+for seeds 789–800, both BF16 and FP16 and both constructor and
+whole-model cast paths. Compare the eager ten-token forward
+with the independent FP64 prefix at each run's rounded phase
+inputs using the original FP32 weights. Count a set change
+once per valid query, layer and row. Confirm that the four heads'
+positive probability columns match the native indexer IDs.
+Then compare sorted IDs with a native 3+2+3+1+1 replay.
+
+| Input | Requests with a set change | Seeds |
+| --- | ---: | --- |
+| BF16 constructor | 2/12 | 794, 799 |
+| BF16 cast | 5/12 | 791, 793, 795, 797, 799 |
+| FP16 constructor | 1/12 | 799 |
+| FP16 cast | 0/12 | — |
+
+Both builds gave the same results. Nine of 1440 valid
+layer queries changed across eight of 48 requests. No physical
+selection differed between full and chunked native execution.
+These are exploratory samples with a synthetic three-slot
+budget, outside the FP32 acceptance tests.
+
+For seed 794 in constructor BF16, row 1 at query 8 changed
+from columns [1, 2, 7] to [1, 2, 5] in layer 0. The FP64 gap
+between columns 7 and 5 was 0.000178263. The two observed
+absolute score errors summed to 0.000219044, enough to reverse
+their order. Layer 1 changed from [1, 2, 7] to [1, 2, 6].
+The peak logit difference over the last two positions was
+0.186581. As a diagnostic, swap only columns 7 and 5 for that
+one layer-0 query in the reference mask. Recomputing layer 1
+then selects [1, 2, 6] and reduces the logit difference to
+0.003164 or less. This intervention uses a native observation
+and cannot be counted as an independent verification.
+
+For a separate released-budget control, repeat the T1018
+native 2047-token warm-up and two decode steps with each
+dtype and grid path at seed 789. The two physical exclusions
+on the final query matched the grid-specific FP64 reference
+in all four runs per build (1712 and 1586). The largest final
+logit differences were below 0.001864 in BF16 and 0.000240
+in FP16. This single-seed observation gives no bound for other
+inputs or exported programs.
+
+#### Priorities after T1019
+
+1. Separate a first cutoff reversal from later changes in
+   hidden states. Use the eight observed cases and stable
+   controls. Keep ambiguous rankings distinct from errors
+   in key compaction, selection or mask construction.
+2. Measure native and exported low-precision boundaries
+   separately when the physical choices agree. Calibrate
+   on new seeds and freeze limits before testing fresh holdouts.
+   Preserve the FP32 criteria and report changed sets separately.
+3. Extend the V3.2 routed case to exported execution. Check
+   index and expert selections at their own operators before
+   checking expert reductions and six-state handoff.

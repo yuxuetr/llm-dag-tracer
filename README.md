@@ -1961,6 +1961,21 @@ The [cutoff test](calibration/verification.md#t1004-results)
 reports whether the gap exceeds the sum of the two observed
 score errors. An exact tie permits either contender once.
 
+Run `python tests/check_warnings.py -q tests/test_indexed_numerics.py`
+for the [V3.2 decoder checks](calibration/verification.md#t1016-results).
+They reconstruct physical key selection and both attention layers
+in FP64 from synthetic weights. Two FP32
+[exported steps](calibration/verification.md#t1017-results) carry
+six states including the compact index keys. With the released
+[2048-key budget](calibration/verification.md#t1018-results), both
+layers retained all 2048 valid keys and excluded different keys
+at 2049. A separate [eager MoE check](calibration/verification.md#t1020-results)
+follows the explicit per-layer schedule and verifies routing.
+These CPU checks cover selected synthetic paths. They leave
+checkpoint values and internal top-k costs unverified. The
+[low-precision experiment](calibration/verification.md#t1019-results)
+found changes in selected keys even on short inputs.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

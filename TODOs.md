@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P734–P738](#p734p738-design-and-acceptance) — **3/5 tasks complete** (T985–T989).
+[P734–P738](#p734p738-design-and-acceptance) — **4/5 tasks complete** (T985–T989).
 
 [P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
 
@@ -7297,9 +7297,9 @@ new evidence from the pinned releases.
 
 ## P737 — Validate scaled export bounds
 
-**Progress** — **0/1 engine tasks complete** (T988). **P1**
+**Progress** — **1/1 engine tasks complete** (T988). **P1**
 
-- [ ] **T988** *(TODO)* T987. Establish separate evidence for both construction paths and dtypes on calibration seeds. Test frozen rounded-reference limits and missing or altered measurements before evaluating the held-out seeds. Retain ideal-phase diagnostics.
+- [x] **T988** *(DONE)* T987. Establish separate evidence for both construction paths and dtypes on calibration seeds. Test frozen rounded-reference limits and missing or altered measurements before evaluating the held-out seeds. Retain ideal-phase diagnostics. — All 48 held-out requests passed frozen limits on both builds. All 9,792 measurements matched. [T988](calibration/verification.md#t988-results).
 
 ## P738 — Reconcile numerical and public coverage
 

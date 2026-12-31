@@ -59,7 +59,12 @@ SDPA_LIMITS = {
 def config(case: str):
   base, yarn, variant = case.partition("_yarn")
   if yarn:
-    if base not in ("mla_complex", "mla_rank_pairs") or variant not in ("", "_rotary", "_all"):
+    if base not in ("mla_complex", "mla_rank_pairs") or variant not in (
+      "",
+      "_rotary",
+      "_all",
+      "_wide",
+    ):
       raise ValueError(f"Unsupported decoder fixture {case}")
     case = base
   if case in PADDED:
@@ -121,6 +126,8 @@ def config(case: str):
   if yarn:
     gain = 0.707 if case == "deepseek_v2" else 1.0
     options["max_position_embeddings"] = 163840
+    if variant == "_wide":
+      options.update(q_lora_rank=20, qk_nope_head_dim=128, qk_rope_head_dim=64, v_head_dim=128)
     rope = {
       "rope_type": "yarn",
       "rope_theta": 10000.0,
@@ -946,6 +953,22 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
   if case == "llama3_scaled" or "_yarn" in case:
     # A later whole-model cast can legitimately change the replay grid.
     bins = 64 if case == "llama3_scaled" else 4
+    if case.endswith("_yarn_wide"):
+      bins = 32
+      for name, size in (
+        ("q_lora_rank", 20),
+        ("kv_lora_rank", 12),
+        ("qk_head_dim", 192),
+        ("qk_nope_head_dim", 128),
+        ("qk_rope_head_dim", 64),
+        ("v_head_dim", 128),
+      ):
+        for cfg in (model.config, live.config):
+          value = getattr(cfg, name, None)
+          if value is None:
+            raise ValueError(f"{stage}.{name}: missing MLA dimension")
+          if type(value) is not int or value != size:
+            raise NumericalConflict(f"{stage}.{name}: expected {size}, got {value}")
     grid = dict(live.named_buffers()).get("model.rotary_emb.inv_freq")
     if grid is None:
       raise ValueError(f"{stage}.rope: missing meta grid")

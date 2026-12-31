@@ -887,3 +887,64 @@ def test_yarn_wide_latent_replay(pinned_yarn):
       target = a.reference(weights, *inputs, 0)["kv_latent_1"]
     error = (latent.double() - target).abs()
     assert float(error.max()) <= 8 * torch.finfo(torch.bfloat16).eps
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V2", "V3"], indirect=True)
+@pytest.mark.parametrize(
+  "dtype,cast", [pytest.param(torch.float32, False, id="fp32"), *LOW_PRECISION]
+)
+def test_yarn_wide_preparation(pinned_yarn, dtype, cast, monkeypatch):
+  import attention_numerics as a
+  from recurrent_numerics import NumericalConflict
+
+  model, _, _, grid = wide_decoder(pinned_yarn, 770, dtype, cast)
+  base = "mla_complex_yarn" if pinned_yarn.model_type == "deepseek_v2" else "mla_rank_pairs_yarn"
+  assert a.config(base).qk_rope_head_dim == 8
+
+  def prepare():
+    prepared = a.prepare_export(base + "_wide", model, "decode.3", 2, 3, 8)
+    table = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
+    torch.testing.assert_close(table, grid, rtol=0, atol=0)
+    return prepared.wrapper.get_submodule("m")
+
+  live = prepare()
+  attn = live.get_submodule("model.layers.1.self_attn")
+  assert attn.get_parameter("q_b_proj.weight").shape == (4 * 192, 20)
+  assert attn.get_parameter("kv_b_proj.weight").shape == (4 * 256, 12)
+  if dtype != torch.float32:
+    return
+
+  for name in (
+    "q_lora_rank",
+    "kv_lora_rank",
+    "qk_head_dim",
+    "qk_nope_head_dim",
+    "qk_rope_head_dim",
+    "v_head_dim",
+  ):
+    with monkeypatch.context() as patch:
+      patch.setattr(model.config, name, None if name == "q_lora_rank" else 1)
+      with pytest.raises(ValueError, match=f"decode.3.{name}"):
+        prepare()
+
+  original = a.prepare_meta_model
+
+  def edit(*args, **kwargs):
+    prepared = original(*args, **kwargs)
+    meta = prepared.wrapper.get_submodule("m")
+    if fault == "rank":
+      patch.setattr(meta.config, "q_lora_rank", 16)
+    else:
+      rope = meta.get_submodule("model.rotary_emb")
+      grid = None if fault == "missing" else rope.get_buffer("inv_freq")[:4]
+      rope.register_buffer("inv_freq", grid, persistent=False)
+    return prepared
+
+  for fault in ("rank", "missing", "short"):
+    with monkeypatch.context() as patch:
+      patch.setattr(a, "prepare_meta_model", edit)
+      field = "q_lora_rank" if fault == "rank" else "rope"
+      with pytest.raises(ValueError, match=f"decode.3.{field}") as error:
+        prepare()
+      assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  prepare()

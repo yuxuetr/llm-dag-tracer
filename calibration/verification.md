@@ -32725,3 +32725,20 @@ or observe internal fused scores.
 3. Exercise two V3.2 batch rows with different padding and a
    shared cache capacity. Compare each row to its independent
    physical selection and mask. Keep sparse kernel costs unknown.
+
+### T1009 results
+
+In both [T946 environments](#t946-results), run
+`python tests/check_warnings.py -q tests/test_yarn_numerics.py tests/test_attention_numerics.py -k 'wide_preparation or scaled_meta_grid'`.
+The ten new requests originally failed at fixture selection.
+All 22 checks now pass, including twelve controls on older grids.
+
+Prepare the independent V2 and V3 meta decoders with 128 static,
+64 rotary and 128 value channels. Require Q and KV ranks 20 and
+12 in the synthetic fixture. Check both configurations before
+loading parameters. Inspect the actual second-layer projection
+shapes and compare all 32 materialized frequencies with T998 at
+seed 770 in FP32 and both low-precision construction paths.
+Remove the query rank, change each other dimension individually,
+alter the meta rank, remove or truncate the table and restore.
+These ranks and the two-layer depth are specific to the fixture.

@@ -30999,3 +30999,29 @@ use m = 1 and scale 0.1352337788608801. All 270 layers and
 ten graphs passed per build. Replace the model and graph
 scales with the default. All ten failed at layer zero and
 passed after restoration. No trained weights were used.
+
+### T967 results
+
+Repeat [T965](#t965-results) on the same offline builds. At
+2724cf6 the position test skipped direct prefills. Neither
+negating the cosine input nor adding 1e-8 to the V2 polar
+angle changed the prefill logits for the initial controls.
+All six padded Qwen2, V2 and unnormalized routed MLA controls
+missed the altered inputs.
+
+The test now requires one row of seven positions, 0 through 6,
+even for the three fixtures with gaps. The first row is masked
+at index 0. The other gap is at index 5 for mixed Qwen3 or
+6 for padded Qwen2 and Mistral. Check all FP32 angle operands
+using the [T965 frequencies](#t965-results), including masked
+slots. All 28 direct prefills passed. The 26 cosine edits and
+two polar edits kept logits equal, failed the phase check and
+passed after graph restoration in each build. The check
+constrains the angle representation even for equivalent cosine
+values. It does not claim a change in model output.
+
+**Native control.** At seed 721 use `eager_prefix` on chunks
+of 3, 2 and 3 tokens of a ten-token BF16 request. Increment only
+the second row's masked position at index 6 for mixed Qwen3 or
+7 for padded Qwen2 and Mistral. All three dictionaries of
+numerical errors stayed identical on both builds.

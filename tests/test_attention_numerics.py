@@ -3125,11 +3125,51 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
           raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
     check_rotary_angles(stage, case, dtype, changed[slot], phases)
 
+  def check_prefill(ep, inputs, args):
+    assert inputs["input_ids"].shape == (2, 7)
+    gaps = [[0, 0], [1, 5 if case == "qwen3_window" else 6]] if case in PADDED_GQA else []
+    assert inputs["attention_mask"].eq(0).nonzero().tolist() == gaps
+    module = ep.module()
+
+    def prefill():
+      with RotaryAttention() as attention:
+        logits = module(*args)
+      assert len(attention.calls) == 2
+      # The two rows share one physical index sequence, including masked slots.
+      check_rotary_angles("prefill", case, dtype, torch.arange(7)[None, :], attention.phases)
+      return logits
+
+    original = prefill()
+    # A wrong angle can leave logits unchanged after the trigonometric operation.
+    polar = case == "mla_complex"
+    op = aten.polar.default if polar else aten.cos.default
+    (node,) = (n for n in module.graph.nodes if n.target == op)
+    index = 1 if polar else 0
+    angle = node.args[index]
+    with module.graph.inserting_before(node):
+      edit = (
+        module.graph.call_function(aten.add.Scalar, (angle, 1e-8))
+        if polar
+        else module.graph.call_function(aten.neg.default, (angle,))
+      )
+    node.update_arg(index, edit)
+    module.recompile()
+    assert torch.equal(module(*args), original)
+    with pytest.raises(
+      NumericalConflict, match="prefill.rope.polar" if polar else "prefill.rope.cos"
+    ):
+      prefill()
+    node.update_arg(index, angle)
+    module.graph.erase_node(edit)
+    module.recompile()
+    assert torch.equal(prefill(), original)
+
   for ep, (stage, names, inputs) in precision_exports(case, dtype, native, monkeypatch):
+    args = [inputs[name] for name in names]
     if stage == "prefill":
       assert not native and "position_ids" not in names
+      check_prefill(ep, inputs, args)
       continue
-    args = [inputs[name] for name in names]
     slot = names.index("position_ids")
     positions = args[slot]
     assert positions.shape == (2, 1)

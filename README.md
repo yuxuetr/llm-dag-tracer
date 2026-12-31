@@ -1822,8 +1822,11 @@ Across 140 exported graphs, both layers must respect their own
 windows. The [position checks](calibration/verification.md#t962-results)
 move each batch row independently on all 112 decode graphs.
 Only the selected row's current query and key may change among
-the observed Q/K tokens. These structural tests use seed 721 and
-keep modified inputs outside the numerical calibration.
+the observed Q/K tokens. With these default RoPE settings the
+[angle checks](calibration/verification.md#t965-results) also
+compare every FP32 input angle to the requested position times
+the rounded inverse frequency. These structural tests use seed
+721 and keep modified inputs outside the numerical calibration.
 
 For MLA, the tests separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)

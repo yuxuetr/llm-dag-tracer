@@ -30917,3 +30917,54 @@ program. The original input stays unchanged. Advancing one row
 now advances the effective position by two. All 44 programs on
 both builds passed T962, which checks whether Q and K respond
 but does not establish the exact displacement.
+
+### T965 results
+
+Reproduce on the [T946 builds](#t946-results) with the T960
+environment and the following selection.
+
+```sh
+python tests/check_warnings.py -q tests/test_attention_numerics.py \
+  -k 'sdpa_precision_positions or sdpa_precision_angle_evidence'
+```
+
+Before checking angles all six unpadded native Qwen2, DeepSeek
+V2 and unnormalized routed MLA controls missed the double step.
+The two padded Qwen2 neighbours retained their clamp checks.
+
+For these default RoPE fixtures the base is 4096. Use six
+frequency pairs for Qwen2, eight for the other grouped fixtures
+and four for MLA. For pair i out of n, compute 4096 raised to
+the power -i/n. Round to the fixture dtype as the model does
+with its frequency buffer. Multiply the requested position by
+that rounded value in FP32. DeepSeek V2 uses the resulting
+vector as the angle input to polar. The other fixtures repeat
+the vector twice for the cosine and sine inputs. Check call
+counts, operator identities, dtype and exact values separately
+from Q/K motion. Use powers of two for independent Qwen2 and
+DeepSeek V2 controls, including missing, extra, miscast and
+single-channel changes.
+
+Each build passed 58 selected tests. All 112 decode graphs
+matched the original and individually shifted positions. All
+88 double-step row checks failed at the angle boundary and
+passed after restoration. The 312 earlier row faults still
+failed at Q/K. These are structural checks on default synthetic
+fixtures. They do not establish scaled RoPE behavior, kernel
+accumulation precision or accuracy on trained checkpoints.
+
+Reconcile the 58 tests and the [T964 mask results](#t964-results)
+with the unchanged [T963 groups](#t963-results) and a fresh
+collection. All 5,910 distinct IDs passed per build, including
+1,324 attention tests. Repository Ruff and both full Pyright
+checks passed. Both saved numerical comparisons remained exact.
+
+#### Priorities after T965
+
+1. Keep the [476 open fields](#t959-results) visible. Revisit
+   them on new pinned evidence or independent measurements.
+2. Check the implicit rotary positions on the 28 exported direct
+   prefills before extending the exact angle claim. They have no
+   position_ids input. Check shared versus per-row coordinates and
+   padding explicitly. Keep scaled RoPE and native eager chunks
+   separate from the current decode denominator.

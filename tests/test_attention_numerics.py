@@ -3026,6 +3026,55 @@ def test_padded_sdpa_precision_mask(case, windows, dtype, native, monkeypatch):
       check_mask_history(ep.module(), request, windows, row)
 
 
+def check_rotary_angles(stage, case, dtype, positions, calls):
+  names = ["polar"] if case == "mla_complex" else ["cos", "sin"]
+  if len(calls) < len(names):
+    raise ValueError(f"{stage}.rope: missing phase input")
+  if sorted(name for name, _ in calls) != names:
+    raise NumericalConflict(f"{stage}.rope: unexpected phase calls")
+  # The fixture rounds the inverse frequency buffer before the FP32 product.
+  pairs = 4
+  if case in (*UNPADDED_GQA, *PADDED_GQA):
+    pairs = 6 if case.startswith("qwen2") else 8
+  inv = torch.tensor([4096 ** (-i / pairs) for i in range(pairs)], dtype=dtype)
+  expected = positions[..., None].float() * inv.float()
+  if case != "mla_complex":
+    expected = expected.repeat(1, 1, 2)
+  for name, angle in calls:
+    if angle.dtype != torch.float32 or not torch.equal(angle, expected):
+      raise NumericalConflict(f"{stage}.rope.{name}: wrong phase input")
+
+
+@pytest.mark.parametrize("case", ["mla_complex", "qwen2"])
+def test_sdpa_precision_angle_evidence(case):
+  positions = torch.tensor([[1], [2]])
+  # For theta = 2**12 the two fixtures have exact octave steps of three and two.
+  if case == "mla_complex":
+    frequencies = [1, 1 / 8, 1 / 64, 1 / 512]
+    names = ("polar",)
+  else:
+    frequencies = [1, 1 / 4, 1 / 16, 1 / 64, 1 / 256, 1 / 1024] * 2
+    names = ("cos", "sin")
+  angles = positions[..., None] * torch.tensor(frequencies)
+  calls = [(name, angles) for name in names]
+
+  def check(observed):
+    check_rotary_angles("decode.1", case, torch.bfloat16, positions, observed)
+
+  check(calls)
+  with pytest.raises(ValueError, match="decode.1.rope: missing"):
+    check(calls[:-1])
+  with pytest.raises(NumericalConflict, match="decode.1.rope: unexpected"):
+    check(calls + calls[:1])
+  for i, name in enumerate(names):
+    wrong = angles.clone()
+    wrong[1, 0, -1] = 0
+    for value in (wrong, angles.half()):
+      with pytest.raises(NumericalConflict, match=f"decode.1.rope.{name}"):
+        check([*calls[:i], (name, value), *calls[i + 1 :]])
+  check(calls)
+
+
 @pytest.mark.parametrize("case", (*UNPADDED_GQA, *PADDED_GQA, *MLA_EXPORTS, "moe", "moe_raw"))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
@@ -3036,18 +3085,33 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
   # Cross each endpoint separately. A +1 shift of the lower row can stay inside a clamp.
   same_position = native and case not in PADDED_GQA
   shifts = (1, 1) if same_position else (-1, 1)
+  aten = torch.ops.aten
+
+  class RotaryAttention(ExportAttention):
+    def __init__(self):
+      super().__init__()
+      self.phases = []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      if func is aten.cos.default:
+        self.phases.append(("cos", args[0]))
+      elif func is aten.sin.default:
+        self.phases.append(("sin", args[0]))
+      elif func is aten.polar.default:
+        self.phases.append(("polar", args[1]))
+      return super().__torch_function__(func, types, args, kwargs)
 
   def observe(module, args):
-    with ExportAttention() as attention:
+    with RotaryAttention() as attention:
       module(*args)
     assert len(attention.calls) == 2
-    return [operands[:2] for operands, _, _ in attention.calls]
+    return [operands[:2] for operands, _, _ in attention.calls], attention.phases
 
   def check_row(module, stage, args, slot, baseline, row):
     changed = args.copy()
     changed[slot] = args[slot].clone()
     changed[slot][row] += shifts[row]
-    current = observe(module, changed)
+    current, phases = observe(module, changed)
     for i, (before, after) in enumerate(zip(baseline, current, strict=True)):
       for role, x, y in zip(("query", "key"), before, after, strict=True):
         # MLA carries its rotary coordinates only in the last eight channels.
@@ -3059,6 +3123,7 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
           or not torch.equal(x[:, :, :-1], y[:, :, :-1])
         ):
           raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
+    check_rotary_angles(stage, case, dtype, changed[slot], phases)
 
   for ep, (stage, names, inputs) in precision_exports(case, dtype, native, monkeypatch):
     if stage == "prefill":
@@ -3069,7 +3134,6 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
     positions = args[slot]
     assert positions.shape == (2, 1)
     low, high = positions.flatten().tolist()
-    aten = torch.ops.aten
     if same_position:
       assert low == high
       edits = [(aten.flip.default, [0]), (aten.full_like.default, low)]
@@ -3078,7 +3142,8 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
       edits = [(aten.clamp.default, low, high)]
 
     module = ep.module()
-    baseline = observe(module, args)
+    baseline, phases = observe(module, args)
+    check_rotary_angles(stage, case, dtype, positions, phases)
     for row in (0, 1):
       check_row(module, stage, args, slot, baseline, row)
     for op, *values in edits:
@@ -3088,6 +3153,19 @@ def test_sdpa_precision_positions(case, dtype, native, monkeypatch):
           with pytest.raises(
             NumericalConflict, match=f"{stage}.sdpa_0.query: wrong position row {row}"
           ):
+            check_row(edited, stage, args, slot, baseline, row)
+      restored = ep.module()
+      for row in (0, 1):
+        check_row(restored, stage, args, slot, baseline, row)
+    if same_position:
+      # Inserting each edit immediately after the input gives 2 * position_ids - low.
+      with (
+        edited_input(ep, slot, aten.sub.Scalar, low),
+        edited_input(ep, slot, aten.mul.Scalar, 2),
+      ):
+        edited = ep.module()
+        for row in (0, 1):
+          with pytest.raises(NumericalConflict, match=f"{stage}.rope"):
             check_row(edited, stage, args, slot, baseline, row)
       restored = ep.module()
       for row in (0, 1):

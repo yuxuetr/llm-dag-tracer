@@ -954,6 +954,78 @@ def test_split_half_rotation_on_both_live_ports(family, kv, mode):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "family,options",
+  [
+    ("granite", {}),
+    ("qwen3_moe", {"num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 16}),
+    ("phi", {"qk_layernorm": True}),
+    ("olmo3", {"layer_types": ["full_attention", "sliding_attention"], "sliding_window": 4}),
+    ("bamba", {"attn_layer_indices": [1], "mamba_n_heads": 8}),
+  ],
+)
+def test_split_half_frequency_source(family, options, mode, monkeypatch):
+  import torch
+  from transformers import AutoConfig, AutoModelForCausalLM
+
+  from llm_dag_tracer import trace_model, verify
+
+  cfg = AutoConfig.for_model(
+    family,
+    hidden_size=64,
+    num_hidden_layers=2,
+    intermediate_size=128,
+    num_attention_heads=4,
+    num_key_value_heads=2,
+    vocab_size=128,
+    **options,
+  )
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  graph = trace_model(cfg, mode=mode, batch_size=2, seq_len=5, cache_len=8, enrich=False)
+  assert verify.attention_geometry(model, graph) == "gqa"
+  if mode == "decode" and family != "bamba":
+    check_decode_positions(model, graph, "qkv_rope")
+  grids = [w for w in graph.weights if w.fqn.endswith("inv_freq")]
+  assert len(grids) == (2 if family == "olmo3" else 1)
+  for grid in grids:
+    (port,) = [t for n in graph.nodes for t in n.inputs if t.weight_id == grid.id]
+    assert grid.dtype == port.dtype == "float32"
+    # A consistent declared table and consumer can still disagree with the model.
+    for dtype in ("bfloat16", "float16"):
+      with monkeypatch.context() as patch:
+        patch.setattr(grid, "dtype", dtype)
+        patch.setattr(grid, "bytes", 2 * grid.numel)
+        patch.setattr(port, "dtype", dtype)
+        with pytest.raises(ValueError, match="rotary"):
+          verify.attention_geometry(model, graph)
+    with monkeypatch.context() as patch:
+      patch.setattr(port, "weight_id", None)
+      with pytest.raises(ValueError, match="rotary"):
+        verify.attention_geometry(model, graph)
+  cosines = [
+    n for n in graph.nodes if n.op == "aten.cos.default" and n.namespace.endswith("rotary_emb")
+  ]
+  assert len(cosines) == len(grids)
+  for cosine in cosines:
+    product = parent(graph, parent(graph, cosine))
+    assert product.op == "aten.mul.Tensor"
+    with monkeypatch.context() as patch:
+      patch.setattr(product, "op", "aten.add.Tensor")
+      with pytest.raises(ValueError, match="rotary"):
+        verify.attention_geometry(model, graph)
+    if family == "bamba" and mode == "prefill":
+      position = parent(graph, parent(graph, product))
+      start = parent(graph, parent(graph, position))
+      assert start.op == "aten.arange.default"
+      with monkeypatch.context() as patch:
+        patch.setitem(start.attrs, "arg_0", "6")
+        with pytest.raises(ValueError, match="rotary"):
+          verify.attention_geometry(model, graph)
+  assert verify.attention_geometry(model, graph) == "gqa"
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("target", ["graph", "owner", "gain"])
 def test_rotary_evidence_types(mode, target, monkeypatch):
   from copy import deepcopy

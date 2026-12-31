@@ -31660,10 +31660,85 @@ frequency buffer ending in `inv_freq`, change the buffer and
 all consuming ports together from FP32 to BF16 and FP16 in
 turn, updating the byte count. Four pairs have no such
 buffer. The remaining 59 include two grids per graph on
-OLMo 3. Of 244 edits, 124 failed and 120 were accepted on
+OLMo 3 and two buffers for LongRoPE on Phi-4-mini-instruct.
+Of 244 edits, 124 failed and 120 were accepted on
 each build. All 244 restorations passed. The full path
 checker reached the angle product on only a subset of
 split-half families. Applying its existing angle check
 to the 116 live cosine branches accepted 111. The other
 five need Bamba's direct position range and the two named
 OLMo 3 grids in both modes.
+
+### T984 results
+
+Run `python tests/check_warnings.py -q tests/test_semantics.py -k 'split_half_frequency_source or rotary_decode_position'`.
+The ten new cases initially accepted consistent edits to
+the graph's frequency buffer and its consumer. Follow the
+actual phase product for all known split-half policies and
+validate the public position descriptor on rotary decode.
+OLMo 3 can use either named grid. The full-model layer check
+continues to enforce which one. Bamba supplies the prefill
+range directly. The first draft read an input of the range
+operator, which has none. Checking the range output handles
+both Bamba and the ordinary zero-offset addition. All 14
+selected tests passed on both builds, including an edited
+Bamba range length and independent decode descriptors.
+
+Replay the [T983 intervention](#t983-results). All 63
+original graph pairs passed. Both builds rejected all 244
+buffer edits and passed after every restoration. A second
+intervention starts at the live cosine or polar input. For
+cosine, follow the concatenation back to its shared product.
+For polar, use the second operand. Replace the multiply
+by addition, restore, then change the position cast from
+FP32 to FP16 and restore again.
+
+| Pinned evidence per build | Count |
+| --- | ---: |
+| Graphs with a frequency buffer | 118 of 126 |
+| Buffer occurrences | 122 |
+| Angle products | 120 |
+| Rejected buffer dtype edits | 244 of 244 |
+| Rejected product edits | 120 of 120 |
+| Rejected position cast edits | 120 of 120 |
+| Passed after restoration | 484 of 484 |
+
+The two Granite MoE Hybrid pairs, Nemotron H and Zamba had
+no frequency buffer in these graphs. OLMo 3 has two products
+per graph. Phi-4-mini-instruct has two LongRoPE buffers for
+one product. Counting buffers as independent products would
+overstate coverage.
+
+On the 59 decode graphs, remove the public `position_ids`
+descriptor, change its dtype to FP32, duplicate it or swap it
+with the first input. Leave the graph placeholder unchanged.
+Both builds rejected all 236 edits and passed all restorations.
+Together the interventions cover 720 independent edits per
+build. They exercise the integrity of saved graph observations.
+They do not measure accuracy on checkpoint weights.
+
+The native rebuild on each [T979 build](#t979-results)
+reproduced T914 byte for byte. The [T983 field counts](#t983-results)
+remain unchanged. Recheck the 11 T977 files, the 303 tests
+selected for adjacent attention and rotary paths and the 14
+focused tests above. Replace the matching T983 results by
+test ID. The 2,280 distinct rechecks bring both collections
+to 6,091 passing tests.
+Full Pyright and repository Ruff passed. Rust and numerical
+report results are from T983. The protocol is unchanged.
+
+#### Priorities after T984
+
+1. Apply the [T982 construction comparison](#t982-results)
+   to the exported single-token SDPA steps. Check the grid
+   dtype before materializing a meta buffer. Keep the
+   directly constructed and whole-model cast requests
+   distinct when calibrating errors on held-out seeds.
+2. Exercise widely separated positions within the same
+   short history. Compare retained keys, attention scores
+   and logits to measure how errors vary with relative
+   distance. Keep absolute offsets and cache lengths explicit.
+3. Keep the 476 open native fields visible. A new header
+   or independently measured operation can resolve its own
+   field. These synthetic controls contribute no additional
+   verified public fields.

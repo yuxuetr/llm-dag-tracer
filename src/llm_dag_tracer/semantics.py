@@ -496,6 +496,16 @@ class _Paths:
       if not self.longrope_update(owner, source, width):
         return False
     name = site.replace("/", ".") + ".inv_freq"
+    if self.family == "olmo3":
+      # The full-model check binds the selected table to the original layer type.
+      if len(owner.inputs) != 1:
+        return False
+      name = owner.inputs[0].name
+      if name not in (
+        "model.rotary_emb.full_attention_inv_freq",
+        "model.rotary_emb.sliding_attention_inv_freq",
+      ):
+        return False
     if (
       self.by_weight.get(name) is not owner
       or freq.op != "aten.to.device"
@@ -532,13 +542,15 @@ class _Paths:
   def implicit_positions(self, source: OpNode) -> bool:
     length = self.trace.seq_len
     offset = self.unary(source, "unsqueeze.default", 0)
-    start = self.unary(offset, "add.Tensor", 0)
+    # Bamba builds the prefill range directly without adding a cache offset.
+    start = offset if self.family == "bamba" else self.unary(offset, "add.Tensor", 0)
     return (
       start.op == "aten.arange.default"
       and not start.inputs
       and start.attrs == {"arg_0": str(length), "device": self.rotary_device, "pin_memory": "False"}
-      and offset.inputs[0].shape == [length]
-      and offset.inputs[0].dtype == "int64"
+      and len(start.outputs) == 1
+      and start.outputs[0].shape == [length]
+      and start.outputs[0].dtype == "int64"
     )
 
   def kv_before_repeat(self, attn: OpNode, port: int, kv: int) -> OpNode:
@@ -846,23 +858,14 @@ class _Paths:
           return False
       if angles[0] is not angles[1]:
         return False
-      if known and self.family in DENSE_ROTARY_FAMILIES | {
-        "phi3",
-        "deepseek_v3",
-        "recurrent_gemma",
-      }:
+      if known:
         return self.rotary_angles(angles[0], rows, d, owner)
     except (KeyError, ValueError):
       return False
     return True
 
   def attention(self, prefix: str, *, use_rope: bool = True) -> bool | None:
-    if (
-      self.trace.mode == "decode"
-      and use_rope
-      and self.family in DENSE_ROTARY_FAMILIES | {"phi3", "recurrent_gemma"}
-      and not self.decode_position
-    ):
+    if self.trace.mode == "decode" and use_rope and not self.decode_position:
       return self.decode_position
     namespace = prefix.rstrip(".")
     # FQNs use dots for both module boundaries and layer indices.

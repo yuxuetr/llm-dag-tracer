@@ -1896,6 +1896,14 @@ and the live gain against the decoder settings and derived gain.
 Numeric RoPE factors can use equivalent integer and floating-point
 representations. A boolean cannot stand in for a numeric factor.
 
+For supported split-half rotary policies, the [live path check](../calibration/verification.md#t984-results)
+follows the cosine and sine inputs through the repeated FP32 angle
+product to the frequency buffer and the requested positions. The
+buffer and its consumer must both be FP32 even when projections use
+lower precision. Bamba builds its prefill range directly. OLMo 3
+uses named tables for full and sliding attention. Use the full
+model comparison to check which table each layer selects.
+
 For standard KV decode, `attention_geometry` follows both attention inputs
 back through head repetition. Each returned tensor must come from the
 same concatenation of that layer's history and current token. A full

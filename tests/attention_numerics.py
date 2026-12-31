@@ -323,11 +323,14 @@ def compare_tokens(
     return compare(field, actual, target, dtype)
   actual, target = valid_tokens(field, actual, target, mask)
   if target.dtype == torch.long:
-    return compare(field, actual, target, torch.long)
+    if actual.dtype != torch.long or not torch.equal(actual, target):
+      raise NumericalConflict(f"{field}: expected exact int64 assignments")
+    return 0.0
   if dtype == torch.float32:
     return compare(field, actual, target, dtype)
-  # Validate the measurement first. Low precision uses separate calibrated limits.
-  measure(field, actual, target, dtype)
+  # The router operates in FP32 on rounded inputs. Keep the input dtype for limits.
+  router = field.endswith((".router_logits_1", ".expert_weights_1"))
+  measure(field, actual, target, torch.float32 if router else dtype)
   return precision_error(actual, target)
 
 

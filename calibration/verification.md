@@ -29955,3 +29955,22 @@ weight download or downstream run was performed.
 3. Keep public classifications tied to independent evidence. A new
    header, explicit position declaration or observable kernel work
    should trigger a targeted replay of the affected fields.
+
+### T935 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'native_moe_precision or grouped_moe or dispatch or ambiguous_cutoff'`.
+Both offline CPU runs used Python 3.12.9, PyTorch 2.15.0, Diffusers
+0.43.0 and Transformers 5.26.0 or 5.28.0.dev0 from the clean checkout
+`/Users/hal/build/google-ai/transformers` at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Use
+`HF_HUB_OFFLINE=1 PYTHONPATH=tests:src OMP_NUM_THREADS=1`.
+
+On 01ecca2, 15 of the 17 new tests failed on both builds. The router
+projects rounded inputs and weights in FP32. Its logits and selected
+scales stay FP32 under both BF16 and FP16. Keep the input precision
+for the later error budget. Require int64 IDs to equal the sorted
+FP64 reference exactly. Both builds passed 37 tests after the fix,
+including all 192 token selections in the 12 native 3 + 2 + 3 chains,
+two wrong dtypes, changed selections, misdirected and missing dispatch.
+The random correction bias and both normalization settings are intact.
+These observations alone do not validate the exported experts.

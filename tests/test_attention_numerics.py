@@ -2369,3 +2369,66 @@ def test_mla_precision_expanded_key(case, seed, monkeypatch):
         key = f"{stage}.{field}_0"
         assert changed[key] == clean["errors"][key]
   assert causal_precision(case, seed, torch.bfloat16) == clean
+
+
+@pytest.mark.parametrize("case", ["moe", "moe_raw"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("seed", range(717, 720))
+@torch.no_grad()
+def test_native_moe_precision(case, dtype, seed):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7, seed)
+  weights = deepcopy(model).double()
+  rows, history = a.eager_prefix(
+    model.to(dtype), weights, ids, *a.layout(case, ids), (3, 2, 3), dtype=dtype
+  )
+  assert len(rows) == 51 and len(history) == 4
+  for stage in ("prefill", "decode.1", "decode.2"):
+    assert rows[f"{stage}.expert_ids_1"] == 0
+    for role in ("router_logits", "expert_weights"):
+      row = rows[f"{stage}.{role}_1"]
+      assert row["dtype"] == "torch.float32" and row["absolute"] > 0
+    for role in ("routed", "shared", "moe"):
+      assert rows[f"{stage}.{role}_1"]["dtype"] == str(dtype)
+
+
+@pytest.mark.parametrize(
+  "fault,field",
+  [
+    ("logits", "prefill.router_logits_1: expected dtype torch.float32"),
+    ("weights", "prefill.expert_weights_1: expected dtype torch.float32"),
+    ("ids", "prefill.expert_ids_1:"),
+    ("dispatch", "dispatch.ids:"),
+    ("missing", "missing expert dispatch"),
+  ],
+)
+@torch.no_grad()
+def test_native_moe_precision_edit(fault, field, monkeypatch):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture("moe", 3, 7, 717)
+  weights = deepcopy(model).double()
+  block = model.bfloat16().model.layers[1].mlp
+
+  def change_gate(module, args, output):
+    logits, scales, selected = output
+    if fault == "logits":
+      return logits.bfloat16(), scales, selected
+    if fault == "weights":
+      return logits, scales.bfloat16(), selected
+    return logits, scales, (selected + 1) % 12
+
+  if fault == "missing":
+    monkeypatch.setattr(type(block.experts), "__call__", type(block.experts).forward)
+  elif fault == "dispatch":
+    block.experts.register_forward_pre_hook(lambda _, args: (args[0], (args[1] + 1) % 12, args[2]))
+  else:
+    block.gate.register_forward_hook(change_gate)
+  with pytest.raises(ValueError, match=field) as err:
+    a.eager_prefix(model, weights, ids, *a.layout("moe", ids), (3, 2, 3), dtype=torch.bfloat16)
+  assert isinstance(err.value, NumericalConflict) == (fault != "missing")

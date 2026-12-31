@@ -2476,7 +2476,7 @@ def test_export_moe_consumption(case, dtype):
   assert clean["prefill.router_logits_1"]["dtype"] == "torch.float32"
   assert clean["prefill.expert_weights_1"]["dtype"] == "torch.float32"
   assert clean["prefill.selected_1"]["dtype"] == str(dtype)
-  for name in ("router", "topk", "index", "bmm", "scale"):
+  for name in ("projection", "router", "topk", "index", "bmm", "scale"):
     calls = route.calls[name]
     last = calls.pop()
     with pytest.raises(ValueError, match=f"prefill.*missing.*{name}") as err:
@@ -2487,3 +2487,89 @@ def test_export_moe_consumption(case, dtype):
       check()
     calls.pop()
   assert check() == clean
+
+
+@pytest.mark.parametrize("case,dtype", [("moe", torch.bfloat16), ("moe_raw", torch.float16)])
+@pytest.mark.parametrize(
+  "fault,port",
+  [
+    ("bias_scores", "group_inputs_1"),
+    ("group", "group_scores_1"),
+    ("winners", "group_ids_1"),
+    ("candidate", "candidate_scores_1"),
+    ("choice", "expert_ids_1"),
+    ("gate_ids", "gate_up_proj.ids"),
+    ("down_ids", "down_proj.ids"),
+    ("gate_matrix", "gate_up_proj.matrix"),
+    ("down_matrix", "down_proj.matrix"),
+    ("gate_input", "gate_up_proj.input"),
+    ("down_input", "down_proj.input"),
+    ("output", "selected_1"),
+    ("weights", "expert_weights_1"),
+    ("ulp", "expert_weights_1"),
+  ],
+)
+def test_sdpa_precision_moe_edit(case, dtype, fault, port, monkeypatch):
+  import recurrent_numerics as shared
+  from attention_numerics import check_export
+
+  export = shared._export_program
+  aten = torch.ops.aten
+
+  def edit(prepared):
+    ep, strategy, warnings = export(prepared)
+    if prepared.example_inputs[prepared.input_names.index("past_kv_latent_0")].size(-2) != 8:
+      return ep, strategy, warnings
+    graph = ep.graph
+    picks = [n for n in graph.nodes if n.target == aten.topk.default]
+    products = [n for n in graph.nodes if n.target == aten.bmm.default]
+    assert len(picks) == 3 and len(products) == 2
+    if fault in ("bias_scores", "group", "candidate"):
+      # Doubling scores preserves every rank and all decoder outputs.
+      node = picks[("bias_scores", "group", "candidate").index(fault)]
+      with graph.inserting_before(node):
+        scores = node.args[0]
+        node.update_arg(0, graph.call_function(aten.add.Tensor, (scores, scores)))
+    elif fault in ("winners", "choice"):
+      picks[1 if fault == "winners" else 2].update_arg(3, False)
+    elif fault.endswith(("_ids", "_matrix")):
+      node = products[int(fault.startswith("down"))]
+      if fault.endswith("_ids"):
+        node = node.args[0]
+        assert node.target == aten.index.Tensor
+        with graph.inserting_before(node):
+          ids = graph.call_function(aten.flip.default, (node.args[1][0], [0]))
+          node.update_arg(1, [ids])
+      else:
+        with graph.inserting_before(node):
+          node.update_arg(0, graph.call_function(aten.flip.default, (node.args[0], [0])))
+    else:
+      if fault.endswith("_input"):
+        node = products[int(fault.startswith("down"))]
+      else:
+        (node,) = [
+          n
+          for n in graph.nodes
+          if n.target == aten.mul.Tensor and tuple(n.meta["val"].shape) == (2, 3, 48)
+        ]
+      index = 0 if fault == "output" else 1
+      original = node.args[index]
+      with graph.inserting_before(node):
+        if fault == "ulp" or fault.endswith("_input"):
+          zeros = graph.call_function(aten.zeros_like.default, (original,))
+          changed = graph.call_function(aten.nextafter.default, (original, zeros))
+        else:
+          changed = graph.call_function(aten.flip.default, (original, [1]))
+        node.update_arg(index, changed)
+    ep.graph_module.recompile()
+    return ep, strategy, warnings
+
+  def run():
+    return check_export(case, 3, (2, 3, 1, 1), seed=722, dtype=dtype)
+
+  clean = run()
+  with monkeypatch.context() as patch:
+    patch.setattr(shared, "_export_program", edit)
+    with pytest.raises(NumericalConflict, match=f"decode.3.{port}:"):
+      run()
+  assert run() == clean

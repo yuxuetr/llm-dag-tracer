@@ -1777,8 +1777,9 @@ also compares visible softmax inputs to the scaled matrix products
 and checks that forbidden keys receive zero probability.
 
 Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`
-for BF16 and FP16 export checks. [Padded Qwen2 and Mistral](calibration/verification.md#t926-results)
-and [five dense DeepSeek MLA fixtures](calibration/verification.md#t934-results)
+for BF16 and FP16 export checks. [Padded Qwen2 and Mistral](calibration/verification.md#t926-results),
+[five dense DeepSeek MLA fixtures](calibration/verification.md#t934-results)
+and [two routed DeepSeek-V3 fixtures](calibration/verification.md#t938-results)
 use a seven-token direct prefill or an eight-token native history
 built in chunks of three, two and three.
 Both paths run two single-token exports. The tests compare the
@@ -1789,6 +1790,13 @@ expanded operands and [exact retention](calibration/verification.md#t932-results
 of the compressed history. The limits apply only to these synthetic
 CPU requests. Internal accumulation precision remains unknown.
 The 74-profile JSON above still covers FP32 only.
+
+For [routed exports](calibration/verification.md#t939-results), the tests
+check the scores entering all three top-k calls, selected groups and
+expert IDs, both inputs to each batched product and the FP32 multipliers
+applied to individual expert outputs. The FP64 reference evaluates all
+12 experts and selects three per token. The tests cover normalized and
+unnormalized weights. They do not measure work inside top-k kernels.
 
 For [DeepSeek MLA](calibration/verification.md#t928-results), run
 `python tests/check_warnings.py -q tests/test_attention_numerics.py -k mla_precision`.

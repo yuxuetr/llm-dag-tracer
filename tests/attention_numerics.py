@@ -233,8 +233,7 @@ def mixture(mlp, cfg, x: Tensor, *, include_selected: bool = False) -> dict[str,
   selected = outputs.gather(2, ids.unsqueeze(-1).expand(-1, -1, -1, x.size(-1)))
   routed = (selected * weights.unsqueeze(-1)).sum(2)
   shared = dense(mlp.shared_experts, x)
-  return {
-    **({"selected": selected.flatten(2)} if include_selected else {}),
+  terms = {
     "router_logits": logits,
     "expert_ids": ids,
     "expert_weights": weights,
@@ -242,6 +241,10 @@ def mixture(mlp, cfg, x: Tensor, *, include_selected: bool = False) -> dict[str,
     "shared": shared,
     "moe": routed + shared,
   }
+  if include_selected:
+    terms["selected"] = selected.flatten(2)
+    terms["group_ids"] = winners.sort(-1).values
+  return terms
 
 
 def sliding_layer(cfg, index: int) -> bool:
@@ -479,28 +482,33 @@ def eager_prefix(
 class ExportMixture(TorchFunctionMode):
   """Check the one routed block in the two-layer batched MLA export."""
 
+  # The first two top-k calls score groups and select candidate groups.
+  counts = (("projection", 1), ("router", 1), ("topk", 3), ("index", 2), ("bmm", 2), ("scale", 1))
+
   def __init__(self):
     super().__init__()
-    self.calls = {name: [] for name in ("router", "topk", "index", "bmm", "scale")}
+    self.calls = {name: [] for name, _ in self.counts}
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     result = func(*args, **(kwargs or {}))
     if not args or not isinstance(args[0], Tensor) or is_fake(args[0]):
       return result
     aten = torch.ops.aten
-    if func is aten.sigmoid.default:
+    if func is aten.linear.default and args[0].ndim == 2:
+      self.calls["projection"].append((args[0], result))
+    elif func is aten.sigmoid.default:
       self.calls["router"].append(args[0])
     elif func is aten.topk.default:
-      self.calls["topk"].append(result[1])
+      self.calls["topk"].append((args[0], result[1]))
     elif func is aten.index.Tensor and args[0].ndim == 3:
       self.calls["index"].append(args[1])
     elif func is aten.bmm.default:
-      self.calls["bmm"].append((args[0], result))
+      self.calls["bmm"].append((args[0], args[1], result))
     elif (
       func is aten.mul.Tensor
       and args[0].ndim == 3
       and self.calls["topk"]
-      and args[0].shape[:2] == self.calls["topk"][-1].shape
+      and args[0].shape[:2] == self.calls["topk"][-1][1].shape
       and isinstance(args[1], Tensor)
       and args[1].ndim == 3
     ):
@@ -508,8 +516,7 @@ class ExportMixture(TorchFunctionMode):
     return result
 
   def errors(self, stage, block, expected, mask, dtype):
-    # The first two top-k calls score groups and select candidate groups.
-    for name, count in (("router", 1), ("topk", 3), ("index", 2), ("bmm", 2), ("scale", 1)):
+    for name, count in self.counts:
       if len(self.calls[name]) < count:
         raise ValueError(f"{stage}: missing MoE {name}")
       if len(self.calls[name]) > count:
@@ -519,12 +526,23 @@ class ExportMixture(TorchFunctionMode):
       if value.dtype != target.dtype or not torch.equal(value, target):
         raise NumericalConflict(f"{stage}.{role}: misaligned expert dispatch")
 
-    logits = self.calls["router"][0]
-    chosen = self.calls["topk"][-1]
+    x, logits = self.calls["projection"][0]
+    exact("router_logits_1", self.calls["router"][0], logits)
+    (grouped, _), (strength, winners), (candidates, chosen) = self.calls["topk"]
     batch, length, k = expected["expert_ids_1"].shape
     tokens = batch * length
     if chosen.shape != (tokens, k) or logits.shape != (tokens, block.config.n_routed_experts):
       raise NumericalConflict(f"{stage}.router_logits_1: wrong routing geometry")
+    # A rescaled ranking can preserve every ID. Check all three live score tensors.
+    scores = logits.sigmoid()
+    choice = scores + block.gate.e_score_correction_bias.to(dtype)
+    groups = choice.unflatten(-1, (block.config.n_group, -1))
+    exact("group_inputs_1", grouped, groups)
+    exact("group_scores_1", strength, groups.sort(-1).values[..., -2:].sum(-1))
+    exact("group_ids_1", winners.sort(-1).values, expected["group_ids_1"].flatten(0, 1))
+    allowed = torch.zeros_like(strength, dtype=torch.bool).scatter_(1, winners, True)
+    masked = groups.masked_fill(~allowed.unsqueeze(-1), -torch.inf)
+    exact("candidate_scores_1", candidates, masked.flatten(1))
     ids, order = chosen.sort(-1)
     exact("expert_ids_1", ids, expected["expert_ids_1"].flatten(0, 1))
     for i, name in enumerate(("gate_up_proj", "down_proj")):
@@ -532,14 +550,19 @@ class ExportMixture(TorchFunctionMode):
       if len(indices) != 1 or not isinstance(indices[0], Tensor):
         raise NumericalConflict(f"{stage}.{name}: wrong index operands")
       exact(f"{name}.ids", indices[0], chosen.flatten())
-      matrix, _ = self.calls["bmm"][i]
+      matrix, _, _ = self.calls["bmm"][i]
       exact(f"{name}.matrix", matrix, getattr(block.experts, name)[chosen.flatten()].to(dtype))
 
+    # The gate/up product repeats the router's tokens. The down product consumes
+    # the gated features in the same slots, before any weighted reduction.
+    (_, repeated, packed), (_, activated, down) = self.calls["bmm"]
+    exact("gate_up_proj.input", repeated, x.to(dtype).repeat_interleave(k, 0).unsqueeze(-1))
+    gate, up = packed.squeeze(-1).chunk(2, -1)
+    exact("down_proj.input", activated, (F.silu(gate) * up).unsqueeze(-1))
     projected, scales = self.calls["scale"][0]
-    down = self.calls["bmm"][1][1]
     exact("selected_1", projected, down.squeeze(-1).unflatten(0, (tokens, k)))
     # Recompute the multiplier in the actual slot order before sorting for FP64.
-    weights = logits.sigmoid().gather(1, chosen)
+    weights = scores.gather(1, chosen)
     if block.config.norm_topk_prob:
       weights = weights / weights.sum(-1, keepdim=True)
     exact("expert_weights_1", scales, (weights * block.config.routed_scaling_factor).unsqueeze(-1))

@@ -30056,3 +30056,74 @@ holdout gaps were 0.00085526 and 0.00017893 in FP64, 0.00081784 and
 second direct decode in BF16 with seed 722. These are reconstructed
 rankings. The exact expert check uses observed selections. No
 stability guarantee extends to other seeds or trained models.
+
+### T939 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'export_moe_consumption or (sdpa_precision and moe)'`
+in both [T935 environments](#t935-results). The 80 tests include
+48 original requests, four independent block exports and 28 graph
+edits. Change the first exported decode after eight native tokens
+with seed 722. For each of 14 changes, check the exact port in
+`decode.3` and replay the clean chain in normalized BF16 and raw FP16.
+
+Doubling any of the three top-k score tensors escaped detection
+in both fixtures. The ordering and final outputs are unchanged.
+Reconstruct bias-corrected scores from the live logits and rounded
+bias, independently sum the strongest two per group and check the
+masked candidates. Compare the actual two winning groups and the
+three expert IDs exactly with FP64. Changing the winning groups
+alone now fails at the group check. The earlier check reported the
+downstream expert difference.
+
+For a separate sensitivity check, use all 24 [holdouts](#t938-results).
+On the first exported decode, insert `aten.nextafter.default` toward
+zero on the second input to either batched product or to the final
+expert multiplier. Both builds initially detected the 24 weight
+edits. All 48 product edits changed the measurements within the
+numerical limits. Check the first product's token copies against
+the router projection input. Reconstruct the second product's input
+from the live packed projection using SiLU and multiplication in
+model dtype. Both builds now identify all 72 edits at the intended
+stage and input. The standalone block checks distinguish missing and
+duplicate observations for each of six operation types.
+
+Both [T935 builds](#t935-results) reproduced all 3,456 routed
+calibration and holdout measurements with the original limits.
+The grouped run covered 5,531 distinct Python tests per build.
+Match the passing IDs against `--with-generation --collect-only`.
+The 80 final routed tests replace 76 earlier entries and add four
+projection input controls. The single sandbox loopback skip passed
+separately on two Gloo ranks. The same 18 reviewed warnings remain.
+Ruff passed on 122 files and Pyright passed on both builds. Both
+runs of `cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli`
+passed 93 tests with the existing macOS SDK lookup warnings.
+
+The 74 FP32 profiles still reproduce T919 byte for byte. Verified
+the 12 T914 and two T919 report digests. Recounted both saved
+matrices and checked the pinned local snapshots. Among the 69
+native passes, 5,197 of 5,673 applicable fields are verified.
+The 476 remaining fields comprise 414 partial, 56 unknown, three
+conflicts and three mismatches. Across 75 releases the total is
+5,300 of 6,296 with zero fully verified releases. Observing top-k
+arguments does not establish the internal operation count. No new
+public replay, weight download or downstream run was performed.
+
+#### Priorities after T939
+
+1. Probe mixed sliding and full attention in `qwen3_window`. The
+   low precision guard still rejects this fixture. In an isolated
+   seed 717 measurement without a numerical pass decision, the
+   direct and handoff paths yielded 35 and 47 measurements per
+   dtype on both builds. The first layer received four physical key
+   slots per decode. The second saw eight then nine on direct decode,
+   nine then ten after native handoff. Check per-layer cache
+   retention, gaps in the mask and expanded heads before admitting
+   either path. Calibrate normalized Q/K separately. BF16 key error
+   reached 4.028 input epsilons at `decode.4.sdpa_1.key`.
+2. Keep the native and exported MoE results separate. The native
+   probes see the shared and routed sums. The export probes check
+   the individual expert values and applied weights. Test whether
+   a change after weighting can evade the final logits comparison
+   before deciding to add direct reduction observations.
+3. Revisit public evidence when the pinned snapshots supply missing
+   headers, explicit position limits or measurable kernel work.

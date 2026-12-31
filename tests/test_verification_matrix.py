@@ -3399,6 +3399,69 @@ def test_full_decoder_rotary_layout(decoder_pair, mode, site):
 
 
 @pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize(
+  "site", ["invert", "inplace", "detach", "missing", "padding", "causal", "offset"]
+)
+def test_full_decoder_mask(decoder_pair, mode, site, monkeypatch):
+  from transformers import masking_utils
+
+  model = matrix.full_model(json.loads(decoder_pair[0]))
+  graph = matrix.GraphIR.model_validate_json(decoder_pair[3][mode])
+  clean = matrix.expanded_products(model, graph)
+  attn = model.model.layers[-1].self_attn
+
+  def replace(_, args, kwargs):
+    mask = kwargs.get("attention_mask")
+    if mask is None or mask.shape[-2] != graph.trace.seq_len:
+      return
+    if site == "invert":
+      kwargs["attention_mask"] = ~mask
+    elif site == "inplace":
+      mask.logical_not_()
+    elif site == "detach":
+      kwargs["attention_mask"] = mask.detach()
+    elif site == "missing":
+      kwargs["attention_mask"] = None
+
+  with monkeypatch.context() as patch, attn.register_forward_pre_hook(replace, with_kwargs=True):
+    if site == "padding":
+      padding = masking_utils.padding_mask_function
+      patch.setattr(masking_utils, "padding_mask_function", lambda t: padding(~t))
+    elif site == "causal":
+      patch.setattr(masking_utils, "causal_mask_function", lambda b, h, q, k: k < q)
+    elif site == "offset":
+      patch.setattr(masking_utils, "causal_mask_function", lambda b, h, q, k: k <= q + 1)
+    layer = 0 if site in ("padding", "causal", "offset") else 1
+    with pytest.raises(ValueError, match=rf"SDPA mask.*layers\.{layer}"):
+      matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("family", ["Mistral", "Qwen2"])
+def test_full_decoder_window(family, mode, monkeypatch):
+  from test_archive_graphs import tiny_causal_capture
+  from transformers import masking_utils
+
+  from llm_dag_tracer import trace_model
+
+  cfg = dict(json.loads(tiny_causal_capture(family)[0]), sliding_window=3)
+  if family == "Qwen2":
+    cfg.update(use_sliding_window=True, max_window_layers=1)
+  model = matrix.full_model(cfg)
+  graph = trace_model(model.config, mode=mode, batch_size=2, seq_len=4, cache_len=5, enrich=False)
+  clean = matrix.expanded_products(model, graph)
+  overlay = masking_utils.sliding_window_overlay
+  # With five cached tokens the next token can see absolute keys 3, 4 and 5.
+  with monkeypatch.context() as patch:
+    patch.setattr(masking_utils, "sliding_window_overlay", lambda width: overlay(width - 1))
+    layer = 1 if family == "Qwen2" else 0
+    with pytest.raises(ValueError, match=rf"SDPA mask.*layers\.{layer}"):
+      matrix.expanded_products(model, graph)
+  assert matrix.expanded_products(model, graph) == clean
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
 @pytest.mark.parametrize("site", ["shift", "inplace", "detach", "frequency", "half", "angle"])
 def test_full_decoder_positions(decoder_pair, mode, site, monkeypatch):
   from types import MethodType

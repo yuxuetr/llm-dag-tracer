@@ -29133,3 +29133,26 @@ view can omit its base. Comparing the live base directly and using the
 constructed view only for layout restored clean decode. Both builds
 passed all 60 tests, Ruff and focused Pyright. This establishes tensor
 origin on meta. The numeric contents of the buffer remain unobserved.
+
+### T912 results
+
+On both builds 43 of 46 changes passed before this step. Removing
+the prefill mask already triggered T910's causal flag error in three
+cases. Inspect the mask before that flag to identify the missing input.
+
+Start from the actual expanded boolean operand and require the
+conjunction of the inclusive causal comparison and the indexed request
+padding. For sliding attention also require the strict lower bound.
+Check each range, absolute offset, batch index and the expected key
+count. The current dynamic cache retains at most window minus one
+prior tokens. For length four prefill the entire input remains present.
+With a five-token history and width three the decode key range begins
+at three. The mixed Qwen2 control keeps the first layer global. The
+Mistral control applies the window to both layers.
+
+Run `-k 'full_decoder_mask or full_decoder_window or full_decoder_settings or full_decoder_positions or full_decoder_history'`
+in the [T907 suite](#t907-results). All 109 cases passed per build,
+including changed offsets, bounds, padding, inverted and detached masks,
+in-place edits and missing operands. Ruff and both focused Pyright runs
+passed. The mask check follows meta producers and uses no dense CPU
+score or mask allocation. It covers the measured unpadded requests.

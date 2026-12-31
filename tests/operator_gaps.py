@@ -527,11 +527,13 @@ def _same_operand(actual, expected) -> bool:
 class _DecoderOperands:
   """Follow live residual, normalization and attention tensors through each original layer."""
 
-  def __init__(self, model, trace):
+  def __init__(self, model, trace, request):
     self.model = model
     self.trace = trace
     self.ranges = {}
-    self.position_ids = None
+    self.padding = request["attention_mask"]
+    self.mask_ops = {}
+    self.position_ids = request.get("position_ids")
     self.positions = None
     self.frequencies = None
     self.table = None
@@ -542,6 +544,12 @@ class _DecoderOperands:
     self.producers = {}
     self.normalized = {}
     self.history_by_role = {}
+    if trace.mode == "decode":
+      # DynamicCache replaces these references during the measured call.
+      for i, layer in enumerate(request["cache"].layers):
+        owner = f"{type(model).__name__}.model.layers.{i}.self_attn"
+        self.history_by_role[owner + ".k"] = layer.keys
+        self.history_by_role[owner + ".v"] = layer.values
     self.repeats = {}
 
   def projection(self, owner, input, output):
@@ -625,7 +633,7 @@ class _DecoderOperands:
         self.normalized[f"{layer}.mlp.{role}_proj"] = result
 
   def range_view(self, tensor, start, shape):
-    base = tensor._base
+    base = getattr(tensor, "_base", None)
     return (
       base is not None
       and self.ranges.get(base) == start
@@ -705,6 +713,79 @@ class _DecoderOperands:
         raise ValueError(f"wrong rotary half at {key}")
     self.projections[key.removesuffix("_proj")] = result
 
+  def check_mask(self, owner, mask, query, key):
+    import torch
+
+    batch, length = self.trace.batch_size, self.trace.seq_len
+    history = self.trace.cache_len if self.trace.mode == "decode" else 0
+    cfg = self.model.config
+    window = getattr(cfg, "sliding_window", None)
+    kinds = getattr(cfg, "layer_types", None)
+    if kinds and kinds[int(owner.split(".")[-2])] != "sliding_attention":
+      window = None
+    start = max(0, history + 1 - window) if window else 0
+    keys = history + length - start
+    error = f"wrong SDPA mask at {owner}"
+    if (
+      mask is None
+      or mask.dtype != torch.bool
+      or mask.shape != (batch, 1, length, keys)
+      or query.shape[-2] != length
+      or key.shape[-2] != keys
+      or not mask.is_contiguous()
+      or mask._version
+    ):
+      raise ValueError(error)
+
+    # Read only the predicates that actually reached this layer. The same mask
+    # can feed many layers, so keep its producers and check for in-place edits.
+    op, args = self.mask_ops.get(mask, (None, ()))
+    if op != "aten.expand.default":
+      raise ValueError(error)
+    pending = [args[0]]
+    required = {"aten.le.Tensor", "aten.index.Tensor"}
+    if window:
+      required.add("aten.gt.Tensor")
+    while pending:
+      term = pending.pop()
+      op, args = self.mask_ops.get(term, (None, ()))
+      if term._version:
+        raise ValueError(error)
+      if op == "aten.bitwise_and.Tensor":
+        pending.extend(args)
+        continue
+      if op == "aten.new_ones.default" and term.ndim == 0:
+        continue
+      if op not in required:
+        raise ValueError(error)
+      required.remove(op)
+      if op == "aten.index.Tensor":
+        padding, indices = args
+        cast, source = self.mask_ops.get(padding, (None, ()))
+        if (
+          cast != "aten._to_copy.default"
+          or source[0] is not self.padding
+          or padding._version
+          or self.padding._version
+          or len(indices) != 2
+          or not self.range_view(indices[0], 0, (batch, 1, 1, 1))
+        ):
+          raise ValueError(error)
+        k = indices[1]
+      else:
+        k, q = args
+        if op == "aten.gt.Tensor":
+          sub, operands = self.mask_ops.get(q, (None, ()))
+          if sub != "aten.sub.Tensor" or operands[1] != window or q._version:
+            raise ValueError(error)
+          q = operands[0]
+        if not self.range_view(q, history, (1, 1, length, 1)):
+          raise ValueError(error)
+      if not self.range_view(k, start, (1, 1, 1, keys)):
+        raise ValueError(error)
+    if required:
+      raise ValueError(error)
+
   def check_sdpa(
     self,
     owner,
@@ -725,6 +806,7 @@ class _DecoderOperands:
       raise ValueError(f"wrong SDPA scale at {owner}")
     if dropout_p != 0.0:
       raise ValueError(f"wrong SDPA dropout_p at {owner}")
+    self.check_mask(owner, attn_mask, query, key)
     if is_causal:
       raise ValueError(f"wrong SDPA is_causal with explicit mask at {owner}")
     groups = self.model.get_submodule(owner.partition(".")[2]).num_key_value_groups
@@ -759,6 +841,10 @@ class _DecoderOperands:
         and not kwargs
       ):
         self.ranges[result] = self.ranges[args[0]] + args[1]
+      elif (isinstance(result, torch.Tensor) and result.dtype == torch.bool) or (
+        op == "aten.sub.Tensor" and not kwargs
+      ):
+        self.mask_ops[result] = op, args
     elif owner.endswith(".model.embed_tokens") and op == "aten.embedding.default":
       self.skip = result
     elif owner.endswith((".input_layernorm", ".post_attention_layernorm", ".model.norm")):
@@ -932,11 +1018,6 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
   decode = graph.trace.mode == "decode"
   with torch.device("meta"), torch.no_grad():
     model = deepcopy(model).requires_grad_(False).eval()
-    decoder = (
-      _DecoderOperands(model, graph.trace)
-      if graph.model.model_type in ("qwen2", "llama", "mistral")
-      else None
-    )
     # LFM2 MoE keeps its selection bias in FP32 even for BF16 projections.
     _cast_floating_params_inplace(model, getattr(torch, graph.model.dtype))
     if graph.model.num_experts:
@@ -982,15 +1063,13 @@ def _full_products(model, paths: _Paths) -> dict[str, int]:
         kwargs = {"state": initial.state}
       else:
         kwargs = {"cache": initial.cache, "position_ids": torch.full_like(ids, history)}
-        if decoder is not None:
-          decoder.position_ids = kwargs["position_ids"]
-          # DynamicCache replaces these references during the measured call.
-          for i, layer in enumerate(initial.cache.layers):
-            owner = f"{type(model).__name__}.model.layers.{i}.self_attn"
-            decoder.history_by_role[owner + ".k"] = layer.keys
-            decoder.history_by_role[owner + ".v"] = layer.values
         if model.config.model_type not in ("mamba", "falcon_mamba"):
           kwargs["attention_mask"] = torch.ones((batch, history + length), dtype=torch.long)
+    decoder = (
+      _DecoderOperands(model, graph.trace, kwargs)
+      if graph.model.model_type in ("qwen2", "llama", "mistral")
+      else None
+    )
     # Qwen3-Next uses two triangular solves in eager mode, but products during export.
     with (
       _compiling_state_context(),

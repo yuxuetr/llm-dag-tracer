@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P752–P756](#p752p756-design-and-acceptance) — **4/5 tasks complete** (T1003–T1007).
 
-[P757](#p757--check-the-combined-mla-head-width) — **0/1 tasks complete** (T1008, before T1007).
+[P757](#p757--check-the-combined-mla-head-width) — **1/1 tasks complete** (T1008, before T1007).
 
 [P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
@@ -7574,6 +7574,6 @@ missing and numerically equal non-integers. Keep the existing
 rotary and index dimensions separate. Repeat the native
 matrix check and affected regressions after this fix.
 
-**Progress** — **0/1 engine tasks complete** (T1008). **P0**
+**Progress** — **1/1 engine tasks complete** (T1008). **P0**
 
-- [ ] **T1008** *(TODO)* T1006. Detect inconsistent declared and per-layer Q/K widths in prefill and decode. Check missing evidence, type changes, restoration and unaffected neighboring models.
+- [x] **T1008** *(DONE)* T1006. Detect inconsistent declared and per-layer Q/K widths in prefill and decode. Check missing evidence, type changes, restoration and unaffected neighboring models. — Both builds rejected the six previously accepted edits and passed 18 checks. [T1008](calibration/verification.md#t1008-results).

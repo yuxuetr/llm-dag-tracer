@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P670–P671](#p670p671-design-and-acceptance) — **0/2 tasks complete** (T921–T922).
+
 [P665–P669](#p665p669-design-and-acceptance) — **5/5 tasks complete** (T916–T920).
 
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
@@ -6412,3 +6414,38 @@ model denominators separate from all new synthetic evidence.
 **Progress** — **1/1 engine tasks complete** (T920). **P1**
 
 - [x] **T920** *(DONE)* T919. Verify Qwen2 and Mistral generation in both batch orders through the final pending token. Test wrong retention and swapped state. Run regression gates and review the available independent evidence for open public checks. — Both builds passed 22 boundary checks and 1,524 regression tests. All 74 profiles matched T919. Public counts were unchanged. [T920](calibration/verification.md#t920-results).
+
+
+## P670–P671 design and acceptance
+
+The [T920 probes](calibration/verification.md#priorities-after-t920)
+show two additional gaps in the same CPU precision check. Use the
+existing 4 + 1 + 1 request. For Llama the T717 limits also bound
+the rotated queries. For the other three fixtures apply the live
+mask before scoring and compare only valid positions in each tensor.
+A cached Mistral key represents the suffix of the physical request,
+even when one of the last two slots is padding. Preserve all raw
+tensor shape checks before filtering.
+
+Both builds gave the following limits from seeds 717–719 using the
+T916 rule. Freeze before evaluating the additional observations on
+720–722. Retain the existing full-context thresholds.
+
+| Family | FP32 | BF16 | FP16 |
+| --- | --- | --- | --- |
+| Llama | 4, 4 | 2, 2 | 1, 2 |
+| Padded Qwen2 | 2, 4 | 2, 2 | 1, 2 |
+| Padded Mistral | 4, 4 | 1, 2 | 1, 2 |
+| Mixed-window Qwen3 | 16, 4 | 8, 2 | 8, 4 |
+
+## P670 — Check Llama score inputs
+
+**Progress** — **0/1 engine tasks complete** (T921). **P0**
+
+- [ ] **T921** *(TODO)* T920. Compare both live Llama queries at all three steps. Retain the original T717 bounds and K controls. Require the direct Q and V checks to catch projection erasures on the holdouts.
+
+## P671 — Align padded precision measurements
+
+**Progress** — **0/1 engine tasks complete** (T922). **P0**
+
+- [ ] **T922** *(TODO)* T921. Verify the actual mask and shifted positions for padded Qwen2, Mistral and mixed-window Qwen3. Check valid query, cache and logit values against FP64. Exercise a hidden key becoming visible, lost slots and Q/K/V erasures. Recheck both builds and the offline reports.

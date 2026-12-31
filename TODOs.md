@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P665–P669](#p665p669-design-and-acceptance) — **1/5 tasks complete** (T916–T920).
+[P665–P669](#p665p669-design-and-acceptance) — **2/5 tasks complete** (T916–T920).
 
 [P664](#p664--extend-the-fp64-attention-reference) — **1/1 tasks complete** (T915).
 
@@ -6391,9 +6391,9 @@ model denominators separate from all new synthetic evidence.
 
 ## P666 — Verify queries at the score product
 
-**Progress** — **0/1 engine tasks complete** (T917). **P0**
+**Progress** — **1/1 engine tasks complete** (T917). **P0**
 
-- [ ] **T917** *(TODO)* T916. Compare both live post-rotary queries with the FP64 reference at all three stages. Reject missing or duplicate observations and test separate Q and V erasures on holdouts. Quantify cache and logits blind spots.
+- [x] **T917** *(DONE)* T916. Compare both live post-rotary queries with the FP64 reference at all three stages. Reject missing or duplicate observations and test separate Q and V erasures on holdouts. Quantify cache and logits blind spots. — Each build passed 567 holdout comparisons and detected all 162 Q and V faults across the three stages. [T917](calibration/verification.md#t917-results).
 
 ## P667 — Verify mixed padding across window eviction
 

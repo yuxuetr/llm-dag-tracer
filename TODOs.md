@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P684–P688](#p684p688-design-and-acceptance) — **0/5 tasks complete** (T935–T939).
+
 [P679–P683](#p679p683-design-and-acceptance) — **5/5 tasks complete** (T930–T934).
 
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
@@ -6617,3 +6619,56 @@ separate evidence of stable expert selection across precisions.
 **Progress** — **1/1 engine tasks complete** (T934). **P1**
 
 - [x] **T934** *(DONE)* T933. Validate the new holdouts and changed operands, repeat nearby regressions and the FP32 report on both builds, and reassess the outstanding public evidence. — Both builds passed 3,420 held-out measurements across five fixtures, 180 mutation checks, 5,434 Python tests and 93 Rust tests each. Public evidence is unchanged. [T934](calibration/verification.md#t934-results).
+
+## P684–P688 design and acceptance
+
+At 01ecca2 both Transformers builds reject BF16 native DeepSeek-V3
+MoE at `prefill.router_logits_1`. Seed 717 shows FP32 router logits
+and weights. Live exports have three top-k operations, two indexed
+expert matrices consumed by batched products and FP32 scaling. The
+current SDPA checks cannot tell whether those experts actually run.
+
+Use the existing tiny `moe` and `moe_raw` fixtures, random correction
+bias and FP64 all-expert reference. Verify discrete selections exactly,
+preserve each pairing through both projections and check the weights
+applied to the projected outputs. Distinguish a missing observation
+from a conflict. Restrict low precision to the existing CPU requests
+7 + 1 + 1 and 3 + 2 + 3 + 1 + 1. Keep FP32 reports, public decisions
+and protocols unchanged.
+
+Calibrate on seeds 717–719 on both builds per fixture and input dtype.
+Separate latent, router (logits and weights), expert outputs and the
+remaining floating measurements. Freeze absolute and relative L2
+limits independently at the smallest power of two covering twice the
+maximum in input epsilon units. Commit before running seeds 720–722.
+Record any changed selections or holdout failures without retuning.
+
+## P684 — Verify native mixed precision routing
+
+**Progress** — **0/1 engine tasks complete** (T935). **P0**
+
+- [ ] **T935** *(TODO)* T934. Check FP32 routing and int64 expert sets with BF16 and FP16 expert outputs. Challenge dtype, missing evidence and dispatch.
+
+## P685 — Trace actual batched expert consumption
+
+**Progress** — **0/1 engine tasks complete** (T936). **P0**
+
+- [ ] **T936** *(TODO)* T935. Observe final top-k, both matrix selections, batched products and applied weights. Require aligned experts and compare the live route with FP64. Reject missing and duplicate observations.
+
+## P686 — Calibrate routed MLA exports
+
+**Progress** — **0/1 engine tasks complete** (T937). **P0**
+
+- [ ] **T937** *(TODO)* T936. Measure both requests and normalization policies on 717–719, check selection stability, then freeze bounds for supported paths.
+
+## P687 — Validate untouched routing holdouts
+
+**Progress** — **0/1 engine tasks complete** (T938). **P1**
+
+- [ ] **T938** *(TODO)* T937. Run 720–722 against frozen bounds and exact selections. Diagnose any close cutoffs and retain reproducible failures.
+
+## P688 — Challenge exported dispatch and review coverage
+
+**Progress** — **0/1 engine tasks complete** (T939). **P1**
+
+- [ ] **T939** *(TODO)* T938. Change live expert IDs, matrices and weight alignment separately. Verify stage attribution, recovery, adjacent regressions and outstanding public evidence.

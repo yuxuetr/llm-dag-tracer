@@ -5,6 +5,8 @@ generative model verification, then completeness and breadth.
 
 [P740–P744](#p740p744-design-and-acceptance) — **4/5 tasks complete** (T991–T995).
 
+[P745](#p745--check-the-mla-latent-input-before-projection) — **0/1 tasks complete** (T996, before T995).
+
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
 [P739](#p739--restore-implicit-parent-decode-positions) — **1/1 tasks complete** (T990, before T986).
@@ -7384,3 +7386,24 @@ field counts only with new independent release evidence.
 **Progress** — **0/1 engine tasks complete** (T995). **P1**
 
 - [ ] **T995** *(TODO)* T994. Recheck both builds with fresh test IDs including OCR and SVG, reproduce the numerical and public baselines, and record remaining gaps and reproducible next steps.
+
+
+## P745 — Check the MLA latent input before projection
+
+Run T996 after T994 and before T995. A one-step edit to a
+retained latent on the sparse seed 751 request changes the
+expanded keys and values on both DeepSeek variants. The
+T993 exact check covers the rotary key. Restoring the
+returned latent prefix hides the projection edit within
+the numerical tolerance on both builds and both dtypes.
+
+For these fixtures both builds expose one four-dimensional
+linear input per MLA layer before SDPA. Verify its order,
+dtype and exact history against the previous cache and the
+new token against the returned latent. Reject missing and
+ambiguous observations. Recheck dense, routed and grouped
+attention. Preserve the calibrated bounds and field counts.
+
+**Progress** — **0/1 engine tasks complete** (T996). **P0**
+
+- [ ] **T996** *(TODO)* T994. Reject a one-step change at the MLA projection input even when the returned history is restored. Confirm diagnostics for absent, extra and altered reads and rerun the clean controls.

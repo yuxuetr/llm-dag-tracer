@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P679–P683](#p679p683-design-and-acceptance) — **3/5 tasks complete** (T930–T934).
+[P679–P683](#p679p683-design-and-acceptance) — **4/5 tasks complete** (T930–T934).
 
 [P678](#p678--check-expanded-mla-keys) — **1/1 tasks complete** (T929).
 
@@ -6608,9 +6608,9 @@ separate evidence of stable expert selection across precisions.
 
 ## P682 — Cover dense MLA projection and rotation variants
 
-**Progress** — **0/1 engine tasks complete** (T933). **P1**
+**Progress** — **1/1 engine tasks complete** (T933). **P1**
 
-- [ ] **T933** *(TODO)* T932. Probe V2 adjacent pairs and the other three V3 projection and rotation combinations. Check each supported layout and freeze its limits independently. Record any unavailable path.
+- [x] **T933** *(DONE)* T932. Probe V2 adjacent pairs and the other three V3 projection and rotation combinations. Check each supported layout and freeze its limits independently. Record any unavailable path. — All 2,736 calibration measurements agreed on both builds and 3,336 prior measurements stayed unchanged. [T933](calibration/verification.md#t933-results).
 
 ## P683 — Recheck dense MLA coverage
 

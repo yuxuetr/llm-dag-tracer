@@ -31620,3 +31620,50 @@ the largest ideal logit error was below 0.0081 in BF16 and
 phase error, so comparing logits alone can hide the absolute
 key rotation. These measurements describe the two CPU paths.
 They set no pass limits for low-precision scaled exports.
+
+### T983 results
+
+Run the [T976 offline checks](#t976-results) on both
+[T979 builds](#t979-results). The full attention group
+exposed two incorrect diagnostics after T980. Swapping the
+second layer's past values on padded Qwen2 and Mistral
+failed at the return port before the existing SDPA observer
+could report the faulty read. Use the observer's exact
+read and write checks when available. Compare the retained
+suffix directly for FP32 or compressed MLA. Both swaps
+now fail at `decode.3.sdpa_1.value` again.
+
+Reconcile by pytest node ID. The first run had 6,004 distinct
+passes including the separate two-process Gloo run. Replace
+the corresponding IDs from the 83 cache controls, the 100
+T981 position checks and the final 116 T982 tests. The
+two corrected controls and 75 new cases bring each build to
+6,081 distinct passes, matching fresh collection with generation
+enabled. Each build also passed full Pyright and 93 Rust tests.
+Ruff passed on 122 files. The existing 17 tensor assignment
+warnings, one legacy weight normalization warning and the
+macOS SDK lookup warnings remain.
+
+The T914 native rebuild and T919 and T957 numerical reports
+were byte-identical to their respective baselines, covering
+74 FP32 and 336 low-precision requests. All 16 saved checksums
+passed. Of 75 public releases, 69 passed native verification,
+with 5,197 of 5,673 applicable fields verified. The remaining
+476 comprise 414 partial, 56 unknown, three conflicts and
+three mismatches. Including all 75 gives 5,300 of 6,296
+fields verified. No release has all applicable fields verified.
+
+**Rotary buffer intervention.** For the 63 public SDPA pairs
+read the pinned config and both saved graphs. Compare against
+the full meta model with `attention_geometry`. For every
+frequency buffer ending in `inv_freq`, change the buffer and
+all consuming ports together from FP32 to BF16 and FP16 in
+turn, updating the byte count. Four pairs have no such
+buffer. The remaining 59 include two grids per graph on
+OLMo 3. Of 244 edits, 124 failed and 120 were accepted on
+each build. All 244 restorations passed. The full path
+checker reached the angle product on only a subset of
+split-half families. Applying its existing angle check
+to the 116 live cosine branches accepted 111. The other
+five need Bamba's direct position range and the two named
+OLMo 3 grids in both modes.

@@ -981,18 +981,20 @@ def check_export(
     ):
       raise NumericalConflict(f"{stage}.outputs: unexpected names or count")
     results = dict(zip(prepared.output_names, values, strict=True))
+    # Expanded K/V expose a bad read before the same error reaches the returned cache.
+    cache_observer = attention if "key_0" in history else None
     for name, target in targets.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, results[name], target, mask[:, :end], dtype)
       # Only the final token is new. A sliding cache keeps a suffix of the past,
       # including masked slots excluded from the numerical comparison above.
-      if name.startswith("present_"):
+      if cache_observer is None and name.startswith("present_"):
         past = history[name.removeprefix("present_")]
         kept = target.size(-2) - 1
         if kept and not torch.equal(results[name][:, :, :-1], past[:, :, -kept:]):
           raise NumericalConflict(f"{field}: changed history")
-    if attention is not None and "key_0" in history:
-      attention.check_cache(stage, history, results)
+    if cache_observer is not None:
+      cache_observer.check_cache(stage, history, results)
     # Only a logits-only exported prefill needs a reference-derived history.
     history = {k: results[f"present_{k}"] if step else v.to(dtype) for k, v in states.items()}
   if low:

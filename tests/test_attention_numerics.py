@@ -1911,15 +1911,23 @@ def test_missing_rotary_boundary(monkeypatch):
 MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 
 
-@pytest.mark.parametrize("case", ("qwen2_padded", "mistral_padded", *MLA_EXPORTS))
-@pytest.mark.parametrize("seed", range(717, 723))
+@pytest.mark.parametrize(
+  "case,seed",
+  [
+    (case, seed)
+    for case in ("qwen2_padded", "mistral_padded", *MLA_EXPORTS)
+    for seed in range(717, 723)
+  ]
+  + [(case, seed) for case in ("moe", "moe_raw") for seed in range(717, 720)],
+)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
   import attention_numerics as a
 
   fixture, replay = a.fixture, a.replay_program
-  mla = case.startswith("mla_")
+  routed = case in ("moe", "moe_raw")
+  mla = case.startswith("mla_") or routed
   roles = ("kv_latent", "k_rope") if mla else ("key", "value")
   history = {}
   stages = []
@@ -1968,6 +1976,16 @@ def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
   }
   assert {name for name in rows if ".sdpa_" in name} == calls
   native_count = 43 if mla else 31
+  if routed:
+    all_stages = ["prefill", "decode.1", "decode.2", "decode.3", "decode.4"] if native else stages
+    for stage in all_stages:
+      assert rows.pop(f"{stage}.expert_ids_1") == 0
+      for role in ("router_logits", "expert_weights"):
+        row = rows.pop(f"{stage}.{role}_1")
+        assert row["dtype"] == "torch.float32" and row["device"] == "cpu"
+      for role in ("selected",) if stage in stages else ("routed", "shared", "moe"):
+        row = rows.pop(f"{stage}.{role}_1")
+        assert row["dtype"] == str(dtype) and row["device"] == "cpu"
   assert len(rows) == (native_count if native else 11) + len(calls)
   assert {name for name in rows if ".present_" in name} == {
     f"{stage}.present_{role}_{i}" for stage in stages[-2:] for role in roles for i in range(2)
@@ -2196,8 +2214,10 @@ def test_sdpa_precision_scope():
   with pytest.raises(ValueError, match="unsupported"):
     check_export("qwen3_window", 7, dtype=torch.float16)
   for case in ("moe", "moe_raw"):
+    with pytest.raises(ValueError, match="uncalibrated"):
+      check_export(case, 6, dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="unsupported"):
-      check_export(case, 7, dtype=torch.bfloat16)
+      check_export(case, 7, dtype=torch.float64)
 
 
 # T927 calibration on 717–719. Each pair bounds absolute and relative L2 error

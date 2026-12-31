@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections import Counter
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from copy import deepcopy
 
 import torch
@@ -18,10 +18,11 @@ from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
 from llm_dag_tracer.meta_loader import prepare_meta_model
 
 PADDED = ("qwen2_padded", "mistral_padded")
+ROUTED_MLA = ("moe", "moe_raw")
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 
-# T925, T930 and T933 absolute and relative L2 limits in dtype epsilon units.
-# The normalized latent cache has a larger range and separate bounds.
+# T925, T930, T933 and T937 absolute and relative L2 limits in input epsilon units.
+# Latent cache entries and small expert outputs have separate bounds.
 SDPA_LIMITS = {
   "qwen2_padded": {torch.bfloat16: (1, 2), torch.float16: (2, 2)},
   "mistral_padded": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
@@ -30,6 +31,8 @@ SDPA_LIMITS = {
   "mla_direct_pairs": {torch.bfloat16: (2, 4), torch.float16: (1, 2)},
   "mla_rank": {torch.bfloat16: (1, 4), torch.float16: (1, 2)},
   "mla_rank_pairs": {torch.bfloat16: (1, 2), torch.float16: (1, 4)},
+  "moe": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
+  "moe_raw": {torch.bfloat16: (1, 2), torch.float16: (1, 2)},
 }
 
 
@@ -46,8 +49,8 @@ def config(case: str):
     options.update(
       use_sliding_window=True, sliding_window=4, layer_types=["sliding_attention", "full_attention"]
     )
-  elif case in (*DENSE_MLA, "moe", "moe_raw"):
-    routed = case in ("moe", "moe_raw")
+  elif case in (*DENSE_MLA, *ROUTED_MLA):
+    routed = case in ROUTED_MLA
     options = {
       "num_key_value_heads": 4,
       "q_lora_rank": 20 if routed or "rank" in case else None,
@@ -107,7 +110,7 @@ def fixture(case: str, prefix: int, continuation: int = 2, seed: int = 609):
     )
     if model.config.model_type == "qwen2":
       randomize_qwen2_bias(model)
-    if case in ("moe", "moe_raw"):
+    if case in ROUTED_MLA:
       gate = model.model.layers[1].mlp.gate
       gate.e_score_correction_bias.uniform_(-0.04, 0.04)
     ids = torch.randint(2, 127, (2, prefix + continuation))
@@ -299,7 +302,7 @@ def reference(
     hidden = hidden + project(attn.o_proj, output)
     x = rms(hidden, cfg.rms_norm_eps) * layer.post_attention_layernorm.weight
     if cfg.model_type == "deepseek_v3" and i >= cfg.first_k_dense_replace:
-      terms = mixture(layer.mlp, cfg, x)
+      terms = mixture(layer.mlp, cfg, x, include_selected=include_sdpa)
       expected.update({f"{name}_{i}": value[:, start:] for name, value in terms.items()})
       hidden = hidden + terms["moe"]
     else:
@@ -671,7 +674,7 @@ def check_export(
       raise NumericalConflict(f"{stage}: wrong decoder class")
     if live.config._attn_implementation != "sdpa":
       raise ValueError(f"{stage}: unavailable SDPA decoder")
-    if case in ("moe", "moe_raw") and live.config._experts_implementation != "batched_mm":
+    if case in ROUTED_MLA and live.config._experts_implementation != "batched_mm":
       raise ValueError(f"{stage}: unavailable batched experts")
     live.load_state_dict(deepcopy(model.state_dict()), assign=True)
     for name, buffer in live.named_buffers():
@@ -688,8 +691,14 @@ def check_export(
       inputs.update({f"past_{k}": v for k, v in history.items()})
       targets.update({f"present_{k}": v for k, v in states.items()})
     targets["logits"] = expected["logits"]
-    with ExportAttention() if low else nullcontext() as attention:
+    with ExitStack() as stack:
+      attention = stack.enter_context(ExportAttention()) if low else None
+      route = stack.enter_context(ExportMixture()) if low and case in ROUTED_MLA else None
       outputs = replay_program(prepared, inputs, stage, model.config.vocab_size)
+    if route is not None:
+      errors.update(
+        route.errors(stage, weights.model.layers[1].mlp, expected, mask[:, :end], dtype)
+      )
     if attention is not None:
       errors.update(
         attention.errors(stage, expected, mask[:, :end], dtype, model.config.num_hidden_layers)
@@ -716,7 +725,15 @@ def check_export(
     eps = torch.finfo(dtype).eps
     limits = SDPA_LIMITS[case][dtype]
     for field, row in errors.items():
-      absolute, relative = (8, 2) if "kv_latent_" in field else limits
+      if field.endswith(".expert_ids_1"):
+        continue  # Already checked exactly at the dispatch boundary.
+      if "kv_latent_" in field:
+        absolute, relative = 8, 2
+      elif field.endswith((".selected_1", ".shared_1", ".routed_1", ".moe_1")):
+        absolute = 1 / 32 if case == "moe_raw" and dtype == torch.float16 else 1 / 64
+        relative = 4
+      else:
+        absolute, relative = limits
       if row["absolute"] > absolute * eps or row["relative"] > relative * eps:
         raise NumericalConflict(
           f"{field}: absolute error {row['absolute']:.6g}, relative L2 {row['relative']:.6g}"
@@ -1042,7 +1059,7 @@ def causal_precision(
   from torch.utils._python_dispatch import TorchDispatchMode
 
   padded = case == "qwen3_window" or case in PADDED
-  routed = case in ("moe", "moe_raw")
+  routed = case in ROUTED_MLA
   check_queries = case != "bamba"
   products: list[tuple[Tensor, Tensor, Tensor]] = []
   softmaxes: list[tuple[Tensor, Tensor]] = []

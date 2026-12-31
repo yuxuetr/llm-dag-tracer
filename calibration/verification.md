@@ -29996,3 +29996,39 @@ All four new tests initially lacked the selected reference. Both
 builds now pass 41 related tests, including removal and duplication
 of each of the five observation types for all four block runs.
 Full decoder limits are still pending at this step.
+
+### T937 results
+
+Use the [T935 environments](#t935-results) and
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k '(sdpa_precision_handoff and moe) or sdpa_precision_scope or export_moe_consumption'`.
+Before integration the scope check and 24 requests failed on both
+builds. All 29 tests now pass. Only 717–719 were used for routed
+export calibration.
+
+For each of `moe` and `moe_raw`, call `check_export` at BF16 and
+FP16 with each seed, both `(7, (1, 1))` and `(3, (2, 3, 1, 1))`.
+Keep the FP32 initialization and FP64 reference separate from
+rounded tensors. Each direct run gives 56 floating measurements and
+three exact expert sets per stage sequence. Each native handoff gives
+88 floating measurements and five sets. Both builds matched exactly
+on 1,728 floating measurements and 96 stage checks. All 456 token
+selections matched, 192 native and 264 exported.
+
+Group rows by fixture and input dtype, then by the roles below.
+Divide each metric by the input epsilon and take the smallest power
+of two covering twice its maximum across both builds. The two
+metrics use independent maxima. Replaying with these bounds gave
+identical results to the measurement run.
+
+| Roles | Rows per fixture and dtype | Absolute | Relative L2 |
+| --- | ---: | ---: | ---: |
+| Latent KV | 42 | 8 | 2 |
+| FP32 router logits and multipliers | 48 | 1 | 2 |
+| Native branches and exported selected outputs | 42 | 1/64 | 4 |
+| Remaining tensors | 300 | 1 | 2 |
+
+For unnormalized FP16 expert outputs the maximum absolute error
+was 0.008548 input epsilons, so that cell uses 1/32. The independently
+derived router and remaining limits coincide. Integer selections,
+unchanged matrix slices and live slot alignment have no error budget.
+The bounds are frozen before testing 720–722.

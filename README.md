@@ -1768,7 +1768,7 @@ For [precision checks](calibration/verification.md#t917-results), run
 `python tests/check_warnings.py -q tests/test_attention_numerics.py -k causal_precision`.
 These separate CPU tests compare FP32, BF16 and FP16 with FP64
 full prefixes. They include the rotated queries entering the attention
-score products of Qwen2, Mistral and dense Qwen3. Some BF16 query
+score products of Llama, Qwen2, Mistral and dense Qwen3. Some BF16 query
 errors pass every cache and logit check in these small fixtures.
 
 ### Choosing a sequence mode

@@ -819,7 +819,7 @@ def causal_precision(
   from recurrent_numerics import native_states, tiny_config
   from torch.utils._python_dispatch import TorchDispatchMode
 
-  check_queries = case in ("qwen2", "mistral", "qwen3")
+  check_queries = case in ("llama", "qwen2", "mistral", "qwen3")
   score_inputs: list[Tensor] = []
 
   class Observe(TorchDispatchMode):

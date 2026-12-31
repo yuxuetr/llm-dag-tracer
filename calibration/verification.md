@@ -29472,3 +29472,13 @@ or Rust test run was needed for these synthetic-only changes.
    are 0.2444 and 7.369e-8. Exclude invalid rows from prefill
    comparisons and account for physical eviction in cached tensors.
    The FP32 T919 audit already handles both.
+
+### T921 results
+
+Run the [T916 command](#t916-results). All 18 Llama cases initially
+lacked the six additional query observations. The T917 check now
+covers both Llama layers with no change to the T717 limits. Both
+builds passed 114 tests, including 189 Llama holdout comparisons
+(54 new queries). The first-layer Q and V checks each caught all
+27 affected stages. On all nine BF16 stages with Q erased, all four
+cache checks and logits still passed. All restored reports matched.

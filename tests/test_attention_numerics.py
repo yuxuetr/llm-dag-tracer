@@ -1572,7 +1572,8 @@ def test_causal_precision(case, dtype, seed):
     return row["absolute"] <= absolute * eps and row["relative"] <= relative * eps
 
   rows = report["errors"]
-  if case in ("qwen2", "mistral", "qwen3"):
+  dense = case in ("llama", "qwen2", "mistral", "qwen3")
+  if dense:
     assert set(rows) == {
       f"{stage}.{field}"
       for stage in ("prefill", "decode.1", "decode.2")
@@ -1599,7 +1600,7 @@ def test_causal_precision(case, dtype, seed):
     # The final logits miss these BF16 erasures even though every key check fails.
     missed = case in ("llama", "qwen2", "mistral") and dtype == torch.bfloat16
     assert within(changed["decode.2.logits"]) == missed
-    if case in ("qwen2", "mistral", "qwen3"):
+    if dense:
       for field in ("query", "value"):
         changed = causal_precision(case, seed, dtype, erase=field)["errors"]
         for step in ("prefill", "decode.1", "decode.2"):

@@ -32296,3 +32296,30 @@ now compares a materialized CPU table exactly with the new CPU
 constructor and checks the reference again after forward against
 a pre-call copy. A meta table has no readable values. This adds
 no cross-device equality requirement or schema fields.
+
+### T998 results
+
+Run `python tests/check_warnings.py -q tests/test_yarn_numerics.py
+-k full_width_yarn`. Both builds passed 25 cases on the same
+V2, V2-Lite, V3, R1 and V3.2 revisions as [T995](#t995-results).
+The repository header archives provide the digest-checked raw
+configurations. Only the rotary modules are instantiated.
+
+Count cycles per pair over the declared 4096 positions. The
+last bin with at least 32 cycles is 10 and the first with at
+most one cycle is 23, using zero-based indices. This gives
+11 unscaled, 12 blended and nine fully interpolated pairs.
+The independent FP64 grid agrees with the verifier at 1e-14
+relative tolerance. On these CPUs, casting the ideal grid
+directly to FP32 would miss ten entries. Rounding the two
+reciprocals and weights in FP32 reproduces all 32 exactly.
+
+Check FP32 inputs and both low dtypes with the FP32 table
+or a cast table. Each cast changes 31 bins. Check every phase
+at 0, 4095, 4096, 4097, 163838 and 163839. Compare V2 polar
+output with double trigonometry at absolute tolerance 1.2e-7.
+Check both V3 and V3.2 output halves exactly after rounding
+to the input dtype. Doubling bin 18 changes the observed
+phase and output independently. Replacing it reproduces the
+clean result exactly. Missing or duplicated calls, a missing
+result and an edit to only the second half are also rejected.

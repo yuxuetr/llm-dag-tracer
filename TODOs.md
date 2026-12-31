@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P721–P725](#p721p725-design-and-acceptance) — **1/5 tasks complete** (T972–T976).
+[P721–P725](#p721p725-design-and-acceptance) — **2/5 tasks complete** (T972–T976).
 
 [P720](#p720--check-dense-attention-score-scales) — **1/1 tasks complete** (T971).
 
@@ -7116,9 +7116,9 @@ new evidence directly supports changing them.
 
 ## P722 — Separate MLA amplitude and score
 
-**Progress** — **0/1 engine tasks complete** (T973). **P0**
+**Progress** — **1/1 engine tasks complete** (T973). **P0**
 
-- [ ] **T973** *(TODO)* T972. Change each coefficient alone. Verify V2 and V3 native and exported FP32 paths against FP64, including independent amplitude and score edits. Recheck V3.2 geometry and five pins.
+- [x] **T973** *(DONE)* T972. Change each coefficient alone. Verify V2 and V3 native and exported FP32 paths against FP64, including independent amplitude and score edits. Recheck V3.2 geometry and five pins. — Both builds passed 348 new comparisons, 20 exports and the five public pairs. [T973](calibration/verification.md#t973-results).
 
 ## P723 — Check Llama 3 grouped numerics
 

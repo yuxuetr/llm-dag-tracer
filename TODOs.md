@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P700–P701](#p700p701-design-and-acceptance) — **0/2 tasks complete** (T951–T952).
+
 [P695–P699](#p695p699-design-and-acceptance) — **5/5 tasks complete** (T946–T950).
 
 [P694](#p694--verify-native-cache-retention) — **1/1 tasks complete** (T945).
@@ -6749,7 +6751,6 @@ Preserve missing evidence errors, numerical bounds and handoff identity.
 
 - [x] **T945** *(DONE)* T944. Reproduce native retention errors before export, check the surviving suffix and repeat the 24 changes and all supported low precision handoffs on both builds. — Both builds caught 14 in-place and 24 output edits, reproduced 120 handoff reports and passed 5,613 distinct tests. [T945](calibration/verification.md#t945-results).
 
-
 ## P695–P699 design and acceptance
 
 At 93f6182 the [T944 probes](calibration/verification.md#t944-results)
@@ -6814,3 +6815,34 @@ independent FP64 comparison.
 **Progress** — **1/1 engine tasks complete** (T950). **P1**
 
 - [x] **T950** *(DONE)* T949. Reconcile test IDs, prior measurements, FP32 output and saved report digests across both builds. Check local evidence for open public fields and rank the next reproducible gaps. — Both builds passed 5,757 Python and 93 Rust tests, reproduced 240 prior reports and retained all public decisions. [T950](calibration/verification.md#t950-results).
+
+## P700–P701 design and acceptance
+
+At 15f4281 both builds accepted 24 single-step changes in the cache
+sequence returned for Mistral attention. The stored two-token suffix
+was unchanged. The T949 constant-mask probe also preserved every
+numerical report across 70 dense and routed MLA graphs.
+
+Keep the existing native recorder. Before each chunk snapshot all
+previous physical slots, including those about to be evicted.
+Compare the sequence returned by the official update to this history
+followed by the incoming chunk. Check the independently stored suffix
+as before. Keep errors distinct for missing evidence, altered reads,
+history and writes. Retain the prior numerical measurements.
+
+Reuse the T949 single-key intervention for the five dense and two
+routed MLA fixtures. Change only the attention mask, check both
+layers, restore the edited graph and repeat. Reconcile the new
+test IDs with T950. Leave public decisions unchanged.
+
+## P700 — Verify native cache reads before eviction
+
+**Progress** — **0/1 engine tasks complete** (T951). **P0**
+
+- [ ] **T951** *(TODO)* T950. Detect all 24 read-only Mistral edits and test full and compressed paths. Recheck all 168 calibrated native reports.
+
+## P701 — Verify MLA mask dependence
+
+**Progress** — **0/1 engine tasks complete** (T952). **P0**
+
+- [ ] **T952** *(TODO)* T951. Challenge all 70 MLA graphs with the same constant-mask control and reconcile both suites, including native and grouped attention.

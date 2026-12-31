@@ -1908,15 +1908,11 @@ def test_missing_rotary_boundary(monkeypatch):
   assert not isinstance(err.value, NumericalConflict)
 
 
-@pytest.mark.parametrize(
-  "case,seed",
-  [(c, s) for c in ("qwen2_padded", "mistral_padded", "mla_rank_pairs") for s in range(717, 723)]
-  + [
-    (c, s)
-    for c in ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank")
-    for s in range(717, 720)
-  ],
-)
+MLA_EXPORTS = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
+
+
+@pytest.mark.parametrize("case", ("qwen2_padded", "mistral_padded", *MLA_EXPORTS))
+@pytest.mark.parametrize("seed", range(717, 723))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("native", [False, True])
 def test_sdpa_precision_handoff(case, dtype, native, seed, monkeypatch):
@@ -2107,9 +2103,14 @@ def test_mla_sdpa_precision_operands(fault, monkeypatch):
 
 
 @pytest.mark.parametrize(
-  "role", ["query_nope", "query_rope", "key_nope", "key_rope", "value", "mask", "scale"]
+  "case,role",
+  [
+    ("mla_rank_pairs", role)
+    for role in ("query_nope", "query_rope", "key_nope", "key_rope", "value", "mask", "scale")
+  ]
+  + [(case, "negate_qk") for case in MLA_EXPORTS],
 )
-def test_mla_sdpa_precision_edit(role, monkeypatch):
+def test_mla_sdpa_precision_edit(case, role, monkeypatch):
   import recurrent_numerics as shared
   from attention_numerics import check_export
 
@@ -2125,6 +2126,11 @@ def test_mla_sdpa_precision_edit(role, monkeypatch):
         node.kwargs = {"scale": 10**-0.5}
       elif role == "mask":
         node.update_arg(3, None)
+      elif role == "negate_qk":
+        # (-Q)(-K)ᵀ preserves every score while changing both operands.
+        with ep.graph.inserting_before(node):
+          for index in (0, 1):
+            node.update_arg(index, ep.graph.call_function(aten.neg.default, (node.args[index],)))
       else:
         operand, _, block = role.partition("_")
         index = ("query", "key", "value").index(operand)
@@ -2142,12 +2148,13 @@ def test_mla_sdpa_precision_edit(role, monkeypatch):
     return ep, strategy, warnings
 
   def run():
-    return check_export("mla_rank_pairs", 3, (2, 3, 1, 1), seed=720, dtype=torch.bfloat16)
+    return check_export(case, 3, (2, 3, 1, 1), seed=720, dtype=torch.bfloat16)
 
   clean = run()
+  first = "query_nope" if role == "negate_qk" else role
   with monkeypatch.context() as patch:
     patch.setattr(shared, "_export_program", edit)
-    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_1.{role}:"):
+    with pytest.raises(NumericalConflict, match=f"decode.3.sdpa_1.{first}:"):
       run()
   assert run() == clean
 

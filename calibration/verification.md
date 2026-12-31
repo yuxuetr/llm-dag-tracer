@@ -29886,3 +29886,72 @@ Selecting `(sdpa_precision_handoff and mla and not mla_rank_pairs) or sdpa_preci
 gave 49 passes on each build, including the unsupported routed cases.
 Pyright passed. All 3,336 previous observations from T925, T926,
 T930 and T931 matched exactly per build.
+
+### T934 results
+
+After freezing the [T933 limits](#t933-results) at `e9033ea`, repeat
+its four cases on 720–722. Both builds agreed on all 2,736 holdout
+measurements. Including [T931](#t931-results), the five fixtures
+give 3,420 calibration and 3,420 holdout measurements per build.
+Recomputing the limits from the calibration rows alone, the highest
+holdout fraction was 59.28% of the relative L2 limit for BF16
+`mla_direct` outside the latent group.
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k sdpa_precision`.
+The joint sign change in the graph negates both Q and K at the
+second layer's first exported decode. The resulting score is
+unchanged. Omitting only Q/K measurements caused all five controls
+to miss this change on both builds. The live operands now identify
+the first changed block at `decode.3.sdpa_1.query_nope`.
+
+Repeat the [T931 interception](#t931-results) for all five fixtures
+and all 60 holdout chains. Roll the eight rotary Q or K features by
+one channel, or negate both full operands. The latter returned
+exactly equal SDPA contexts in every case. Both builds identified
+all 180 edits and reproduced all 60 clean chains. These checks cover
+the live interface. They do not determine internal kernel precision.
+
+Both [T930 environments](#t930-results) passed 5,434 distinct Python
+tests each, including generation. The branch run used file groups
+and matched the passing IDs against `--with-generation --collect-only`.
+A concurrent FP32 audit reused the attention log path. The 848-test
+summary was intact. Rerunning the 138 entries whose IDs were lost
+restored the per-test evidence. Each loopback skip passed separately
+with two Gloo ranks. The 18 previously reviewed warnings remained. Both Pyright
+runs and Ruff passed. Both runs of
+`cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli`
+passed 93 tests, with the existing macOS SDK lookup warnings.
+
+All 74 FP32 profiles reproduced T919 exactly. Verified the 14 saved
+report digests from T914 and T919 and recounted both public matrices.
+The pinned snapshots still lack the [T920 evidence](#t920-results).
+The 69 native passes have 5,197 verified fields of 5,673 applicable.
+The other 476 comprise 414 partial, 56 unknown, three conflicts and
+three mismatches. Across all 75 releases, 5,300 of 6,296 fields are
+verified, with zero fully verified releases. No new public replay,
+weight download or downstream run was performed.
+
+#### Priorities after T934
+
+1. Verify mixed dtypes before enabling routed MLA handoffs. On each
+   build, call `fixture(case, 3, 7, 717)` for `moe` and `moe_raw`.
+   Copy the FP32 model to FP64 before casting to BF16 or FP16. Call
+   `eager_prefix` with `layout(case, ids)`, lengths `(3, 2, 3)` and
+   the selected dtype. The first mismatch is `prefill.router_logits_1`.
+   Native router logits and selected weights are FP32, IDs are int64
+   and expert outputs have the model dtype. Keep the precision of the
+   observation separate from the error budget for rounded inputs.
+   Compare IDs exactly. Include a wrong dtype and a changed dispatch.
+2. On 717–719, all 192 native token selections in the two fixtures
+   and dtypes matched the FP64 expert sets per build. In a separate
+   diagnostic run of 7 + 1 + 1 without a calibrated bound, the final
+   top-three indices from live ATen top-k over 12 experts also matched
+   for 216 tokens. The earlier two top-k calls rank within and across
+   groups. Check that the actual batched experts consume those IDs and
+   aligned weights before claiming routed export coverage. Preserve
+   the existing randomly initialized correction bias and investigate
+   any close cutoffs. The low precision export guard still excludes
+   both routed fixtures.
+3. Keep public classifications tied to independent evidence. A new
+   header, explicit position declaration or observable kernel work
+   should trigger a targeted replay of the affected fields.

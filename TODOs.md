@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P728–P732](#p728p732-design-and-acceptance) — **1/5 tasks complete** (T979–T983).
+[P728–P732](#p728p732-design-and-acceptance) — **2/5 tasks complete** (T979–T983).
 
 [P727](#p727--isolate-llama-3-phase-rounding-at-high-positions) — **1/1 tasks complete** (T978).
 
@@ -7208,9 +7208,9 @@ current protocol, offline inputs and public denominators.
 
 ## P729 — Check exact retained decoder history
 
-**Progress** — **0/1 engine tasks complete** (T980). **P0**
+**Progress** — **1/1 engine tasks complete** (T980). **P0**
 
-- [ ] **T980** *(TODO)* T979. Compare copied K/V entries exactly at both FP32 decode steps, including masked slots and the surviving tail after sliding eviction. Exercise one-step drift, missing outputs, full history and MLA controls.
+- [x] **T980** *(DONE)* T979. Compare copied K/V entries exactly at both FP32 decode steps, including masked slots and the surviving tail after sliding eviction. Exercise one-step drift, missing outputs, full history and MLA controls. — Both builds passed 80 tests and rejected all eight new one-step edits. [T980](calibration/verification.md#t980-results).
 
 ## P730 — Verify high-offset exported decode
 

@@ -30283,3 +30283,42 @@ replay, trained weights or downstream run was involved.
    was 3.5093 or less for Qwen3 and below 0.51 for the others.
 3. Revisit public coverage when pinned source evidence changes or
    measurable operator work becomes available.
+
+### T945 results
+
+On both [T940 builds](#t940-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'native_sdpa_precision_retention'`.
+The 14 cases initially missed writes to the input tensors themselves.
+Before each low precision native chunk, copy the previous suffix that
+must survive. Its length is the expected physical output length less
+the chunk size, capped below at zero. Check shape and dtype first,
+then compare this saved suffix to the returned prefix exactly.
+Keep the real returned tensors for the next call.
+
+For Qwen3 the two-token chunk retains one old sliding slot. The next
+three-token chunk replaces the whole window. The full layer keeps
+three then five past slots, including the left padding. Both builds
+detected the 14 input edits and all 24 output edits from the
+[T944 probe](#t944-results) at the first native decode. Clean reruns
+preserved all 120 handoff reports across ten fixtures, two dtypes
+and six seeds. The 7,968 floating measurements and 120 exact expert
+stage checks matched the records from T925–926, T930–931, T933–934,
+T937–938, T941–942 and the T943 additions.
+
+After T944, rerun the attention tests with
+`-k '(sdpa_precision and not False) or native_moe_precision'` to select
+the native chains and related controls. All 276 passed per build.
+Reconcile their IDs with the previous 5,599 and a fresh full
+collection. The 262 repeated tests and 14 additions bring the total
+to 5,613 distinct passes per build. Both Pyright runs and repository
+Ruff checks passed. The change affects only synthetic test code and
+documentation. The T944 public counts and Rust results still apply.
+
+#### Priorities after T945
+
+1. Use the [unpadded probes](#t944-results) to calibrate the two
+   existing CPU requests for Llama, Qwen2, Mistral and full Qwen3.
+   Keep the limits for normalized keys and queries separate. Check
+   the sliding layer when an incoming chunk replaces all old slots.
+2. Preserve the public unknowns until new pinned metadata or operator
+   evidence can support field-level verification.

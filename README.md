@@ -1787,7 +1787,9 @@ Both paths run two single-token exports. The tests compare the
 live SDPA inputs and context to FP64, check scale and visible keys,
 and validate the named cache outputs and logits. Grouped attention
 checks [exact head copies and cache retention](calibration/verification.md#t940-results),
-including masked slots. Qwen3 combines a four-token window with a
+including masked slots. Before each [native handoff chunk](calibration/verification.md#t945-results)
+the tests save the surviving history to catch in-place changes in
+both grouped and compressed caches. Qwen3 combines a four-token window with a
 full layer and uses separate bounds for normalized Q/K.
 For MLA, the tests
 separate unrotated and rotary features in Q and K. They check both

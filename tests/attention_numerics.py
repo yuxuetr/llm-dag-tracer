@@ -435,6 +435,13 @@ def eager_prefix(
     stage = f"decode.{step}" if step else "prefill"
     start, end = end, end + count
     expected = reference(weights, ids[:, :end], mask[:, :end], positions[:, :end], start)
+    # Cache updates can mutate the input. Snapshot only the slots surviving this chunk.
+    retained = {}
+    if dtype != torch.float32:
+      for name, past in cache_states(observed).items():
+        keep = expected[name].size(-2) - count
+        if keep > 0:
+          retained[name] = past[:, :, -keep:].clone()
     observed = {}
     tokens = ids[:, start:end]
     with ExitStack() as stack:
@@ -473,6 +480,8 @@ def eager_prefix(
     for name, target in expected.items():
       field = f"{stage}.{name}"
       errors[field] = compare_tokens(field, observed.get(name), target, mask[:, :end], dtype)
+      if name in retained and not torch.equal(observed[name][:, :, :-count], retained[name]):
+        raise NumericalConflict(f"{field}: changed history")
     if routing is not None and "dispatch" in observed:
       if not mask[:, start:end].all():
         raise ValueError(f"{stage}: padded assignments not checked")

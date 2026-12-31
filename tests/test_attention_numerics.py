@@ -2721,3 +2721,48 @@ def test_mixed_sdpa_precision_edit(fault, layer, role, dtype, monkeypatch):
     with pytest.raises(NumericalConflict, match=f"{stage}.sdpa_{layer}.{role}:"):
       run()
   assert run() == clean
+
+
+@pytest.mark.parametrize(
+  "case,layer,field",
+  [
+    ("qwen3_window", 0, "key"),
+    ("qwen3_window", 0, "value"),
+    ("qwen3_window", 1, "key"),
+    ("qwen3_window", 1, "value"),
+    ("qwen2_padded", 1, "key"),
+    ("mla_rank_pairs", 0, "kv_latent"),
+    ("moe", 1, "k_rope"),
+  ],
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_native_sdpa_precision_retention(case, layer, field, dtype):
+  from copy import deepcopy
+
+  import attention_numerics as a
+
+  model, ids = a.fixture(case, 3, 7, 720)
+  weights = deepcopy(model).double()
+  model.to(dtype)
+
+  def run():
+    return a.eager_prefix(model, weights, ids, *a.layout(case, ids), (3, 2, 3), dtype=dtype)[0]
+
+  def change(module, args, kwargs):
+    if kwargs["input_ids"].size(1) != 2:
+      return
+    # Mutate the cache itself. Holding another reference to it cannot detect this.
+    past = kwargs["cache"].layers[layer]
+    state = past.keys if field in ("key", "kv_latent") else past.values
+    offset = 2 if case == "qwen3_window" and layer == 0 else 0
+    value = state[0, 0, offset, 0]
+    value.copy_(torch.nextafter(value, torch.full_like(value, torch.inf)))
+
+  clean = run()
+  with (
+    model.register_forward_pre_hook(change, with_kwargs=True),
+    pytest.raises(NumericalConflict, match=f"decode.1.{field}_{layer}: changed history"),
+  ):
+    run()
+  assert run() == clean

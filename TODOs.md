@@ -5,7 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P740–P744](#p740p744-design-and-acceptance) — **4/5 tasks complete** (T991–T995).
 
-[P745](#p745--check-the-mla-latent-input-before-projection) — **0/1 tasks complete** (T996, before T995).
+[P745](#p745--check-the-mla-latent-input-before-projection) — **1/1 tasks complete** (T996, before T995).
 
 [P734–P738](#p734p738-design-and-acceptance) — **5/5 tasks complete** (T985–T989).
 
@@ -7404,6 +7404,6 @@ new token against the returned latent. Reject missing and
 ambiguous observations. Recheck dense, routed and grouped
 attention. Preserve the calibrated bounds and field counts.
 
-**Progress** — **0/1 engine tasks complete** (T996). **P0**
+**Progress** — **1/1 engine tasks complete** (T996). **P0**
 
-- [ ] **T996** *(TODO)* T994. Reject a one-step change at the MLA projection input even when the returned history is restored. Confirm diagnostics for absent, extra and altered reads and rerun the clean controls.
+- [x] **T996** *(DONE)* T994. Reject a one-step change at the MLA projection input even when the returned history is restored. Confirm diagnostics for absent, extra and altered reads and rerun the clean controls. — Both builds passed 52 cache tests and 330 MLA and routed regressions. [T996](calibration/verification.md#t996-results).

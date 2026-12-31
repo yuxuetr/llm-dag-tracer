@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P673–P677](#p673p677-design-and-acceptance) — **0/5 tasks complete** (T924–T928).
+[P673–P677](#p673p677-design-and-acceptance) — **1/5 tasks complete** (T924–T928).
 
 [P672](#p672--verify-the-softmax-input) — **1/1 tasks complete** (T923).
 
@@ -6504,9 +6504,9 @@ only. Keep public evidence, protocols and downstream cards separate.
 
 ## P673 — Measure low precision export handoffs
 
-**Progress** — **0/1 engine tasks complete** (T924). **P0**
+**Progress** — **1/1 engine tasks complete** (T924). **P0**
 
-- [ ] **T924** *(TODO)* T923. Replay both BF16 and FP16 paths. Check native probabilities, logits and cache outputs against FP64, including cache identity, dtype, missing evidence and malformed lengths. Collect calibration errors.
+- [x] **T924** *(DONE)* T923. Replay both BF16 and FP16 paths. Check native probabilities, logits and cache outputs against FP64, including cache identity, dtype, missing evidence and malformed lengths. Collect calibration errors. — Both builds passed 30 tests and matched all 504 calibration measurements. [T924](calibration/verification.md#t924-results).
 
 ## P674 — Inspect the live SDPA call
 

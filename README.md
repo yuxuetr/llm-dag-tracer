@@ -1817,12 +1817,15 @@ use separate bounds for normalized Q/K.
 
 For [four unpadded grouped fixtures](calibration/verification.md#t949-results)
 and [seven MLA fixtures](calibration/verification.md#t952-results),
-a separate test replays each graph with a single hidden key and
-checks both layers. After native cache handoff, the
-[position checks](calibration/verification.md#t958-results) advance
-each batch row independently. Only the selected row's current query
-and key may change among the observed Q/K tokens. These structural
-tests keep modified inputs outside the numerical calibration.
+a separate test replays each graph with a single hidden key.
+The [padded checks](calibration/verification.md#t961-results)
+toggle each historical key with a later valid query in its row.
+Both layers must respect their own windows. The
+[position checks](calibration/verification.md#t962-results)
+move each batch row independently on all 112 decode graphs.
+Only the selected row's current query and key may change among
+the observed Q/K tokens. These structural tests use seed 721 and
+keep modified inputs outside the numerical calibration.
 
 For MLA, the tests separate unrotated and rotary features in Q and K. They check both
 expanded operands and [exact retention](calibration/verification.md#t932-results)

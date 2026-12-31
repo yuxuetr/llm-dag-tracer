@@ -30863,3 +30863,26 @@ Each build passed 56 position cases on 112 decode graphs. All
 176 swapped or constant row checks on the 44 equal-position
 graphs. Each restored program passed both row checks. The
 interventions check input dependence only.
+
+### T963 results
+
+Run the [T957 commands](#t957-results) in both offline environments
+and reconcile by full test ID against a new collection including
+`--with-generation`. The separate mask and position selection at
+[T960](#t960-results) now covers 56 mask cases and 56 position
+cases. Each build passed 1,322 attention tests, 1,148 adjacent
+tests and 3,438 other tests. All 5,908 distinct IDs passed including
+the isolated Gloo loopback test. There were 18 reviewed warnings.
+Both builds passed full Pyright and 93 Rust tests with the existing
+macOS SDK discovery warnings. Ruff passed on 122 files.
+
+The 74 FP32 requests and 336 reduced precision requests reproduced
+the T919 and T957 reports byte for byte for each build. All 16
+T914, T919 and T957 digests matched. See [T959](#t959-results)
+for the public evidence gaps. No protocol or public field changed.
+
+At 9e39d87 repeat the T949 and T952 interventions with a second
+edit in place. Swap the batch rows of column -3 before the mask
+reaches its consumers. All 110 unpadded graphs still passed on
+both builds. Editing only column -2 in the test leaves both
+values at -3 identical, even within Mistral's three-slot window.

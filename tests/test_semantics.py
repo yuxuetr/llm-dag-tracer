@@ -1997,6 +1997,35 @@ def test_mla_yarn_amplitude(family):
 
 
 @pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3", "mistral"])
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+def test_dense_score_scale(family, mode):
+  import torch
+  from attention_numerics import config
+  from transformers import AutoModelForCausalLM
+
+  from llm_dag_tracer import verify
+
+  cfg = config(family)
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(cfg)
+  ir = extract_graph(
+    cfg, seq_len=4, mode=mode, batch_size=2, cache_len=3, fold_layers=False, enrich=False
+  )
+  assert verify.attention_geometry(model, ir) == "gqa"
+  _, last = (n for n in ir.nodes if n.op == "aten.scaled_dot_product_attention.default")
+  attn = model.model.layers[1].self_attn
+  original = attn.scaling
+  assert original == (12 if family == "qwen2" else 16) ** -0.5
+  attn.scaling *= 2
+  last.attrs["scale"] = str(attn.scaling)
+  with pytest.raises(ValueError, match="layer 1: wrong SDPA scale"):
+    verify.attention_geometry(model, ir)
+  attn.scaling = original
+  last.attrs["scale"] = str(original)
+  assert verify.attention_geometry(model, ir) == "gqa"
+
+
+@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3", "mistral"])
 def test_rotary_decode_position_boundary(family):
   import torch
   from transformers import AutoConfig, AutoModelForCausalLM

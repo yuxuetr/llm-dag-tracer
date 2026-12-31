@@ -4983,6 +4983,8 @@ def attention_geometry(model, graph: GraphIR) -> str | None:
           raise ValueError(f"layer {i}: wrong {key}")
     elif attn.head_dim != width:
       raise ValueError(f"layer {i}: wrong head_dim")
+    elif family in DENSE_ROTARY_FAMILIES and getattr(attn, "scaling", None) != width**-0.5:
+      raise ValueError(f"layer {i}: wrong SDPA scale")
     actual = {k: tuple(p.shape) for k, p in attn.named_parameters()}
     if actual != shapes:
       mismatch = next(

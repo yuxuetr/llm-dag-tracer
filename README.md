@@ -232,7 +232,12 @@ consuming newly generated graphs, since older readers reject unknown fields.
 
 Nested declarations include the component path, for example
 `declared:vision_config.depth`. Encoder and decoder position limits refer to
-their own sequences. For MLA, `model.head_dim` describes the complete query
+their own sequences. For Llama, Qwen2, Qwen3 and Mistral, the
+[attention geometry check](calibration/verification.md#t971-results)
+requires each layer's score scale to equal the inverse square root
+of the head width, even when the graph and model agree.
+
+For MLA, `model.head_dim` describes the complete query
 projection per head. DeepSeek-V3 uses 128 non-rotary and 64 rotary dimensions.
 The [DeepSeek MLA check](calibration/verification.md#t966-results)
 derives the attention score scale from this full width and the YaRN

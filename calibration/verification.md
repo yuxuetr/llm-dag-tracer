@@ -31133,3 +31133,56 @@ scale and its SDPA attribute together. All eight geometry checks
 still returned GQA. The same edits on V2 and V3 now failed.
 The separate [T914](#t914-results) live checks already compare
 the four grouped families against the query width.
+
+### T971 results
+
+Reproduce the [T970 control](#t970-results) with
+`python tests/check_warnings.py -q tests/test_semantics.py -k dense_score_scale`.
+Both builds initially missed all eight shared scale edits.
+All now fail at layer 1 and pass after restoration. Use the
+existing four dense rotary families. The synthetic Qwen2 width
+is 12. Llama, Qwen3 and Mistral use 16. The custom Granite
+multiplier remains independent. The 40 focused cases include
+Granite, [T966](#t966-results) and the original projection tests.
+
+Repeat the T966 pin and digest checks for the [T914 dense
+pairs](#t914-results). Require every layer and every SDPA
+representative to have the inverse square root of the configured
+head width as its scale. Double all native and exported scales
+together, then restore them. Both builds produced these counts.
+
+| Family | Pins | Original layers | Rejected graphs | Restored graphs |
+| --- | ---: | ---: | ---: | ---: |
+| Llama | 6 | 158 | 12 | 12 |
+| Qwen2 | 8 | 340 | 16 | 16 |
+| Qwen3 | 5 | 196 | 10 | 10 |
+| Mistral | 3 | 112 | 6 | 6 |
+| Total | 22 | 806 | 44 | 44 |
+
+Rebuild the native matrix as in [T970](#t970-results). Both
+builds again matched the saved T914 native files byte for byte.
+Rerun `test_generative_cohort.py` and `test_semantics.py` in
+full. All 809 tests passed. Replace those two files' results
+in the T970 ledger and compare with a fresh collection.
+All 5,964 Python test IDs passed per build. Both full Pyright
+runs and repository Ruff passed. The 93 Rust results and
+unchanged numerical comparisons are from T970.
+
+#### Priorities after T971
+
+1. Separate the two YaRN coefficients in an additional synthetic
+   control. They coincide on the five pinned DeepSeek releases.
+   Perturb only one coefficient at a time and distinguish the
+   rotary amplitude from the gain on the full Q/K score.
+2. Extend the live phase checks to the Llama 3 interpolation
+   band. For the pinned DeepSeek-R1-Distill-Llama-8B config,
+   width 128 gives 64 pairs. Count cycles over 8192 positions
+   at base 500000. Above four cycles, 29 frequencies stay
+   unchanged. Below one, 29 are divided by eight. The other
+   six at indices 29 through 34 interpolate. On both builds
+   the independent grid matched the local FP32 rotary module
+   at relative tolerance 1e-6 and matched exactly after BF16
+   and FP16 casts. This checks a frequency table only.
+3. Keep the [476 open fields](#t970-results) separate. Recheck
+   missing headers on new pins and opaque costs with new
+   independent measurements.

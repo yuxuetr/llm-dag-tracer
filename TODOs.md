@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P740–P744](#p740p744-design-and-acceptance) — **4/5 tasks complete** (T991–T995).
+[P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
 [P745](#p745--check-the-mla-latent-input-before-projection) — **1/1 tasks complete** (T996, before T995).
 
@@ -7383,9 +7383,9 @@ field counts only with new independent release evidence.
 
 ## P744 — Reconcile regression and model coverage
 
-**Progress** — **0/1 engine tasks complete** (T995). **P1**
+**Progress** — **1/1 engine tasks complete** (T995). **P1**
 
-- [ ] **T995** *(TODO)* T994. Recheck both builds with fresh test IDs including OCR and SVG, reproduce the numerical and public baselines, and record remaining gaps and reproducible next steps.
+- [x] **T995** *(DONE)* T994. Recheck both builds with fresh test IDs including OCR and SVG, reproduce the numerical and public baselines, and record remaining gaps and reproducible next steps. — Both builds passed 6,699 Python and 93 Rust tests. T914, T919 and T957 matched. [T995](calibration/verification.md#t995-results).
 
 
 ## P745 — Check the MLA latent input before projection

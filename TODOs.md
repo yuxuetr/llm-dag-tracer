@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P746–P750](#p746p750-design-and-acceptance) — **4/5 tasks complete** (T997–T1001).
+[P746–P750](#p746p750-design-and-acceptance) — **5/5 tasks complete** (T997–T1001).
 
 [P740–P744](#p740p744-design-and-acceptance) — **5/5 tasks complete** (T991–T995).
 
@@ -7466,6 +7466,6 @@ Recheck public evidence if a digest or native result changes.
 
 ## P750 — Reconcile evidence and regression
 
-**Progress** — **0/1 engine tasks complete** (T1001). **P1**
+**Progress** — **1/1 engine tasks complete** (T1001). **P1**
 
-- [ ] **T1001** *(TODO)* T1000. Reconcile fresh test IDs on both builds, check numerical baselines and native public coverage, document limitations and prioritize the next reproducible gap.
+- [x] **T1001** *(DONE)* T1000. Reconcile fresh test IDs on both builds, check numerical baselines and native public coverage, document limitations and prioritize the next reproducible gap. — Both builds passed 6,861 Python and 93 Rust tests. T914, T919 and T957 matched. [T1001](calibration/verification.md#t1001-results).

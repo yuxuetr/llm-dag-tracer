@@ -847,26 +847,43 @@ def test_yarn_wide_decoder(pinned_yarn, monkeypatch):
   assert run() == clean
 
 
-def check_wide_errors(dtype: torch.dtype, errors: dict) -> None:
-  # T1006. Absolute and relative L2 maxima in input epsilon units.
-  limits: dict[str, tuple[float, float]] = {"logits": (1, 2)}
+def check_wide_errors(dtype: torch.dtype, errors: dict, *, export=False) -> None:
+  # T1006 and T1011. Absolute and relative L2 maxima in input epsilon units.
+  if dtype not in (torch.bfloat16, torch.float16):
+    raise ValueError("uncalibrated wide MLA precision")
+  half = dtype == torch.float16
+  limits: dict[str, tuple[float, float]] = {"logits": (1, 4 if export and half else 2)}
   for i in range(2):
+    if export:
+      limits[f"present_kv_latent_{i}"] = (8, 2)
+      limits[f"present_k_rope_{i}"] = (1, 2)
+      for role in ("query_nope", "query_rope", "key_nope", "key_rope", "value"):
+        limits[f"sdpa_{i}.{role}"] = (1, 2)
+      limits[f"sdpa_{i}.context"] = (0.5, 4)
+      limits[f"sdpa_{i}.scores"] = (0.25 if half else 0.125, 4)
+      limits[f"sdpa_{i}.scores_vs_eager"] = (0.125, 2)
+      continue
     limits[f"kv_latent_{i}"] = (8, 2)
     limits[f"score_{i}"] = (0.125, 2)
     limits[f"probabilities_{i}"] = (0.5, 0.5)
     for role in ("k_rope", "query", "expanded_key", "expanded_value"):
       limits[f"{role}_{i}"] = (1, 2)
   stages = ("prefill", "decode.1", "decode.2", "decode.3", "decode.4")
-  if errors.keys() != {f"{stage}.{name}" for stage in stages for name in limits}:
+  if export:
+    stages = stages[-2:]
+  required = {f"{stage}.{name}": bound for stage in stages for name, bound in limits.items()}
+  if errors.keys() != required.keys():
     raise ValueError("incomplete wide MLA fields")
   for field, row in errors.items():
+    product = field.endswith((".scores", ".scores_vs_eager"))
     if (
-      row.keys() != {"device", "dtype", "absolute", "relative"}
+      not isinstance(row, dict)
+      or row.keys() != {"device", "dtype", "absolute", "relative"}
       or row["device"] != "cpu"
-      or row["dtype"] != str(dtype)
+      or row["dtype"] != str(torch.float64 if product else dtype)
     ):
       raise ValueError(f"{field}: invalid measurement")
-    absolute, relative = limits[field.rsplit(".", 1)[1]]
+    absolute, relative = required[field]
     for key, limit in (("absolute", absolute), ("relative", relative)):
       value = row[key]
       if type(value) is not float or not 0 <= value <= limit * torch.finfo(dtype).eps:
@@ -1084,3 +1101,51 @@ def test_yarn_wide_export(pinned_yarn, monkeypatch):
     with pytest.raises(NumericalConflict, match="decode.4.sdpa_1.scores_vs_eager"):
       replay()
   assert replay() == clean
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V2", "V3"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(783, 789))
+def test_yarn_wide_export_precision(pinned_yarn, dtype, cast, seed):
+  errors = wide_measurements(*wide_decoder(pinned_yarn, seed, dtype, cast), export=True)
+  check_wide_errors(dtype, errors, export=True)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_yarn_wide_export_limits(pinned_yarn, dtype):
+  errors = wide_measurements(*wide_decoder(pinned_yarn, 783, dtype, True), export=True)
+  check_wide_errors(dtype, errors, export=True)
+  for field, row in errors.items():
+    missing = errors.copy()
+    del missing[field]
+    with pytest.raises(ValueError, match="fields"):
+      check_wide_errors(dtype, missing, export=True)
+    for key, value in (("device", "meta"), ("dtype", "torch.float32"), ("extra", 0)):
+      with pytest.raises(ValueError, match=field):
+        check_wide_errors(dtype, {**errors, field: {**row, key: value}}, export=True)
+    for metric in ("absolute", "relative"):
+      for bad in (None, False, -1.0, math.inf, math.nan, 1.0):
+        with pytest.raises(ValueError, match=f"{field}.{metric}"):
+          check_wide_errors(dtype, {**errors, field: {**row, metric: bad}}, export=True)
+  half = dtype == torch.float16
+  for name, absolute, relative in (
+    ("sdpa_1.scores", 0.25 if half else 0.125, 4),
+    ("sdpa_1.scores_vs_eager", 0.125, 2),
+    ("sdpa_0.context", 0.5, 4),
+    ("logits", 1, 4 if half else 2),
+  ):
+    field = f"decode.4.{name}"
+    for metric, limit in (("absolute", absolute), ("relative", relative)):
+      edge = limit * torch.finfo(dtype).eps
+      modified = {**errors, field: {**errors[field], metric: edge}}
+      check_wide_errors(dtype, modified, export=True)
+      modified[field][metric] = math.nextafter(edge, math.inf)
+      with pytest.raises(ValueError, match=f"{field}.{metric}"):
+        check_wide_errors(dtype, modified, export=True)
+  check_wide_errors(dtype, errors, export=True)
+
+
+def test_wide_export_uncalibrated():
+  with pytest.raises(ValueError, match="uncalibrated"):
+    check_wide_errors(torch.float32, {}, export=True)

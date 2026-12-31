@@ -1934,6 +1934,14 @@ prefix reconstruction. The [precision results](calibration/verification.md#t1006
 include the first BF16 miss and 48 fresh holdout requests.
 The limits apply to synthetic CPU inputs.
 
+The [full-width SDPA checks](calibration/verification.md#t1010-results)
+continue the same eight-token history through two exported decode
+steps. They reconstruct scores from the observed Q/K tensors and
+compare them with the FP64 prefix and the eager scores. The
+[export limits](calibration/verification.md#t1011-results) cover
+48 synthetic BF16 and FP16 requests, including 24 held out during
+calibration. Internal fused scores remain unobserved.
+
 The separate [V3.2 indexer check](calibration/verification.md#t1002-results)
 uses the released budget of 2048 and 2049 synthetic candidates.
 It verifies the cache, pre-selection scores and physical indices.

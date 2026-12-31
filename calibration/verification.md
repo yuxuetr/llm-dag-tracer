@@ -32772,3 +32772,38 @@ Drop a phase or SDPA call, remove the scale gain, corrupt a
 single latent read and swap eager score rows after the prefix
 comparison. Each fails at the intended stage. Restore and
 repeat the same request exactly.
+
+### T1011 results
+
+Use the T1010 command and pass `dtype` and `cast` to
+`wide_decoder`. The two limit tests initially failed at the
+missing export check. For each build run two families, two
+input precisions and two table paths on seeds 783–785.
+Apply [T946](#t946-results) separately to each role and
+precision. Freeze before seeds 786–788. Each pair below is
+maximum absolute error and maximum relative L2 error in
+input epsilon units. Use FP64 for the two reconstructed
+products, preserving their actual dtype in the measurements.
+
+| Input | Role | Calibration | Limits | Held out |
+| --- | --- | ---: | ---: | ---: |
+| BF16 | Q/K blocks, V, rotary cache | 0.49473, 0.95757 | 1, 2 | 0.43451, 0.86814 |
+| BF16 | context | 0.13705, 1.11653 | 0.5, 4 | 0.13887, 0.85252 |
+| BF16 | logits | 0.49940, 0.86876 | 1, 2 | 0.56702, 0.96492 |
+| BF16 | latent cache | 3.04778, 0.83140 | 8, 2 | 3.27021, 0.76411 |
+| BF16 | scores vs prefix | 0.06164, 1.16017 | 0.125, 4 | 0.05967, 1.46242 |
+| BF16 | scores vs eager | 0.03810, 0.81527 | 0.125, 2 | 0.04334, 0.95116 |
+| FP16 | Q/K blocks, V, rotary cache | 0.47392, 0.98211 | 1, 2 | 0.58521, 0.88503 |
+| FP16 | context | 0.14396, 1.05132 | 0.5, 4 | 0.15035, 0.89849 |
+| FP16 | logits | 0.42351, 1.00296 | 1, 4 | 0.43299, 0.88840 |
+| FP16 | latent cache | 2.72361, 0.80242 | 8, 2 | 3.22931, 0.83991 |
+| FP16 | scores vs prefix | 0.06762, 1.13932 | 0.25, 4 | 0.06005, 1.18941 |
+| FP16 | scores vs eager | 0.05243, 0.80357 | 0.125, 2 | 0.04677, 1.07365 |
+
+Both builds matched on all 2,016 measurements across 48
+requests. The 24 fresh requests passed without adjustment.
+Check all 42 required fields per request. Remove individual
+observations, change device or dtype, add keys, supply invalid
+metrics and cross selected inclusive limits by one float step.
+Use the T1006 limits separately for the eager suite. These
+measurements cover synthetic CPU decodes only.

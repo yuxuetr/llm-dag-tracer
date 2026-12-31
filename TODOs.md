@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P752–P756](#p752p756-design-and-acceptance) — **0/5 tasks complete** (T1003–T1007).
+
 [P751](#p751--check-the-v32-index-cutoff) — **1/1 tasks complete** (T1002).
 
 [P746–P750](#p746p750-design-and-acceptance) — **5/5 tasks complete** (T997–T1001).
@@ -7492,3 +7494,64 @@ the third-party kernel costs and checkpoint accuracy unknown.
 **Progress** — **1/1 engine tasks complete** (T1002). **P0**
 
 - [x] **T1002** *(DONE)* T1001. Reproduce the cutoff under both table paths, reject changed scores that preserve ranking, swapped physical IDs and missing observations. Verify restoration and reconcile the expanded suite. — Both builds passed all four cutoff cases and 6,865 unique Python tests. [T1002](calibration/verification.md#t1002-results).
+
+
+## P752–P756 design and acceptance
+
+Follow the [T1002 priorities](calibration/verification.md#priorities-after-t1002).
+At `711bede`, a compact rank is also a physical column in every
+full-budget YaRN example. Returning ranks directly would pass.
+Insert two pads between the contenders. Rank one must select
+column three and the last valid key must occupy column 2050.
+Compare a single compressed history update with chunked writes
+for identical valid keys. Use the existing synthetic filler to
+avoid a quadratic 2049-token prefill. Observe top-k inputs and
+outputs, then check physical selection and backend masks against
+an enumeration of valid columns. Include unavailable selections.
+
+Reduce only the rotating query component by powers of two.
+Check the gap against the sum of both score errors. Count a
+winner as stable only when separated. Allow either tied key
+once, require every leader and never sort tied scores into a
+reference order.
+
+The existing small decoder uses six static and eight rotary
+coordinates. Keep its T994 bounds intact. Exercise a separate
+small V2 and V3 dense decoder with 128 static and 64 rotary
+channels, real dynamic caches and synthetic weights. Compare
+both rows (adjacent and sparse positions) with an independent
+full-prefix FP64 reconstruction at rounded phase inputs.
+Measure the scaled score before masking, cached states,
+probabilities and logits. Calibrate on seeds 771–773 and freeze
+bounds before 774–776. Retain the scope of T914 unless new
+public evidence changes an individual field.
+
+## P752 — Verify padded V3.2 index selection
+
+**Progress** — **0/1 engine tasks complete** (T1003). **P0**
+
+- [ ] **T1003** *(TODO)* T1002. Verify compact cache, scores, ranks, physical IDs and eager and SDPA mask conversion through repeated counts and chunk boundaries. Reject missing observations, padding leakage and rank substitution.
+
+## P753 — Separate ties from stable index cutoffs
+
+**Progress** — **0/1 engine tasks complete** (T1004). **P0**
+
+- [ ] **T1004** *(TODO)* T1003. Compare a separated pair, a near tie and an exact tie at the 2048th slot. Verify the error budget, unique membership, tie alternatives, invalid selections and restoration.
+
+## P754 — Replay full-width MLA decoder scores
+
+**Progress** — **0/1 engine tasks complete** (T1005). **P0**
+
+- [ ] **T1005** *(TODO)* T1004. Observe native V2 and V3 scores for prefill, chunked continuation and single-token decode. Check the 192-channel scale, latent and rotary handoffs, full-prefix reference and isolated faults in FP32.
+
+## P755 — Calibrate full-width decoder precision
+
+**Progress** — **0/1 engine tasks complete** (T1006). **P1**
+
+- [ ] **T1006** *(TODO)* T1005. Freeze separate low-precision limits, exercise both table paths and disjoint seeds, reject incomplete, nonfinite and excessive measurements and report observed maxima.
+
+## P756 — Reconcile regressions and public evidence
+
+**Progress** — **0/1 engine tasks complete** (T1007). **P1**
+
+- [ ] **T1007** *(TODO)* T1006. Match fresh passing test IDs to both collections, recheck numerical baselines and public evidence, and document remaining limitations and the next reproducible gap.

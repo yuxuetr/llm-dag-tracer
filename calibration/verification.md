@@ -31742,3 +31742,23 @@ report results are from T983. The protocol is unchanged.
    or independently measured operation can resolve its own
    field. These synthetic controls contribute no additional
    verified public fields.
+
+### T985 results
+
+Run `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'llama3 or export_vs_reference or sdpa_precision_scope'`.
+Use Python 3.12.9, Torch 2.15.0 and Diffusers 0.43.0.
+The locked build uses Transformers 5.26.0. The source build
+uses 5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Both runs use offline CPU fixtures without checkpoint weights.
+
+Before materialization, both low-precision constructors
+declared a 64-element FP32 meta grid. Three substitutions
+were accepted on both builds. Removing the buffer failed
+inside export without identifying the missing evidence.
+Check presence, device, shape and dtype before replacing
+the table. The four edits now fail at `decode.3.rope` and
+all restorations pass. Verify a distinct copy of the live
+grid and rounded parameter dtypes for both construction
+paths on both dtypes. Each build passed 107 tests and
+focused Pyright. The ordinary low-precision report still
+rejects this uncalibrated fixture.

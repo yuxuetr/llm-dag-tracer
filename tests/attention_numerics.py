@@ -889,6 +889,41 @@ def check_sdpa_measurement(case: str, dtype: torch.dtype, field: str, row: float
     )
 
 
+def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: int):
+  prepared = prepare_meta_model(
+    config(case),
+    mode="decode" if stage != "prefill" else "prefill",
+    batch_size=batch,
+    seq_len=prefix,
+    cache_len=past,
+    fold_layers=False,
+    dtype_override=str(model.dtype).removeprefix("torch."),
+  )
+  # Preserve the selected model class and export backends, including batched MoE.
+  live = prepared.wrapper.get_submodule("m")
+  if not isinstance(live, PreTrainedModel) or type(live) is not type(model):
+    raise NumericalConflict(f"{stage}: wrong decoder class")
+  if live.config._attn_implementation != "sdpa":
+    raise ValueError(f"{stage}: unavailable SDPA decoder")
+  if case in ROUTED_MLA and live.config._experts_implementation != "batched_mm":
+    raise ValueError(f"{stage}: unavailable batched experts")
+  if case == "llama3_scaled":
+    # A later whole-model cast can legitimately change the replay grid.
+    grid = dict(live.named_buffers()).get("model.rotary_emb.inv_freq")
+    if grid is None:
+      raise ValueError(f"{stage}.rope: missing meta grid")
+    if not grid.is_meta or grid.dtype != torch.float32 or grid.shape != (64,):
+      raise NumericalConflict(f"{stage}.rope: wrong meta grid")
+  live.load_state_dict(deepcopy(model.state_dict()), assign=True)
+  for name, buffer in live.named_buffers():
+    if buffer.is_meta:
+      owner, _, attr = name.rpartition(".")
+      live.get_submodule(owner).register_buffer(
+        attr, model.get_buffer(name).clone(), persistent=False
+      )
+  return prepared
+
+
 @torch.no_grad()
 def check_export(
   case: str,
@@ -929,30 +964,7 @@ def check_export(
       weights, ids[:, :end], mask[:, :end], positions[:, :end], start, include_sdpa=low
     )
     states = cache_states(expected)
-    prepared = prepare_meta_model(
-      config(case),
-      mode="decode" if step else "prefill",
-      batch_size=ids.size(0),
-      seq_len=prefix,
-      cache_len=end - 1,
-      fold_layers=False,
-      dtype_override=str(dtype).removeprefix("torch."),
-    )
-    # Preserve the selected model class and export backends, including batched MoE.
-    live = prepared.wrapper.get_submodule("m")
-    if not isinstance(live, PreTrainedModel) or type(live) is not type(model):
-      raise NumericalConflict(f"{stage}: wrong decoder class")
-    if live.config._attn_implementation != "sdpa":
-      raise ValueError(f"{stage}: unavailable SDPA decoder")
-    if case in ROUTED_MLA and live.config._experts_implementation != "batched_mm":
-      raise ValueError(f"{stage}: unavailable batched experts")
-    live.load_state_dict(deepcopy(model.state_dict()), assign=True)
-    for name, buffer in live.named_buffers():
-      if buffer.is_meta:
-        owner, _, attr = name.rpartition(".")
-        live.get_submodule(owner).register_buffer(
-          attr, model.get_buffer(name).clone(), persistent=False
-        )
+    prepared = prepare_export(case, model, stage, ids.size(0), prefix, end - 1)
 
     inputs = {"input_ids": ids[:, start:end], "attention_mask": mask[:, :end]}
     targets = {}

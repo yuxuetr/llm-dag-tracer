@@ -3362,6 +3362,37 @@ def check_position_row(stage, case, baseline, current, row):
         raise NumericalConflict(f"{stage}.sdpa_{i}.{role}: wrong position row {row}")
 
 
+@pytest.mark.parametrize("fault", ["missing", "dtype", "shape", "early"])
+def test_llama3_meta_grid(fault, monkeypatch):
+  import attention_numerics as a
+
+  prepare = a.prepare_meta_model
+
+  def edit(*args, **kwargs):
+    prepared = prepare(*args, **kwargs)
+    rotary = prepared.wrapper.get_submodule("m.model.rotary_emb")
+    grid = rotary.get_buffer("inv_freq")
+    assert grid.is_meta and grid.dtype == torch.float32
+    rotary.register_buffer(
+      "inv_freq",
+      {
+        "missing": None,
+        "dtype": grid.half(),
+        "shape": grid[:-1],
+        "early": llama3_fp32_grid(),
+      }[fault],
+      persistent=False,
+    )
+    return prepared
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "prepare_meta_model", edit)
+    with pytest.raises(ValueError, match="decode.3.rope: .*meta grid") as error:
+      a.check_export("llama3_scaled", 3, (2, 3, 1, 1))
+    assert isinstance(error.value, NumericalConflict) == (fault != "missing")
+  assert len(a.check_export("llama3_scaled", 3, (2, 3, 1, 1))) == 31
+
+
 @pytest.mark.parametrize("offsets", [(0, 8183), (8188, 131062), (131062, 8183)])
 @torch.no_grad()
 def test_llama3_offset_exports(offsets, monkeypatch):
@@ -3418,7 +3449,7 @@ def test_llama3_offset_exports(offsets, monkeypatch):
 
 
 @torch.no_grad()
-def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
+def llama3_precision_fixture(seed, dtype, native):
   from copy import deepcopy
 
   import attention_numerics as a
@@ -3438,6 +3469,30 @@ def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
     )
   else:
     model.to(dtype)
+  grid = llama3_fp32_grid().to(torch.float32 if native else dtype)
+  table = model.model.rotary_emb.inv_freq
+  assert table.dtype == grid.dtype and torch.equal(table, grid)
+  return model, weights, ids, grid
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("native", [True, False], ids=["constructor", "cast"])
+def test_llama3_materialized_grid(dtype, native):
+  import attention_numerics as a
+
+  model, _, _, grid = llama3_precision_fixture(741, dtype, native)
+  prepared = a.prepare_export("llama3_scaled", model, "decode.3", 2, 3, 8)
+  actual = prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq")
+  assert actual.dtype == grid.dtype and torch.equal(actual, grid)
+  assert actual.data_ptr() != model.model.rotary_emb.inv_freq.data_ptr()
+  assert all(p.dtype == dtype for p in prepared.wrapper.parameters())
+
+
+@torch.no_grad()
+def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
+  import attention_numerics as a
+
+  model, weights, ids, grid = llama3_precision_fixture(seed, dtype, native)
   positions = torch.arange(offset, offset + 10).expand_as(ids)
 
   def run():
@@ -3446,10 +3501,6 @@ def llama3_offset_measurements(seed, offset, dtype, native, monkeypatch):
     )
 
   ideal, history = run()
-  # Only a whole-model cast rounds the frequency table before the FP32 product.
-  grid = llama3_fp32_grid().to(torch.float32 if native else dtype)
-  table = model.model.rotary_emb.inv_freq
-  assert table.dtype == grid.dtype and torch.equal(table, grid)
   with monkeypatch.context() as patch:
     observed = record_native_phases(model.model.rotary_emb, patch)
     use_llama3_phases(patch, grid.float())

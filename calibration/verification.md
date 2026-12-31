@@ -30585,3 +30585,22 @@ matched and all 37 selected tests passed on each build.
 | Grouped | 35 | 47 | 0 | 0 |
 | Dense MLA | 47 | 67 | 0 | 0 |
 | Routed MLA | 65 | 94 | 3 | 5 |
+
+### T954 results
+
+On the [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'sdpa_precision_metric or sdpa_precision_bounds or sdpa_precision_fields or sdpa_precision_output'`.
+The nine edited routing measurements and eight boundary cases
+failed before the change. An all-zero reference also triggered
+an assertion. All 42 selected tests now pass on each build.
+
+Require finite, nonnegative errors, measured device and dtype,
+and an exact zero marker for a completed expert comparison.
+A zero reference norm makes the relative error unavailable.
+Check each class of limits at equality, then advance each error
+separately by one floating point step toward positive infinity.
+The limits use the input dtype even for FP32 router values.
+On the T952 records all 17,544 pairs of bounds matched the previous
+rules. All 192 stage markers passed. The original edited Llama
+request now reports missing evidence for a dropped query or NaN
+and a conflict for an unexpected name.

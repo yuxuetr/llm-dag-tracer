@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
@@ -344,7 +345,7 @@ def compare_tokens(
   # The router operates in FP32 on rounded inputs. Keep the input dtype for limits.
   router = field.endswith((".router_logits_1", ".expert_weights_1"))
   measure(field, actual, target, torch.float32 if router else dtype)
-  return precision_error(actual, target)
+  return precision_error(actual, target, field)
 
 
 def observe_mixture(stack: ExitStack, block, tokens: Tensor, observed: dict[str, Tensor]):
@@ -782,6 +783,44 @@ def sdpa_fields(case: str, chunks: tuple[int, ...]) -> set[str]:
   return fields
 
 
+def sdpa_bounds(case: str, dtype: torch.dtype, field: str) -> tuple[float, float]:
+  """Return maximum absolute and relative L2 errors in the units of the observation."""
+  absolute, relative = SDPA_LIMITS[case][dtype]
+  if "kv_latent_" in field:
+    absolute, relative = 8, 2
+  elif case in ("qwen3", "qwen3_window") and field.endswith((".query", ".key", "key_0", "key_1")):
+    absolute, relative = (16 if dtype == torch.bfloat16 else 8), 2
+  elif field.endswith((".selected_1", ".shared_1", ".routed_1", ".moe_1")):
+    absolute = 1 / 32 if case == "moe_raw" and dtype == torch.float16 else 1 / 64
+    relative = 4
+  eps = torch.finfo(dtype).eps
+  return absolute * eps, relative * eps
+
+
+def check_sdpa_measurement(case: str, dtype: torch.dtype, field: str, row: float | dict):
+  if field.endswith(".expert_ids_1"):
+    # A zero marker represents an exact comparison at dispatch.
+    if type(row) is not float or not math.isfinite(row):
+      raise ValueError(f"{field}: unavailable exact comparison")
+    if row != 0.0:
+      raise NumericalConflict(f"{field}: expected exact expert IDs")
+    return
+  if not isinstance(row, dict) or row.keys() != {"absolute", "relative", "device", "dtype"}:
+    raise ValueError(f"{field}: malformed measurement")
+  for key in ("absolute", "relative"):
+    value = row[key]
+    if type(value) is not float or not math.isfinite(value) or value < 0:
+      raise ValueError(f"{field}: invalid {key} error")
+  router = field.endswith((".router_logits_1", ".expert_weights_1"))
+  if row["device"] != "cpu" or row["dtype"] != str(torch.float32 if router else dtype):
+    raise NumericalConflict(f"{field}: unexpected measurement device or dtype")
+  absolute, relative = sdpa_bounds(case, dtype, field)
+  if row["absolute"] > absolute or row["relative"] > relative:
+    raise NumericalConflict(
+      f"{field}: absolute error {row['absolute']:.6g}, relative L2 {row['relative']:.6g}"
+    )
+
+
 @torch.no_grad()
 def check_export(
   case: str,
@@ -892,26 +931,8 @@ def check_export(
       raise NumericalConflict(f"{min(extra)}: unexpected SDPA measurement")
     if missing := required - errors.keys():
       raise ValueError(f"{min(missing)}: missing SDPA measurement")
-    eps = torch.finfo(dtype).eps
-    limits = SDPA_LIMITS[case][dtype]
     for field, row in errors.items():
-      if field.endswith(".expert_ids_1"):
-        continue  # Already checked exactly at the dispatch boundary.
-      if "kv_latent_" in field:
-        absolute, relative = 8, 2
-      elif model.config.model_type == "qwen3" and field.endswith(
-        (".query", ".key", "key_0", "key_1")
-      ):
-        absolute, relative = (16 if dtype == torch.bfloat16 else 8), 2
-      elif field.endswith((".selected_1", ".shared_1", ".routed_1", ".moe_1")):
-        absolute = 1 / 32 if case == "moe_raw" and dtype == torch.float16 else 1 / 64
-        relative = 4
-      else:
-        absolute, relative = limits
-      if row["absolute"] > absolute * eps or row["relative"] > relative * eps:
-        raise NumericalConflict(
-          f"{field}: absolute error {row['absolute']:.6g}, relative L2 {row['relative']:.6g}"
-        )
+      check_sdpa_measurement(case, dtype, field, row)
   return errors
 
 
@@ -1045,15 +1066,17 @@ def mt5_stages(weights, ids, memory, logits, *, model=None, cache=False, program
   return rows
 
 
-def precision_error(value: Tensor, target: Tensor) -> dict:
+def precision_error(value: Tensor, target: Tensor, field: str = "precision") -> dict:
   assert value.shape == target.shape and target.dtype == torch.float64
   error = value.double() - target
-  assert torch.isfinite(error).all() and target.norm() > 0
+  norm = target.norm()
+  if not torch.isfinite(error).all() or not torch.isfinite(norm) or norm == 0:
+    raise ValueError(f"{field}: undefined relative L2 error")
   return {
     "device": str(value.device),
     "dtype": str(value.dtype),
     "absolute": error.abs().max().item(),
-    "relative": (error.norm() / target.norm()).item(),
+    "relative": (error.norm() / norm).item(),
   }
 
 

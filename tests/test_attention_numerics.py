@@ -3025,3 +3025,83 @@ def test_sdpa_precision_fields(case, source, field, replacement, monkeypatch):
   with pytest.raises(ValueError, match=replacement or field) as error:
     a.check_export(case, prefix, chunks, seed=717, dtype=torch.bfloat16)
   assert isinstance(error.value, NumericalConflict) == bool(replacement)
+
+
+@pytest.mark.parametrize(
+  "name,change,conflict",
+  [
+    ("absolute", float("nan"), False),
+    ("relative", float("inf"), False),
+    ("relative", -1.0, False),
+    ("absolute", False, False),
+    ("relative", None, False),
+    ("dtype", "torch.bfloat16", True),
+    ("device", "cuda", True),
+    ("expert_ids_1", False, False),
+    ("expert_ids_1", 1.0, True),
+  ],
+)
+def test_sdpa_precision_metric(name, change, conflict, monkeypatch):
+  import attention_numerics as a
+
+  original = a.ExportMixture.errors
+  field = "prefill." + ("expert_ids_1" if name == "expert_ids_1" else "router_logits_1")
+
+  def edit(self, stage, *args):
+    rows = original(self, stage, *args)
+    if stage == "prefill":
+      if name == "expert_ids_1":
+        rows[field] = change
+      elif change is None:
+        del rows[field][name]
+      else:
+        rows[field][name] = change
+    return rows
+
+  monkeypatch.setattr(a.ExportMixture, "errors", edit)
+  with pytest.raises(ValueError, match=field) as error:
+    a.check_export("moe", 7, seed=717, dtype=torch.bfloat16)
+  assert isinstance(error.value, NumericalConflict) == conflict
+
+
+@pytest.mark.parametrize(
+  "case,dtype,name,absolute,relative",
+  [
+    ("llama", torch.float16, "logits", 1, 2),
+    ("qwen3", torch.bfloat16, "sdpa_0.query", 16, 2),
+    ("qwen3_window", torch.float16, "present_key_1", 8, 2),
+    ("qwen3_window", torch.bfloat16, "sdpa_1.value", 2, 4),
+    ("mla_rank", torch.bfloat16, "present_kv_latent_0", 8, 2),
+    ("moe_raw", torch.float16, "selected_1", 1 / 32, 4),
+    ("moe", torch.float16, "routed_1", 1 / 64, 4),
+    ("moe", torch.bfloat16, "expert_weights_1", 1, 2),
+  ],
+)
+def test_sdpa_precision_bounds(case, dtype, name, absolute, relative):
+  import math
+
+  import attention_numerics as a
+
+  eps = torch.finfo(dtype).eps
+  field = f"decode.1.{name}"
+  observed = torch.float32 if name == "expert_weights_1" else dtype
+  row = {
+    "device": "cpu",
+    "dtype": str(observed),
+    "absolute": absolute * eps,
+    "relative": relative * eps,
+  }
+  a.check_sdpa_measurement(case, dtype, field, row)
+  for key in ("absolute", "relative"):
+    above = {**row, key: math.nextafter(row[key], math.inf)}
+    with pytest.raises(NumericalConflict, match=field):
+      a.check_sdpa_measurement(case, dtype, field, above)
+
+
+def test_sdpa_precision_metric_zero_reference():
+  from attention_numerics import compare_tokens
+
+  actual = torch.zeros(2, 1, 4, dtype=torch.float16)
+  with pytest.raises(ValueError, match="prefill.logits") as error:
+    compare_tokens("prefill.logits", actual, actual.double(), torch.ones(2, 1), actual.dtype)
+  assert not isinstance(error.value, NumericalConflict)

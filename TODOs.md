@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P863–P867](#p863p867-design-and-acceptance) — **4/5 tasks complete** (T1114–T1118).
+[P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
 
 
 [P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
@@ -8856,6 +8856,6 @@ weights or opaque kernel costs. Preserve the public protocols.
 
 ## P867 — Reconcile measurements
 
-**Progress** — **0/1 engine tasks complete** (T1118). **P1**
+**Progress** — **1/1 engine tasks complete** (T1118). **P1**
 
-- [ ] **T1118** *(TODO)* T1117. Reconcile both collections and pinned field counts, replay archived numerical evidence and prioritize further checks from the remaining gaps.
+- [x] **T1118** *(DONE)* T1117. Reconcile both collections and pinned field counts, replay archived numerical evidence and prioritize further checks from the remaining gaps. — Each build passed 7,655 Python and 93 Rust tests. All 410 profiles and the native rebuild matched. The synthetic FP8 probe found that an incomplete scale grid can preserve the full output shape. [T1118](calibration/verification.md#t1118-results).

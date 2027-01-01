@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P823–P827](#p823p827-design-and-acceptance) — **0/5 tasks complete** (T1074–T1078).
+[P823–P827](#p823p827-design-and-acceptance) — **1/5 tasks complete** (T1074–T1078).
 
 
 [P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
@@ -8374,9 +8374,9 @@ the attribution if any of the paired controls diverge.
 
 ## P823 — Observe the ambiguous gate
 
-**Progress** — **0/1 engine tasks complete** (T1074). **P0**
+**Progress** — **1/1 engine tasks complete** (T1074). **P0**
 
-- [ ] **T1074** *(TODO)* T1073. Check the live rankings, mask, bias, dispatch and strict rejection. Reproduce the three cutoff gaps with token and weight controls.
+- [x] **T1074** *(DONE)* T1073. Check the live rankings, mask, bias, dispatch and strict rejection. Reproduce the three cutoff gaps with token and weight controls. — Both builds isolated slot 25 in chunk 18. All three gaps matched and the live rank still failed strict validation. [T1074](calibration/verification.md#t1074-results).
 
 ## P824 — Isolate one warm-up assignment
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P808–P812](#p808p812-design-and-acceptance) — **1/5 tasks complete** (T1059–T1063).
+[P808–P812](#p808p812-design-and-acceptance) — **2/5 tasks complete** (T1059–T1063).
 
 
 [P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
@@ -8211,9 +8211,9 @@ archive comparisons disagree.
 
 ## P809 — Separate live projection inputs
 
-**Progress** — **0/1 engine tasks complete** (T1060). **P0**
+**Progress** — **1/1 engine tasks complete** (T1060). **P0**
 
-- [ ] **T1060** *(TODO)* T1059. Swap the query, head weights and current key in both directions. Verify the receiver, score deltas, selected columns and actual reads.
+- [x] **T1060** *(DONE)* T1059. Swap the query, head weights and current key in both directions. Verify the receiver, score deltas, selected columns and actual reads. — Both builds passed 32 substitutions and four controls. The current key affected only its own score. [T1060](calibration/verification.md#t1060-results).
 
 ## P810 — Isolate a stored index key
 

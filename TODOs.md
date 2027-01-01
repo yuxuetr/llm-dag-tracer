@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P853–P857](#p853p857-design-and-acceptance) — **0/5 tasks complete** (T1104–T1108).
+
+
 [P848–P852](#p848p852-design-and-acceptance) — **5/5 tasks complete** (T1099–T1103).
 
 
@@ -8689,3 +8692,57 @@ checkpoint or public field promotion follows from these probes.
 **Progress** — **1/1 engine tasks complete** (T1103). **P1**
 
 - [x] **T1103** *(DONE)* T1102. Reconcile both Python collections, Rust, archived numerical profiles, pinned configurations and native fields. Record limitations and rank the next checks from measured results. — Both builds passed 7,558 Python and 93 Rust tests. All replays matched. The near-cutoff probe changed three experts and stayed excluded. [T1103](calibration/verification.md#t1103-results).
+
+
+## P853–P857 design and acceptance
+
+The [T1103 measurements](calibration/verification.md#priorities-after-t1103)
+expose three gaps. The strict gate excludes ambiguous rows
+but gives no estimate of how much a changed selection matters.
+The published-width parent check covers a pair of rows only.
+A single row leaves five experts idle and can change FP32
+multipliers even when the final low-precision sum is identical.
+
+Reuse the two pinned V2 configurations and the existing offline
+synthetic operands. Keep the official full gate, preserve global
+softmax scores and compare original IDs across calls. For the
+FP32 cutoff cases, use isolated FP64 projections for the union
+of the two selections. Treat substitutions as diagnostics and
+keep strict exclusions. For FP16 and BF16, bind the parent and
+both branches to each call, then replay with one operand changed.
+Check both grouped products against counts in the local bank.
+Include missing evidence, single edits and restored controls.
+Allow platform differences in projection order. Exercise a
+forced switch and a hidden edit even on hosts whose batch
+shapes produce identical scores. Use locked and source builds.
+Avoid new runtime options, protocol changes and field promotions.
+
+## P853 — Separate expert selection and score effects
+
+**Progress** — **0/1 engine tasks complete** (T1104). **P0**
+
+- [ ] **T1104** *(TODO)* T1103. Replay the two V2 cutoff rows alone and in pairs. Check routed contributions against independent slot sums, separate selection from score effects and reject missing or misweighted experts. Preserve strict exclusions.
+
+## P854 — Check parent outputs across row counts
+
+**Progress** — **0/1 engine tasks complete** (T1105). **P0**
+
+- [ ] **T1105** *(TODO)* T1104. Verify each single-row parent call on the eleven-expert bank, then replay the pair using single-row FP32 multipliers. Check projections, reductions and the shared sum on all three implementations.
+
+## P855 — Check idle experts and grouped offsets
+
+**Progress** — **0/1 engine tasks complete** (T1106). **P0**
+
+- [ ] **T1106** *(TODO)* T1105. Compare the eleven-expert and compact six-expert banks per row. Check both grouped offsets including empty ranges. Reject missing products, shifted boundaries and incorrect remapping.
+
+## P856 — Detect hidden dispatch edits
+
+**Progress** — **0/1 engine tasks complete** (T1107). **P1**
+
+- [ ] **T1107** *(TODO)* T1106. Inject an FP32 multiplier edit at the live dispatch boundary. Require detection even if rounding hides the edit in the parent output. Confirm the original call after removing the edit.
+
+## P857 — Reconcile verification results
+
+**Progress** — **0/1 engine tasks complete** (T1108). **P1**
+
+- [ ] **T1108** *(TODO)* T1107. Reconcile both complete test collections, native fields, pinned configuration digests and numerical archives. Identify the next checks using measured gaps.

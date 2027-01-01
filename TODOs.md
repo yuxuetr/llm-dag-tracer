@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P818–P822](#p818p822-design-and-acceptance) — **1/5 tasks complete** (T1069–T1073).
+[P818–P822](#p818p822-design-and-acceptance) — **2/5 tasks complete** (T1069–T1073).
 
 
 [P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
@@ -8322,9 +8322,9 @@ the conclusions if operators, ordering or cast behavior change.
 
 ## P819 — Isolate routed channels
 
-**Progress** — **0/1 engine tasks complete** (T1070). **P0**
+**Progress** — **1/1 engine tasks complete** (T1070). **P0**
 
-- [ ] **T1070** *(TODO)* T1069. Replace only channel 9, 34 or 46 before the shared addition. Verify propagation and reject missing, repeated or shifted changes.
+- [x] **T1070** *(DONE)* T1069. Replace only channel 9, 34 or 46 before the shared addition. Verify propagation and reject missing, repeated or shifted changes. — Only channel 46 aligned all 74 differing query coordinates and 17 logits. The other two swaps left the sum unchanged on both builds. [T1070](calibration/verification.md#t1070-results).
 
 ## P820 — Bind expert operations
 

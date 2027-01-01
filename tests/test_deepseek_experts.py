@@ -67,9 +67,9 @@ def shared_projection(shared, rows):
   return (gate * gate.sigmoid() * up) @ shared.down_proj.weight.double().T
 
 
-def capture(block, x):
-  with ExpertProducts(tokens=6, slots=6, width=8, hidden=x.size(1)) as trace:
-    output = block(x.view(2, 3, -1))
+def capture(block, x, *, shape=(2, 3), slots=6):
+  with ExpertProducts(tokens=x.size(0), slots=slots, width=8, hidden=x.size(1)) as trace:
+    output = block(x.view(*shape, -1))
   return trace.calls, output
 
 
@@ -215,16 +215,15 @@ class SwapProduct(TorchFunctionMode):
     return self.replacement.view_as(out)
 
 
-@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
-@torch.no_grad()
-def test_v2_expert_fp16_cross(router_config):
-  block, x, ids, scales = sparse_case(router_config, torch.float16)
+def check_exchange(block, x, ids, scales, *, shape):
+  run = partial(capture, block, x, shape=shape, slots=ids.size(1))
+  block.config._experts_implementation = "batched_mm"
   _, expected = reference(block, x, ids, scales)
   shared = block.shared_experts(x)
   order = ids.flatten().sort().indices
-  batched, baseline = capture(block, x)
+  batched, baseline = run()
   block.config._experts_implementation = "grouped_mm"
-  grouped, _ = capture(block, x)
+  grouped, _ = run()
   for use_groups, source, dest, perm in (
     (False, grouped, batched, order.argsort()),
     (True, batched, grouped, order),
@@ -232,16 +231,25 @@ def test_v2_expert_fp16_cross(router_config):
     block.config._experts_implementation = "grouped_mm" if use_groups else "batched_mm"
     packed = source["packed"][perm]
     with SwapProduct("packed", dest["packed"], packed) as swap:
-      calls, output = capture(block, x)
+      calls, output = run()
     assert swap.hits == 1
     routed = check_products(block, x, ids, scales, calls, use_groups)
     torch.testing.assert_close(calls["down_input"], source["activated"][perm], rtol=0, atol=0)
-    check_block(output, routed, shared, expected)
+    check_block(output, routed, shared, expected, shape=shape)
     # A fixed down kernel cannot change a slot with identical operands.
     fixed = (calls["down_input"] == dest["down_input"]).all(1)
     assert torch.equal(calls["down"][fixed], dest["down"][fixed])
 
   block.config._experts_implementation = "batched_mm"
+  return batched, baseline, grouped
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_fp16_cross(router_config):
+  block, x, ids, scales = sparse_case(router_config, torch.float16)
+  batched, baseline, _ = check_exchange(block, x, ids, scales, shape=(2, 3))
+  shared = block.shared_experts(x)
   # Nudge gate or up by one FP16 step even on CPUs where both kernels agree.
   expert = 90 if router_config.num_experts == 160 else 20
   slot = (ids[0] == expert).nonzero().item()
@@ -264,16 +272,16 @@ def test_v2_expert_fp16_cross(router_config):
     capture(block, x)
 
 
-def midpoint(block, x, ids, calls, channel):
+def midpoint(block, x, ids, calls, channel, *, token=4, expert=126, distance=2**-27):
   # Locate by token and expert because topk(sorted=False) need not preserve slot order.
-  i = 4 * ids.size(1) + (ids[4] == 126).nonzero().item()
-  packed = (x[4].double() @ block.experts.gate_up_proj[126].double().T).bfloat16()
+  i = token * ids.size(1) + (ids[token] == expert).nonzero().item()
+  packed = (x[token].double() @ block.experts.gate_up_proj[expert].double().T).bfloat16()
   gate, up = packed.double().chunk(2)
   active = (gate * gate.sigmoid()).bfloat16() * up.bfloat16()
   if "down_input" not in calls:
     raise ValueError("missing down_input")
   torch.testing.assert_close(calls["down_input"][i], active, rtol=0, atol=0)
-  terms = active.float() * block.experts.down_proj[126, channel].float()
+  terms = active.float() * block.experts.down_proj[expert, channel].float()
   assert terms.shape == (8,)
   # Two explicit summation orders bound this example without assuming either kernel's order.
   zero = torch.zeros((), dtype=torch.float32)
@@ -281,7 +289,7 @@ def midpoint(block, x, ids, calls, channel):
   high = sum(terms.flip(0), zero).bfloat16()
   assert torch.nextafter(low, low.new_tensor(torch.inf)) == high, "adjacent midpoint values"
   middle = (low.double() + high.double()) / 2
-  assert middle - terms.double().sum() == 2**-27, "midpoint distance"
+  assert middle - terms.double().sum() == distance, "midpoint distance"
   return i, low.item(), high.item()
 
 
@@ -1608,3 +1616,63 @@ def test_v3_expert_wide_parent(v3_wide):
       if mode in outputs:
         assert not torch.equal(outputs[mode], output)
       outputs[mode] = output
+
+
+def check_fp16_cancellation(block):
+  # Freeze the two expert 53 inputs at seed 792, row 83. Only channel 4 differs.
+  inputs = torch.tensor([-1744896, -64896, -419584, -292096, 1551, -43936, 90496, -147584]) / 2**20
+  other = inputs.clone()
+  other[4] = 1553 / 2**20
+  weight = block.experts.down_proj[53, 2769].float()
+  even_first = [0, 2, 4, 6, 1, 3, 5, 7]
+  zero = torch.zeros((), dtype=torch.float32)
+  initial = sum((inputs * weight)[even_first], zero).half()
+  terms = other * weight
+  middle = sum(terms[even_first], zero).half()
+  restored = sum(terms, zero).half()
+  assert initial == restored == 0.42041015625
+  assert middle == 0.420166015625
+  boundary = (initial.double() + middle.double()) / 2
+  assert boundary - terms.double().sum() == 9 * 2**-30
+  assert sum(terms, zero).double() == boundary
+
+
+@pytest.mark.parametrize("seed,index", [(792, 83), (792, 199), (793, 169), (794, 120), (796, 210)])
+@torch.no_grad()
+def test_v3_expert_exchange(v3_block, seed, index):
+  block = v3_block
+  dtype = block.experts.down_proj.dtype
+  x, first, second = routing.bias_pair(block.config, seed, dtype)
+  row = x[index : index + 1]
+  for gate, _ in (first, second):
+    block.gate = gate
+    _, factors, ids = gate(row)
+    batched, _, grouped = check_exchange(block, row, ids, factors, shape=(1, 1))
+    if (seed, index) != (792, 83) or gate is not first[0]:
+      continue
+    if dtype == torch.float16:
+      check_fp16_cancellation(block)
+      continue
+    channel = 937
+    slot, low, high = midpoint(
+      block, row, ids, batched, channel, token=0, expert=208, distance=2**-24
+    )
+    assert (low, high) == (1.3515625, 1.359375)
+    for trace in (batched, grouped):
+      assert trace["selected"][0, slot, channel].item() in (low, high)
+    with pytest.raises(AssertionError, match="midpoint"):
+      midpoint(block, row, ids, batched, channel, token=0, expert=208, distance=2**-27)
+
+    block.config._experts_implementation = "batched_mm"
+    shared = block.shared_experts(row)
+    results = []
+    for endpoint in (low, high):
+      down = batched["down"].clone()
+      down[slot, channel] = endpoint
+      with SwapProduct("down", batched["down"], down) as swap:
+        replay, output = capture(block, row, shape=(1, 1), slots=8)
+      assert swap.hits == 1
+      routed = check_reduction(replay, down, factors)
+      torch.testing.assert_close(output[0], routed + shared, rtol=0, atol=0)
+      results.append(output)
+    assert (results[0] != results[1]).nonzero().tolist() == [[0, 0, channel]]

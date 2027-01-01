@@ -37371,3 +37371,35 @@ single-token parent calls per build. The 18 × 8 × 7,168 =
 projections from the same kernel in both builds. Each
 buffer replacement changed the parent. Neither slot order nor the
 number of rounded channel differences is prescribed.
+
+### T1116 results
+
+Run the T1114 command with
+`-k 'v3_expert_exchange or v2_expert_fp16_cross or v2_expert_bf16_midpoint or v2_expert_export'`.
+Both builds passed 22 tests. At width eight, exchange the
+packed V3.2 products in both directions for each of five
+rows, two bias types and two operand types. These 40
+interventions per build use the official parent. Match by
+expert, apply the destination permutation, and verify the
+actual activation, down projection, slot sum and shared
+addition. Every unchanged activation vector preserved its
+down vector on the fixed destination kernel.
+
+For one of the eight FP16 cancellations in T1113, use seed
+792, row 83, expert 53, down channel 2,769. Freeze the two
+eight-element activation inputs and take the down weights
+from the live block. Only activation 4 changes, from
+1,551 × 2⁻²⁰ to 1,553 × 2⁻²⁰. Accumulating even positions
+then odd positions in FP32 gives FP16 results 0.42041015625
+and 0.420166015625. On the second input the exact dot is
+9 × 2⁻³⁰ below 0.4202880859375. Increasing index order
+reaches the midpoint and restores 0.42041015625.
+
+For BF16 on the same row, locate expert 208 by ID. Rebuild
+the activation independently. In channel 937 the exact dot
+lies 2⁻²⁴ below the midpoint. Forward and reverse FP32 sums
+round to 1.3515625 and 1.359375. Reject the V2 distance
+2⁻²⁷. Injecting the endpoints into the batched parent
+changed only output channel 937 in both builds. The explicit
+orders demonstrate rounding sensitivity. Neither order is
+attributed to a kernel.

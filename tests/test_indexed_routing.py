@@ -1922,7 +1922,7 @@ class LiveIndex(TorchFunctionMode):
     for operand in (query, read, coeff, terms, scores):
       if operand.dtype != torch.float32 or not operand.isfinite().all():
         raise a.NumericalConflict("invalid FP32 index operand")
-    # Seed 789 ends at position 163839 with unit YaRN amplitude and half-split RoPE.
+    # Both prefixes end at position 163839 with unit YaRN amplitude and half-split RoPE.
     angle = (self.grid * 163839).repeat(2)
 
     def rotate(t):
@@ -1958,8 +1958,21 @@ class LiveIndex(TorchFunctionMode):
     compare("reduction", scores, products.sum(2), products.abs().sum(2), 64)
 
 
-def live_index_prefix(model):
-  ids, pos, mask, cache, history = indexed.released_history(model)
+class ContextCase(NamedTuple):
+  model_seed: int
+  token_seed: int
+  dropped: tuple[int, int]
+  groups: tuple[int, int]
+  experts: tuple[int, int, int]
+
+
+ORIGINAL_PREFIX = ContextCase(789, 789, (1712, 1963), (1, 2), (4, 5, 8))
+TOKEN_PREFIX = ContextCase(789, 791, (783, 372), (1, 3), (3, 4, 9))
+EXPERT_PREFIX = ContextCase(791, 791, (33, 1437), (1, 2), (3, 6, 8))
+
+
+def live_index_prefix(model, *, seed=789):
+  ids, pos, mask, cache, history = indexed.released_history(model, seed=seed)
   model(
     ids[:, 2047:2048],
     cache=cache,
@@ -1978,10 +1991,11 @@ class IndexRun(NamedTuple):
   columns: torch.Tensor
   support: torch.Tensor
   logits: torch.Tensor
+  route: dict[str, torch.Tensor]
 
 
-def live_index_step(model, cache, replacement=None):
-  ids, pos, mask = indexed.released_tokens(789)
+def live_index_step(model, cache, replacement=None, *, case=ORIGINAL_PREFIX):
+  ids, pos, mask = indexed.released_tokens(case.token_seed)
   history = indexed.read_states(cache)
   work = deepcopy(cache)
   with indexed.observe_index(model) as (scores, columns), LiveIndex(model, replacement) as trace:
@@ -1996,11 +2010,11 @@ def live_index_step(model, cache, replacement=None):
   states = indexed.read_states(work)
   work.check_chunk("native.2049", history, states, 1, 2)
   assert out.cache is work and len(scores) == len(columns) == len(out.attentions) == 2
-  return IndexRun(trace, scores[1], states, columns[1], out.attentions[1] > 0, out.logits)
+  return IndexRun(trace, scores[1], states, columns[1], out.attentions[1] > 0, out.logits, {})
 
 
-def export_index_step(model, cache, replacement=None):
-  ids, pos, mask = indexed.released_tokens(789)
+def export_index_step(model, cache, replacement=None, *, case=ORIGINAL_PREFIX):
+  ids, pos, mask = indexed.released_tokens(case.token_seed)
   history = indexed.read_states(cache)
   with LiveIndex(model, replacement) as trace:
     attention, results = indexed.replay_indexed(
@@ -2027,16 +2041,22 @@ def export_index_step(model, cache, replacement=None):
     torch.testing.assert_close(states[name][:, :-1], history[name], rtol=0, atol=0)
     torch.testing.assert_close(read, states[name].float(), rtol=0, atol=0)
   assert attention.mixture is not None and attention.mixture.layer == 0
-  expected = {"expert_ids_0": torch.tensor([[[4, 5, 8]]]), "logits": results["logits"]}
+  expected = {"expert_ids_0": torch.tensor([[case.experts]]), "logits": results["logits"]}
   route = attention.mixture.dispatch(
     "export.2049", model.model.layers[0].mlp, expected, mask, model.dtype
   )
-  check_context_route(route)
+  check_context_route(route, case)
   columns = attention.physical_columns("export.2049", 1, mask, budget=2048)
   support = attention.calls[1][0][3]
   assert support.shape == (1, 1, 1, 2049)
   return IndexRun(
-    trace, attention.scores[1], states, columns, support.expand(-1, 4, -1, -1), results["logits"]
+    trace,
+    attention.scores[1],
+    states,
+    columns,
+    support.expand(-1, 4, -1, -1),
+    results["logits"],
+    route,
   )
 
 
@@ -2046,7 +2066,7 @@ def export_index_step(model, cache, replacement=None):
 def test_joint_live_heads(pinned_yarn, dtype):
   _, model, _, _ = released_decoder(pinned_yarn, dtype, "parameters")
   cache = live_index_prefix(model)
-  trace, scores, states, columns, support, _ = live_index_step(model, cache)
+  trace, scores, states, columns, support, *_ = live_index_step(model, cache)
   keys = states["indexer_1"]
   trace.check(scores, keys)
   assert scores.argmin() == 1586 and scores[..., -1] > scores.min()
@@ -2073,7 +2093,7 @@ def test_joint_live_heads(pinned_yarn, dtype):
 
 
 def check_live_eviction(run: IndexRun, dropped: int):
-  trace, scores, states, columns, support, _ = run
+  trace, scores, states, columns, support, *_ = run
   trace.check(scores, states["indexer_1"])
   visible = torch.arange(2049)[None, None] != dropped
   if support.dtype != torch.bool or not torch.equal(
@@ -2117,7 +2137,7 @@ def test_joint_live_projections(pinned_yarn, dtype):
           replacement["k"] = other.trace.inputs["k"]
         run = live_index_step(model, cache, replacement)
         check_live_eviction(run, dropped)
-        trace, scores, states, _, _, _ = run
+        trace, scores, states, *_ = run
         for name, value in original.items():
           assert torch.equal(trace.original[name], value)
           assert torch.equal(trace.inputs[name], replacement.get(name, value))
@@ -2141,7 +2161,7 @@ def test_joint_live_projections(pinned_yarn, dtype):
 
 
 def check_past_key(baseline: IndexRun, run: IndexRun, source, slot: int):
-  trace, scores, states, _, _, _ = run
+  trace, scores, states, *_ = run
   if (scores != baseline.scores).nonzero().tolist() != [[0, 0, slot]]:
     raise a.NumericalConflict("wrong score slots")
   for name, value in baseline.trace.inputs.items():
@@ -2213,10 +2233,10 @@ def test_joint_live_past_key(pinned_yarn, dtype, export):
           check_past_key(baseline, run._replace(states=broken), source, slot)
 
 
-def context_prefix(pinned, dtype):
-  _, model, weights, _ = released_decoder(pinned, dtype, "parameters")
+def context_prefix(pinned, dtype, case=ORIGINAL_PREFIX):
+  _, model, weights, _ = released_decoder(pinned, dtype, "parameters", seed=case.model_seed)
   move_mixture_first(model, weights)
-  return model, live_index_prefix(model)
+  return model, live_index_prefix(model, seed=case.token_seed)
 
 
 class LiveContexts(TorchFunctionMode):
@@ -2274,32 +2294,35 @@ class LiveContexts(TorchFunctionMode):
     )
 
 
-def check_context_route(route):
-  for role, target in (("group_ids_0", [1, 2]), ("expert_ids_0", [4, 5, 8])):
-    if route[role].dtype != torch.long or route[role].tolist() != [[target]]:
+def check_context_route(route, case):
+  for role, target in (("group_ids_0", case.groups), ("expert_ids_0", case.experts)):
+    if role not in route:
+      raise ValueError(f"missing {role}")
+    if route[role].dtype != torch.long or route[role].tolist() != [[list(target)]]:
       raise a.NumericalConflict(f"wrong {role}")
 
 
-def context_step(model, cache, step, swap=None):
+def context_step(model, cache, step, swap=None, *, case=ORIGINAL_PREFIX):
   with LiveContexts(swap or {}) as trace:
     if step is live_index_step:
-      ids, _, mask = indexed.released_tokens(789)
+      ids, _, mask = indexed.released_tokens(case.token_seed)
       with native_route(
         "native.2049", model.model.layers[0].mlp, ids[:, -1:], mask[:, -1:].bool(), layer=0
       ) as route:
-        run = step(model, cache)
-      check_context_route(route)
+        run = step(model, cache, case=case)
+      check_context_route(route, case)
+      run = run._replace(route=route)
     else:
-      run = step(model, cache)
+      run = step(model, cache, case=case)
   return run, trace.calls
 
 
-def check_context_reads(model, run, step, calls, swap=None):
+def check_context_reads(model, run, step, calls, swap=None, *, case=ORIGINAL_PREFIX):
   if len(calls) != 2:
     raise ValueError("missing or repeated attention layer")
   gain = 1 + 0.1 * math.log(40)
   angle = model.model.rotary_emb.inv_freq * 163839
-  for i, (call, dropped) in enumerate(zip(calls, (1712, 1963), strict=True)):
+  for i, (call, dropped) in enumerate(zip(calls, case.dropped, strict=True)):
     attn = model.model.layers[i].self_attn
     fields = {
       "query_weight",
@@ -2651,6 +2674,43 @@ def test_joint_context_heads(pinned_yarn, dtype):
         compare_context_heads(left, broken, i)
     with pytest.raises(a.NumericalConflict, match="mask"):
       compare_context_heads(left, {**right, "mask": right["mask"].roll(1, -1)}, i)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("model_seed", [789, 791])
+@torch.no_grad()
+def test_joint_expert_seed(pinned_yarn, dtype, model_seed):
+  case = EXPERT_PREFIX if model_seed == 791 else TOKEN_PREFIX
+  model, cache = context_prefix(pinned_yarn, dtype, case)
+  native, source = context_step(model, cache, live_index_step, case=case)
+  check_context_reads(model, native, live_index_step, source, case=case)
+  check_live_eviction(native, case.dropped[1])
+  swap = {i: call["context"] for i, call in enumerate(source)}
+  for edit in (None, swap):
+    run, calls = context_step(model, cache, export_index_step, edit, case=case)
+    check_context_reads(model, run, export_index_step, calls, edit, case=case)
+    check_live_eviction(run, case.dropped[1])
+    assert torch.equal(native.support, run.support)
+    assert native.logits.argmax() == run.logits.argmax() == (104 if model_seed == 791 else 49)
+    assert native.logits.shape == run.logits.shape == (1, 1, 128)
+    assert native.logits.isfinite().all() and run.logits.isfinite().all()
+    if model_seed == 791:
+      half = dtype == torch.float16
+      assert (source[0]["context"] != calls[0]["context"]).sum() == (127 if half else 125)
+      assert (native.logits != run.logits).sum() == (
+        (17 if half else 0) if edit else (51 if half else 73)
+      )
+    elif edit:
+      assert torch.equal(native.logits, run.logits)
+    if edit:
+      for name in ("router_logits_0", "expert_weights_0", "shared_0"):
+        torch.testing.assert_close(native.route[name], run.route[name], rtol=0, atol=0)
+    other = TOKEN_PREFIX if model_seed == 791 else EXPERT_PREFIX
+    with pytest.raises(a.NumericalConflict, match="group_ids"):
+      check_context_route(run.route, other)
+    with pytest.raises(a.NumericalConflict, match="mask"):
+      check_context_reads(model, run, export_index_step, calls, edit, case=other)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

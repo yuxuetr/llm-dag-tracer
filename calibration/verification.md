@@ -35219,3 +35219,27 @@ expert operation first diverged.
    contributions in FP64. Locate the first differing operation
    at channels 9, 34 and 46. Keep local observations distinct
    from kernel work estimates and public verification grades.
+
+### T1069 results
+
+Repeat the [T1068 diagnostic](#t1068-results) with
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert_seed`.
+All four cases passed on both builds. Use the actual token seed
+for every native chunk and both decode inputs. Compare each
+read with the projected query, expanded cache, physical mask,
+YaRN scale and context consumed by the output projection.
+Check the second selector and the first block's dispatch on
+each run. Substituting the other case's expected groups or
+mask failed even on runs with matching greedy tokens.
+
+| Model seed | Token seed | Omitted keys | Groups | Sorted experts | Token | Unequal logits after both swaps, BF16 / FP16 |
+| ---: | ---: | --- | --- | --- | ---: | --- |
+| 789 | 791 | 783, 372 | 1, 3 | 3, 4, 9 | 49 | 0 / 0 |
+| 791 | 791 | 33, 1437 | 1, 2 | 3, 6, 8 | 104 | 0 / 17 |
+
+Export received the two eager contexts. The router logits,
+expert weights and shared branch then matched exactly in
+all four cases. For model seed 791 the untouched paths
+differed in 73 BF16 and 51 FP16 logits out of 128. These
+are local comparisons against the same native history.
+The [warm-up exclusion](#t1051-results) still applies.

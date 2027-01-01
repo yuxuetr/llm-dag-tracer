@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P828–P832](#p828p832-design-and-acceptance) — **1/5 tasks complete** (T1079–T1083).
+[P828–P832](#p828p832-design-and-acceptance) — **2/5 tasks complete** (T1079–T1083).
 
 
 [P823–P827](#p823p827-design-and-acceptance) — **5/5 tasks complete** (T1074–T1078).
@@ -8435,9 +8435,9 @@ costs unchanged. Revisit any discrepancy on its exact inputs.
 
 ## P829 — Separate operand rounding
 
-**Progress** — **0/1 engine tasks complete** (T1080). **P0**
+**Progress** — **1/1 engine tasks complete** (T1080). **P0**
 
-- [ ] **T1080** *(TODO)* T1079. Isolate input, weight and joint FP16 casts for V3.2. Check every changed group and expert ID and the original near-cutoff gap at row 148.
+- [x] **T1080** *(DONE)* T1079. Isolate input, weight and joint FP16 casts for V3.2. Check every changed group and expert ID and the original near-cutoff gap at row 148. — Only the input cast swapped groups at row 85. Only the weight cast swapped experts at row 148. The original expert gap was 1.15242e-6. [T1080](calibration/verification.md#t1080-results).
 
 ## P830 — Check additional seeds and cutoffs
 

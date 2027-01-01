@@ -1867,6 +1867,146 @@ def test_joint_eviction_heads(pinned_yarn, monkeypatch):
       compare_head_scores(scores, query, invalid, compact)
 
 
+class LiveIndex(TorchFunctionMode):
+  """Observe the last V3.2 query at the projection and FP32 scoring boundaries."""
+
+  def __init__(self, model):
+    super().__init__()
+    index = model.model.layers[1].self_attn.indexer
+    self.index = index
+    self.grid = model.model.rotary_emb.inv_freq
+    self.layers = {
+      "q": index.wq_b,
+      "w": getattr(index, "selector", index).weights_proj,
+      "k": index.wk,
+    }
+    self.inputs = {}
+    self.dots = []
+    self.reductions = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    if func is torch.nn.functional.linear:
+      for role, layer in self.layers.items():
+        if args[1] is layer.weight:
+          assert role not in self.inputs
+          self.inputs[role] = args[0].clone()
+    if func is torch.einsum and args[0] == "bqhd,bkd->bqhk":
+      self.dots.append((args[1].clone(), args[2].clone()))
+    if func is torch.matmul:
+      left, right = args
+      if left.shape == (1, 1, 64, 128):
+        self.dots.append((left.clone(), right.squeeze(1).transpose(-1, -2).clone()))
+      if left.shape == (1, 1, 1, 64):
+        self.reductions.append((left.clone(), right.clone()))
+    return func(*args, **(kwargs or {}))
+
+  def check(self, scores, keys):
+    if self.inputs.keys() != self.layers.keys() or len(self.dots) != 2 or len(self.reductions) != 2:
+      raise ValueError("missing or repeated index operands")
+    query, read = self.dots[1]
+    coeff, terms = self.reductions[1]
+    if any(t.dtype != torch.float32 for t in (query, read, coeff, terms, scores)):
+      raise a.NumericalConflict("index scoring precision")
+    # Seed 789 ends at position 163839 with unit YaRN amplitude and half-split RoPE.
+    angle = (self.grid * 163839).repeat(2)
+
+    def rotate(t):
+      x, rest = t.chunk(2, -1)
+      lo, hi = x.chunk(2, -1)
+      rotated = x * angle.cos().to(x) + torch.cat((-hi, lo), -1) * angle.sin().to(x)
+      return torch.cat((rotated, rest), -1).float()
+
+    projected = {role: layer(self.inputs[role]) for role, layer in self.layers.items()}
+    if not torch.equal(query, rotate(projected["q"].view(1, 1, 64, 128))):
+      raise a.NumericalConflict("index query")
+    if not torch.equal(coeff, projected["w"].float().unsqueeze(2) / 8):
+      raise a.NumericalConflict("index coefficients")
+    current = rotate(self.index.k_norm(projected["k"]))
+    if not torch.equal(read[:, -1:], current) or not torch.equal(read, keys.float()):
+      raise a.NumericalConflict("index key read")
+
+    # Bound each FP32 reduction locally. Cancellation makes a relative test on the sum unsafe.
+    def compare(name, actual, reference, magnitude, n):
+      u = torch.finfo(torch.float32).eps / 2
+      bound = magnitude * (n * u / (1 - n * u))
+      if (
+        actual.shape != reference.shape or not ((actual.double() - reference).abs() <= bound).all()
+      ):
+        raise a.NumericalConflict(f"index {name}")
+
+    q, k = query[0, 0].double(), read[0].double()
+    expected = (k @ q.T).T.clamp_min(0) / math.sqrt(128)
+    magnitude = (k.abs() @ q.abs().T).T / math.sqrt(128)
+    # 128 products accumulated, then a rounded scale and a multiplication.
+    compare("head terms", terms, expected[None, None], magnitude, 130)
+    products = terms.double() * coeff.double().transpose(-1, -2)
+    compare("reduction", scores, products.sum(2), products.abs().sum(2), 64)
+
+
+def live_index_prefix(model):
+  ids, pos, mask, cache, history = indexed.released_history(model)
+  model(
+    ids[:, 2047:2048],
+    cache=cache,
+    attention_mask=mask[:, :2048],
+    position_ids=pos[:, 2047:2048],
+    use_cache=True,
+  )
+  cache.check_chunk("prefix.2048", history, indexed.read_states(cache), 1, 2)
+  return cache
+
+
+def live_index_step(model, cache):
+  ids, pos, mask = indexed.released_tokens(789)
+  history = indexed.read_states(cache)
+  work = deepcopy(cache)
+  with indexed.observe_index(model) as (scores, columns), LiveIndex(model) as trace:
+    out = model(
+      ids[:, -1:],
+      cache=work,
+      attention_mask=mask,
+      position_ids=pos[:, -1:],
+      use_cache=True,
+      output_attentions=True,
+    )
+  states = indexed.read_states(work)
+  work.check_chunk("native.2049", history, states, 1, 2)
+  assert out.cache is work and len(scores) == len(columns) == len(out.attentions) == 2
+  return trace, scores[1], states, columns[1], out.attentions[1] > 0
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_live_heads(pinned_yarn, dtype):
+  _, model, _, _ = released_decoder(pinned_yarn, dtype, "parameters")
+  cache = live_index_prefix(model)
+  trace, scores, states, columns, support = live_index_step(model, cache)
+  keys = states["indexer_1"]
+  trace.check(scores, keys)
+  assert scores.argmin() == 1586 and scores[..., -1] > scores.min()
+  assert support[..., -1].all() and (columns == 2048).any()
+  damaged = scores.clone()
+  damaged[..., -1] += 1e-4
+  assert torch.equal(
+    scores.topk(2048).indices.sort().values, damaged.topk(2048).indices.sort().values
+  )
+  with pytest.raises(a.NumericalConflict, match="reduction"):
+    trace.check(damaged, keys)
+  with pytest.raises(a.NumericalConflict, match="key read"):
+    trace.check(scores, keys.roll(1, 1))
+  coefficients, heads = trace.reductions.pop()
+  with pytest.raises(ValueError, match="missing"):
+    trace.check(scores, keys)
+  trace.reductions.append((coefficients.roll(1, -1), heads))
+  with pytest.raises(a.NumericalConflict, match="coefficients"):
+    trace.check(scores, keys)
+  trace.reductions[-1] = (coefficients, heads)
+  heads[..., 0, -1] += 1e-3
+  with pytest.raises(a.NumericalConflict, match="head terms"):
+    trace.check(scores, keys)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

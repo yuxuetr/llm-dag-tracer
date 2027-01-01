@@ -34825,3 +34825,30 @@ all 2,049. The BF16 match to the FP64 winners leaves the
    neither. Both builds and both dtypes reproduced this probe.
    Require that only the edited score changes. Test the equivalent
    export input and check the retained state and actual reads.
+
+### T1059 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_live_heads`
+in both offline environments. Both parameter casts passed for
+seed 789, final MoE, position 163839. The last decode consumes
+a checked 2,048-token prefix. The observer records the query
+and compact keys at matmul (locked) or einsum (source) and both
+inputs to the FP32 weighted reduction. Reprojecting the three
+inputs with the live modules, half-split rotation and rounded
+angles reproduced the query, current key and coefficients exactly.
+All 2,049 promoted keys matched the state.
+
+For each of 131,136 head terms per request, recompute the dot
+product in FP64 with reversed operand order. Apply ReLU and
+divide by √128. Bound absolute error by the sum of absolute
+products divided by √128 times γ(130), allowing for 128 terms
+and the rounded scale and multiplication. For each score sum
+the 64 observed products in FP64 and use their absolute sum
+times γ(64). Here γ(n) = nu / (1 − nu) with u = 2⁻²⁴.
+These local checks start from already rounded inputs. They
+give no bound on upstream activations or expert decisions.
+
+Both dtypes omitted 1586. Adding 1e-4 to the last score left the
+selected set unchanged and failed the reduction check. A shifted
+key read, missing reduction, permuted coefficients and changed
+head term were also rejected.

@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P798–P802](#p798p802-design-and-acceptance) — **0/5 tasks complete** (T1049–T1053).
+
+
 [P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
 
 
@@ -8061,3 +8064,55 @@ valid score support and a complete set of unique in-range raw ranks,
 even for a masked query. Keep full-budget faults detectable.
 
 - [x] **T1048** *(DONE)* T1047. Replay both early BF16 seeds from a one-token prefix through length six. Check masked and underfilled rows, physical keys, live dispatch, six carried states and the first eviction. Reject damaged records and reconcile both offline suites. — Both builds passed 7,380 Python tests. Two five-step exports passed, with the eager and SDPA difference recorded separately. [T1048](calibration/verification.md#t1048-results).
+
+
+## P798–P802 design and acceptance
+
+The [T1048 probe](calibration/verification.md#priorities-after-t1048)
+found a BF16 expert change at row zero, query four. Before
+isolating the context, compare the actual inputs to both
+attention implementations on the same synthetic V3.2 model.
+Use the independent FP64 support, a fresh cache, seed 789 as a
+control and seed 854 as the changed case. Require complete,
+aligned observations. Substitute only one context and compare
+the projection, residual and routing with both untouched runs.
+
+The [T1047 probe](calibration/verification.md#longer-early-routing-probe)
+also found prefix differences and three exclusions with 2048
+keys. Reuse the same parameter-cast weights, moving the sparse
+MLP to layer zero in both copies. Compare all 32 prefix chunks
+to the full reference. Only run the eligible pairs through
+native and exported lengths 2048 and 2049. Check both physical
+selections, dispatch and all six states. Keep cutoff failures
+and prefix drift separate from local agreement. No new precision
+limits, production changes or public evidence upgrades.
+
+## P798 — Compare attention inputs
+
+**Progress** — **0/1 engine tasks complete** (T1049). **P0**
+
+- [ ] **T1049** *(TODO)* T1048. Check Q, K, V, scale, physical columns and mask at layer zero. Compare both backends with the reference support. Reject missing, shifted and malformed observations.
+
+## P799 — Isolate the attention context
+
+**Progress** — **0/1 engine tasks complete** (T1050). **P0**
+
+- [ ] **T1050** *(TODO)* T1049. Follow the context difference through projection, residual, gate and dispatch. Swap the affected context both ways and preserve all neighboring tokens. Check the stable seed and chunk controls.
+
+## P800 — Verify long early routing
+
+**Progress** — **0/1 engine tasks complete** (T1051). **P0**
+
+- [ ] **T1051** *(TODO)* T1050. Compare every prefix assignment for seeds 789–791 in BF16 and FP16. Identify live and reference ambiguities separately, pin the changed positions and test the comparison with damaged observations.
+
+## P801 — Replay long early exports
+
+**Progress** — **0/1 engine tasks complete** (T1052). **P0**
+
+- [ ] **T1052** *(TODO)* T1051. Verify both native and exported boundary steps on eligible prefixes. Check the schedule, cache handoff, evictions, route and injected faults without reusing three-key tolerances.
+
+## P802 — Reconcile numerical evidence
+
+**Progress** — **0/1 engine tasks complete** (T1053). **P1**
+
+- [ ] **T1053** *(TODO)* T1052. Run both offline suites, replay archived evidence, reconcile model coverage and document remaining gaps with reproducible next checks.

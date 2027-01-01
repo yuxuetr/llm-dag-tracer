@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P828–P832](#p828p832-design-and-acceptance) — **0/5 tasks complete** (T1079–T1083).
+[P828–P832](#p828p832-design-and-acceptance) — **1/5 tasks complete** (T1079–T1083).
 
 
 [P823–P827](#p823p827-design-and-acceptance) — **5/5 tasks complete** (T1074–T1078).
@@ -8429,9 +8429,9 @@ costs unchanged. Revisit any discrepancy on its exact inputs.
 
 ## P828 — Validate the full native routers
 
-**Progress** — **0/1 engine tasks complete** (T1079). **P0**
+**Progress** — **1/1 engine tasks complete** (T1079). **P0**
 
-- [ ] **T1079** *(TODO)* T1078. Bind the pinned declarations to the official gates and check FP32, FP16 and BF16 projections, FP32 bias, three rankings, masks and unbiased normalized slot weights against independent references.
+- [x] **T1079** *(DONE)* T1078. Bind the pinned declarations to the official gates and check FP32, FP16 and BF16 projections, FP32 bias, three rankings, masks and unbiased normalized slot weights against independent references. — Both builds passed nine native cases and the fault controls. BF16 changed four group sets and twelve expert sets on the shared seed. [T1079](calibration/verification.md#t1079-results).
 
 ## P829 — Separate operand rounding
 

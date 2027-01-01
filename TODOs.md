@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P853–P857](#p853p857-design-and-acceptance) — **1/5 tasks complete** (T1104–T1108).
+[P853–P857](#p853p857-design-and-acceptance) — **2/5 tasks complete** (T1104–T1108).
 
 
 [P848–P852](#p848p852-design-and-acceptance) — **5/5 tasks complete** (T1099–T1103).
@@ -8725,9 +8725,9 @@ Avoid new runtime options, protocol changes and field promotions.
 
 ## P854 — Check parent outputs across row counts
 
-**Progress** — **0/1 engine tasks complete** (T1105). **P0**
+**Progress** — **1/1 engine tasks complete** (T1105). **P0**
 
-- [ ] **T1105** *(TODO)* T1104. Verify each single-row parent call on the eleven-expert bank, then replay the pair using single-row FP32 multipliers. Check projections, reductions and the shared sum on all three implementations.
+- [x] **T1105** *(DONE)* T1104. Verify each single-row parent call on the eleven-expert bank, then replay the pair using single-row FP32 multipliers. Check projections, reductions and the shared sum on all three implementations. — Eight parent tests passed in both builds. Replaying single-row factors on fixed pair projections matched all 24 calls exactly. [T1105](calibration/verification.md#t1105-results).
 
 ## P855 — Check idle experts and grouped offsets
 

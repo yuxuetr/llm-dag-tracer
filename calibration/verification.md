@@ -35885,3 +35885,30 @@ operands and do not change any public model grade.
    paths. Keep V2-Lite's unused grouping fields separate
    from the observed greedy selection. Retain exclusions
    and add missing-ranking and wrong-normalization controls.
+
+### T1084 results
+
+Run `HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 python tests/check_warnings.py -q tests/test_deepseek_routing.py -k full_router`
+from the project root with each [T1083 environment](#t1083-results).
+Before extending the declaration check all eight new cases
+failed on the V3 model type assumption. Both pinned V2 configs
+declare `n_routed_experts` only. The resolved `num_experts`
+alias and native weight shapes matched 160 × 5,120 and
+64 × 2,048 respectively. Neither gate has a correction buffer.
+
+Use the [T1083 draws](#full-v2-and-v2-lite-diagnostic) at seed
+793 for each gate. All 256 rows were unambiguous per gate and
+precision. Both builds agreed with FP64 sorting on the same
+rounded operands. The FP32 logits were within 2e-5 absolute
+of FP64. Scaled slot weights matched the live global softmax
+exactly and FP64 log-sum-exp to 2e-5 relative. Relative to
+original FP64, V2 changed group and expert sets at row 30 in
+FP16. BF16 changed groups at 30 and 148 and experts at 7, 10,
+30 and 148. Lite changed experts only at 3 and 218 in BF16.
+
+The grouped reference sorts only the 60 eligible experts.
+It checks the official zero mask across all 160 candidates.
+Lite ranks all 64 directly despite the two grouping fields
+being one. Faults include missing and extra rankings, summed
+group scores, wrong group and expert IDs, negative infinity
+masking, reordered slots and renormalized weights.

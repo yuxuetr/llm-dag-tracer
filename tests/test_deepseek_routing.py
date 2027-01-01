@@ -11,6 +11,7 @@ import pytest
 import torch
 from checkpoint_cohort import unpack_pair
 from torch.overrides import TorchFunctionMode
+from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2TopkRouter
 from transformers.models.deepseek_v3 import modeling_deepseek_v3 as v3
 from transformers.models.deepseek_v32 import modeling_deepseek_v32 as v32
 
@@ -28,22 +29,38 @@ def single_thread():
 
 
 def check_declaration(name: str, raw: dict, cfg) -> None:
-  expected = {
-    "model_type": "deepseek_v32" if name == "V3.2" else "deepseek_v3",
-    "hidden_size": 7168,
-    "n_routed_experts": 256,
-    "n_group": 8,
-    "topk_group": 4,
-    "num_experts_per_tok": 8,
-    "scoring_func": "sigmoid",
-    "topk_method": "noaux_tc",
-    "norm_topk_prob": True,
-    "routed_scaling_factor": 2.5,
-  }
+  if name in ("V2", "V2-Lite"):
+    lite = name == "V2-Lite"
+    expected = {
+      "model_type": "deepseek_v2",
+      "hidden_size": 2048 if lite else 5120,
+      "n_routed_experts": 64 if lite else 160,
+      "n_group": 1 if lite else 8,
+      "topk_group": 1 if lite else 3,
+      "num_experts_per_tok": 6,
+      "scoring_func": "softmax",
+      "topk_method": "greedy" if lite else "group_limited_greedy",
+      "norm_topk_prob": False,
+      "routed_scaling_factor": 1.0 if lite else 16.0,
+    }
+    assert "num_experts" not in raw and cfg.num_experts == cfg.n_routed_experts
+  else:
+    assert cfg.num_local_experts == cfg.n_routed_experts
+    expected = {
+      "model_type": "deepseek_v32" if name == "V3.2" else "deepseek_v3",
+      "hidden_size": 7168,
+      "n_routed_experts": 256,
+      "n_group": 8,
+      "topk_group": 4,
+      "num_experts_per_tok": 8,
+      "scoring_func": "sigmoid",
+      "topk_method": "noaux_tc",
+      "norm_topk_prob": True,
+      "routed_scaling_factor": 2.5,
+    }
   for key, value in expected.items():
     assert raw[key] == getattr(cfg, key) == value, key
     assert type(raw[key]) is type(getattr(cfg, key)) is type(value), key
-  assert cfg.num_local_experts == cfg.n_routed_experts
 
 
 @pytest.fixture(scope="module")
@@ -343,3 +360,140 @@ def test_full_router_export_faults(router_config):
   graph.get_buffer("e_score_correction_bias")[0] += 0.01
   with pytest.raises(AssertionError, match="selection bias"):
     replay(router_config, gate, graph, x, trace.calls, eager)
+
+
+def v2_operands(cfg, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+  g = torch.Generator().manual_seed(seed)
+  weight = torch.randn(cfg.num_experts, cfg.hidden_size, generator=g) / math.sqrt(cfg.hidden_size)
+  return torch.randn(256, cfg.hidden_size, generator=g), weight
+
+
+def make_v2_gate(cfg, weight):
+  gate = DeepseekV2TopkRouter(cfg).eval()
+  assert gate.weight.shape == weight.shape == (gate.num_experts, gate.hidden_dim)
+  assert (gate.num_group, gate.topk_group, gate.top_k) == (cfg.n_group, cfg.topk_group, 6)
+  assert gate.topk_method == cfg.topk_method
+  assert gate.routed_scaling_factor == cfg.routed_scaling_factor
+  assert not list(gate.buffers())
+  gate.weight = torch.nn.Parameter(weight, requires_grad=False)
+  return gate
+
+
+def v2_selection(logits: torch.Tensor) -> tuple[Route, dict[str, torch.Tensor]]:
+  # Sort the eligible pool directly, independently of topk and the live zero mask.
+  scores = logits.softmax(-1)
+  gaps = {}
+  pool = torch.arange(scores.size(1)).expand_as(scores)
+  groups = pool[:, :0]
+  if scores.size(1) == 160:
+    strength = scores.view(-1, 8, 20).sort(-1).values[:, :, -1]
+    values, order = strength.sort(-1, descending=True)
+    gaps["group"] = values[:, 2] - values[:, 3]
+    groups = order[:, :3].sort(-1).values
+    pool = (groups.unsqueeze(-1) * 20 + torch.arange(20)).flatten(1)
+  else:
+    assert scores.size(1) == 64
+  values, order = scores.gather(1, pool).sort(-1, descending=True)
+  gaps["expert"] = values[:, 5] - values[:, 6]
+  experts = pool.gather(1, order[:, :6]).sort(-1).values
+  return Route(logits, groups, experts), gaps
+
+
+def check_v2(gate, x, calls, output):
+  logits, weights, ids = output
+  grouped = gate.topk_method == "group_limited_greedy"
+  if len(calls) != (2 if grouped else 1):
+    raise ValueError("V2 ranking count")
+  projection = torch.nn.functional.linear(x.float(), gate.weight.float())
+  torch.testing.assert_close(logits, projection, rtol=0, atol=0, msg="V2 projection")
+  route, gaps = v2_selection(logits)
+  scores = logits.softmax(-1)
+  candidates = scores
+  if grouped:
+    strength, winners = calls[0]
+    expected = scores.view(-1, 8, 20).amax(-1)
+    torch.testing.assert_close(strength, expected, rtol=0, atol=0, msg="group scores")
+    torch.testing.assert_close(
+      winners.sort(-1).values, route.groups, rtol=0, atol=0, msg="group IDs"
+    )
+    allowed = (torch.arange(160) // 20 == winners.unsqueeze(-1)).any(1)
+    candidates = torch.where(allowed, scores, 0.0)
+  actual, chosen = calls[-1]
+  torch.testing.assert_close(actual, candidates, rtol=0, atol=0, msg="candidate scores")
+  torch.testing.assert_close(
+    chosen.sort(-1).values, route.experts, rtol=0, atol=0, msg="expert IDs"
+  )
+  torch.testing.assert_close(ids, chosen, rtol=0, atol=0, msg="slot IDs")
+  expected = scores.gather(1, ids) * gate.routed_scaling_factor
+  torch.testing.assert_close(weights, expected, rtol=0, atol=0, msg="slot weights")
+  return route, gaps
+
+
+def compare_v2(original, rounded, live):
+  for path, (_, gaps) in zip(("original", "rounded", "live"), (original, rounded, live)):
+    for kind, gap in gaps.items():
+      ambiguous = (gap <= 1e-6).nonzero().flatten().tolist()
+      if ambiguous:
+        raise ValueError(f"ambiguous {path} {kind} cutoff at {ambiguous}")
+  target, observed = rounded[0], live[0]
+  torch.testing.assert_close(observed.logits.double(), target.logits, rtol=0, atol=2e-5)
+  assert changed(target, observed) == ([], [])
+  return changed(original[0], observed)
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_full_router_v2_native(router_config, dtype):
+  x, weight = v2_operands(router_config, 793)
+  gate = make_v2_gate(router_config, weight.to(dtype))
+  inputs = x.to(dtype)
+  with Rankings() as trace:
+    output = gate(inputs)
+  live = check_v2(gate, inputs, trace.calls, output)
+  original = v2_selection(x.double() @ weight.double().T)
+  rounded = v2_selection(inputs.double() @ gate.weight.double().T)
+  changes = compare_v2(original, rounded, live)
+  ref = rounded[0].logits
+  selected = (ref.gather(1, output[2]) - ref.logsumexp(-1, keepdim=True)).exp()
+  torch.testing.assert_close(
+    output[1].double(), selected * router_config.routed_scaling_factor, rtol=2e-5, atol=0
+  )
+  if gate.topk_method == "greedy":
+    assert changes == ([], [3, 218] if dtype == torch.bfloat16 else [])
+  elif dtype == torch.bfloat16:
+    assert changes == ([30, 148], [7, 10, 30, 148])
+  elif dtype == torch.float16:
+    assert changes == ([30], [30])
+  else:
+    assert changes == ([], [])
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+def test_full_router_v2_faults(router_config):
+  x, weight = v2_operands(router_config, 793)
+  gate = make_v2_gate(router_config, weight)
+  with Rankings() as trace:
+    output = gate(x)
+  logits, scales, ids = output
+  calls = trace.calls
+  check_v2(gate, x, calls, output)
+  for bad in (calls[:-1], [*calls, calls[-1]]):
+    with pytest.raises(ValueError, match="V2 ranking count"):
+      check_v2(gate, x, bad, output)
+  if gate.topk_method == "group_limited_greedy":
+    _, groups = calls[0]
+    with pytest.raises(AssertionError, match="group IDs"):
+      check_v2(gate, x, [(calls[0][0], groups.roll(1, 0)), calls[1]], output)
+    wrong = logits.softmax(-1).view(-1, 8, 20).sum(-1)
+    with pytest.raises(AssertionError, match="group scores"):
+      check_v2(gate, x, [(wrong, groups), calls[1]], output)
+    masked, _ = calls[-1]
+    with pytest.raises(AssertionError, match="candidate scores"):
+      check_v2(gate, x, [calls[0], (masked.masked_fill(masked == 0, -torch.inf), ids)], output)
+  with pytest.raises(AssertionError, match="expert IDs"):
+    check_v2(gate, x, [*calls[:-1], (calls[-1][0], ids.roll(1, 0))], output)
+  with pytest.raises(AssertionError, match="slot IDs"):
+    check_v2(gate, x, calls, (logits, scales, ids.roll(1, 1)))
+  normalized = scales / scales.sum(-1, keepdim=True) * gate.routed_scaling_factor
+  with pytest.raises(AssertionError, match="slot weights"):
+    check_v2(gate, x, calls, (logits, normalized, ids))

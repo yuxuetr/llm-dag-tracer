@@ -34752,3 +34752,76 @@ Changing the last score by 1e-6 preserved the eviction and
 failed the direct comparison. Missing, truncated, reordered
 and FP32 coefficients failed as well. These FP64 interventions
 do not measure the live BF16 kernel.
+
+### T1058 results
+
+Repeat the [T1053 offline checks](#t1053-results) with Python
+3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0. Compare Transformers
+5.26.0 with 5.28.0.dev0 at clean checkout
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. For each environment
+the set of unique passing IDs matched all 7,397 cases from
+`python tests/check_warnings.py --with-generation --collect-only -q`.
+The four added cases cover two forced prefixes and two selector
+checks. The two-rank Gloo case passed separately on loopback.
+The same 17 export assignment warnings and one legacy weight
+normalization warning remain. Both offline Rust CLI runs passed
+93 tests with the existing xcrun SDK diagnostics. Pyright passed
+on src and tests in both builds. Ruff passed format and lint
+checks on 125 files.
+
+All 16 digests matched. Both T919 FP32 replays (74 cases each),
+T957 SDPA precision replays (168 calibration and 168 holdout
+cases each) and T914 native rebuilds from archived graphs
+matched their respective files byte for byte. All 75 pinned
+config digests matched. Resolve 69 natively with remote code
+disabled. Their field counts are unchanged at 5,197 verified
+out of 5,673 applicable. The 476 remaining comprise 414 partial
+arithmetic fields, 36 unknown kernel costs, 15 missing header
+fields, five absent position limits, three DeepSeek index size
+conflicts, two RWKV logits mismatches and one SmolLM dtype
+mismatch. Across all 75 public releases 5,300 of 6,296 fields
+are verified. None passes every applicable field. The new
+synthetic checks leave the production tracer, public protocol
+and release grades unchanged.
+
+#### Native projection substitutions
+
+A diagnostic on both builds starts with `released_decoder` at
+seed 789 using the parameter policy. Run `released_history` and
+one more native step for each MLP order. Keep the two resulting
+length-2048 caches separate. At length 2049 record the inputs
+to layer one's indexer `wq_b`, `weights_proj` and `wk` with
+forward pre-hooks. Replay each combination on a fresh copy
+of the receiver cache. Replace only the listed inputs with
+their counterparts from the other order. Compare the minimum
+of the 2,049 live scores from `observe_index` with the omitted
+column and attention support.
+
+| Receiving order | Untouched | Current key | Query projection | Head weights | Query and weights | All three |
+| --- | --- | --- | --- | --- | --- | --- |
+| Final MoE | 1586 | 1586 | 1586 | 1586 | 1963 | 1963 |
+| Early MoE | 1963 | 1963 | 1423 | 1586 | 1423 | 1423 |
+
+Both BF16 and FP16 produced these omissions. On each receiver
+the unchanged input replay reproduced every score. A current-key
+swap changed one score. Each of the other substitutions changed
+all 2,049. The BF16 match to the FP64 winners leaves the
+[T1052 interval overlap](#t1052-results) in place.
+
+#### Priorities after T1058
+
+1. Make the native projection substitutions a regression. Compare
+   actual per-head inputs and reductions with an independent
+   calculation on the observed rounded operands. Challenge a
+   single changed score away from the cutoff. Keep these forced
+   paths separate from the untouched requests.
+2. Verify the interaction with stored keys. On the early receiver
+   above, replace just `cache.layers[1].compressed_states["indexer"]`
+   at position 1423, 1586 or 1963 with the matching final-MoE
+   vector. With only the query projection substituted, changing
+   1423 alone shifted the eviction from 1423 to 1586. Changing
+   1586 alone did not. With both query projection and head weights
+   substituted, either change sufficed. Changing 1963 alone did
+   neither. Both builds and both dtypes reproduced this probe.
+   Require that only the edited score changes. Test the equivalent
+   export input and check the retained state and actual reads.

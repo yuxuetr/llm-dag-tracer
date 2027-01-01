@@ -2039,6 +2039,13 @@ ambiguous cutoffs. The other three changed experts at 25 of
 6,141 positions. All 24 [boundary key sets](calibration/verification.md#t1052-results)
 and 12 routing decisions matched FP64. At seed 789, BF16 score
 intervals overlapped at the first eviction on both paths.
+[Forcing one expert set](calibration/verification.md#t1055-results)
+at seed 791 changed a single position in three layer-one cache
+tensors. Both backends kept that change in memory. Its effect on
+logits disappeared when attention omitted the modified column.
+For seed 789 the [FP64 selector checks](calibration/verification.md#t1057-results)
+separate the query projection, per-head coefficients and keys.
+They compare all 2,049 scores even when the selected columns agree.
 These synthetic checks establish no whole-request precision bound.
 
 For [routed exports](calibration/verification.md#t939-results), the tests

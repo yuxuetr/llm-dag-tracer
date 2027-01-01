@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P818–P822](#p818p822-design-and-acceptance) — **4/5 tasks complete** (T1069–T1073).
+[P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
 
 
 [P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
@@ -8340,6 +8340,6 @@ the conclusions if operators, ordering or cast behavior change.
 
 ## P822 — Reconcile offline evidence
 
-**Progress** — **0/1 engine tasks complete** (T1073). **P1**
+**Progress** — **1/1 engine tasks complete** (T1073). **P1**
 
-- [ ] **T1073** *(TODO)* T1072. Reconcile both test collections, archive replays and public field counts. Record remaining limits and prioritize the next reproducible checks.
+- [x] **T1073** *(DONE)* T1072. Reconcile both test collections, archive replays and public field counts. Record remaining limits and prioritize the next reproducible checks. — Each build passed 7,421 Python and 93 Rust tests. Archives matched. The excluded FP16 gate at 1113 remained sensitive to weight precision. [T1073](calibration/verification.md#t1073-results).

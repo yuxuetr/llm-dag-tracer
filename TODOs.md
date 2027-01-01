@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P863–P867](#p863p867-design-and-acceptance) — **0/5 tasks complete** (T1114–T1118).
+[P863–P867](#p863p867-design-and-acceptance) — **1/5 tasks complete** (T1114–T1118).
 
 
 [P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
@@ -8832,9 +8832,9 @@ weights or opaque kernel costs. Preserve the public protocols.
 
 ## P863 — Verify published-width projections
 
-**Progress** — **0/1 engine tasks complete** (T1114). **P0**
+**Progress** — **1/1 engine tasks complete** (T1114). **P0**
 
-- [ ] **T1114** *(TODO)* T1113. Check the original IDs, dimensions, parameter totals and isolated BF16 projections against FP64 for the three substitutions and the shared branch. Reject missing and swapped references.
+- [x] **T1114** *(DONE)* T1113. Check the original IDs, dimensions, parameter totals and isolated BF16 projections against FP64 for the three substitutions and the shared branch. Reject missing and swapped references. — Both builds passed 15 checks. All 27 isolated experts per kernel and the three shared projections agreed with FP64 within 0.013. [T1114](calibration/verification.md#t1114-results).
 
 ## P864 — Verify the compact V3.2 parent
 

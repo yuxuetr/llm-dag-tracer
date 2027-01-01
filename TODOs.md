@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P781–P785](#p781p785-design-and-acceptance) — **3/5 tasks complete** (T1032–T1036).
+[P781–P785](#p781p785-design-and-acceptance) — **4/5 tasks complete** (T1032–T1036).
 
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
@@ -7905,9 +7905,9 @@ public fields and checkpoint byte accounting unchanged.
 
 ## P784 — Check routed eviction and handoff
 
-**Progress** — **0/1 engine tasks complete** (T1035). **P1**
+**Progress** — **1/1 engine tasks complete** (T1035). **P1**
 
-- [ ] **T1035** *(TODO)* T1034. Match the T1029 dense control with a routed second layer. Exercise actual native and exported tokens 2048 and 2049 from the same native prefix. Check physical ranks, group and expert assignments, dispatch, six states and isolated faults. Report coverage separately from short paths.
+- [x] **T1035** *(DONE)* T1034. Match the T1029 dense control with a routed second layer. Exercise actual native and exported tokens 2048 and 2049 from the same native prefix. Check physical ranks, group and expert assignments, dispatch, six states and isolated faults. Report coverage separately from short paths. — All 48 key sets and 24 router decisions matched at tokens 2048 and 2049 per build. A modified prefix index key now fails at token 128. [T1035](calibration/verification.md#t1035-results).
 
 ## P785 — Reconcile and prioritize
 

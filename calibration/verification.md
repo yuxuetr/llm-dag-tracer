@@ -34571,3 +34571,77 @@ indexer outputs also failed. The three-key fixture rejected
 the larger budget. Boundary agreement supplies no precision
 bound for the earlier divergent prefixes. No three-key error
 limits were reused.
+
+### T1053 results
+
+Use the [T1047 offline environments](#t1047-results). Python
+3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0 were common to
+Transformers 5.26.0 and the clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Match the unique pass IDs to a fresh generation-inclusive
+`python tests/check_warnings.py --with-generation --collect-only -q`.
+Both builds passed all 7,393 cases, up 13 from T1048. The
+sandbox skip passed on two local Gloo ranks. The 17 reviewed
+export assignment warnings and one weight normalization warning
+remain. Both Rust runs passed 93 tests with the CLI feature
+offline. The existing xcrun SDK diagnostics remain. Pyright
+passed on src and tests. Ruff format and lint passed on 125 files.
+
+Repeat the [archived comparisons](#t1042-results). All 16
+digests matched. The 74 FP32 and 336 SDPA precision cases
+reproduced T919 and T957 byte for byte. Rebuilding T914 from
+the archived graphs also matched. Recheck all 75 pinned config
+digests and resolve 69 native configs with remote code disabled.
+Those 69 retain 5,197 verified fields of 5,673 applicable.
+The 476 remaining include 414 partial arithmetic fields, 36
+opaque kernel costs, 15 unknowns from three absent header sets,
+five missing position limits, three index-size conflicts, two
+RWKV logits mismatches and one SmolLM dtype mismatch.
+Across all 75 releases 5,300 of 6,296 fields are verified.
+None passes every applicable field. The new observations use
+synthetic CPU weights and change no release grades or protocols.
+
+#### Single-token interventions at the first eviction
+
+For the T1052 seed 791 BF16 model, take the original expert
+sets from `warmup_reference`. In separate calls to
+`released_history`, hook the first gate only in the chunk
+containing the selected query. Replace that token's IDs with
+its FP64 set and renormalize the original sigmoid scores for
+that set, retaining the routed scaling factor. Keep every
+other row unchanged. Check both native steps from the resulting
+cache. Independently replay `joint_decode` twice from the saved
+prefix with `mla_early_index_yarn_wide`. Compare each path with
+its own untouched run. Counts below are changed logit elements
+at lengths 2048 and 2049 on both builds.
+
+| Query | Live → substituted IDs | Layer one reads | Native | Export |
+| --- | --- | --- | --- | --- |
+| 1437 | 6,8,10 → 6,7,8 | yes, no | 21, 0 | 20, 0 |
+| 1040 | 6,7,8 → 3,6,8 | yes, yes | 19, 16 | 24, 8 |
+
+Only that position's layer-one compact key, latent and rotary
+slot changed in the saved prefix. The second layer still dropped
+1437 in both runs. The second step's zero difference at 1437
+is specific to this non-reader. This intervention forces a set
+and makes no claim that a low-precision gate chose it naturally.
+
+#### Priorities after T1053
+
+1. Make the two [single-token interventions](#single-token-interventions-at-the-first-eviction)
+   a paired regression. Verify the untouched rows and both
+   native and exported reads. Challenge a shifted compact
+   slot and a damaged eviction mask separately.
+2. Separate the current query and current key at seed 789.
+   In both builds capture the normalized layer-one input to
+   `indexed_selection` during the length-2049 FP64 reference
+   before and after moving the MLP. Swap positions in that
+   tensor and rerun the selector with `start=2048` and the
+   same rounded phases. Swapping past positions 1586 and
+   1963 together changes two scores but neither eviction.
+   Swapping only position 2048 changes all 2,049 scores.
+   The final-layer control then drops 1963 and the early
+   control drops 1423. In the latter case adding position
+   1586 or 1423 to the swap restores eviction of 1586.
+   Position 2048 supplies both a query and a key. Isolate
+   those contributions before assigning the change to one.

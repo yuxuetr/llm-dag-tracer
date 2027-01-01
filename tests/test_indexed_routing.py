@@ -401,7 +401,7 @@ def test_joint_export_key_reversal(pinned_yarn, monkeypatch):
   assert (results["logits"] - conditioned["logits"]).abs().max() < 0.004
 
 
-def check_joint_errors(dtype, errors):
+def check_joint_errors(dtype, errors, *, parameters_only=False):
   # T1028. Each pair bounds absolute and relative L2 errors in input epsilon units.
   if dtype not in (torch.float16, torch.bfloat16):
     raise ValueError("uncalibrated joint precision")
@@ -437,6 +437,18 @@ def check_joint_errors(dtype, errors):
     for role in ("key_nope", "query_rope", "value"):
       exported[f"sdpa_{i}.{role}"] = (1, 2)
     exported[f"sdpa_{i}.context"] = (0.5, 2 if half else 4)
+  if parameters_only:
+    # T1034. These are the roles whose independent calibration differs from T1028.
+    native.update(
+      logits=(1, 4), routed_1=(1 / 32 if half else 1 / 64, 4), expert_weights_1=(1 / 4, 1 / 4)
+    )
+    exported.update(logits=(1, 2), expert_weights_1=(1 / 4, 1 / 4) if half else (1 / 8, 1 / 8))
+    for i in (0, 1):
+      native[f"index_scores_{i}"] = (1 / 8, 32 if half else 16)
+      native[f"probabilities_{i}"] = (1, 1)
+      exported[f"index_scores_{i}"] = (1 / 8 if half else 1 / 16, 4)
+      exported[f"sdpa_{i}.query_rope"] = (1, 4)
+      exported[f"sdpa_{i}.context"] = (0.5, 4 if half else 2)
   required = {f"native.{end}.{k}": v for end in CHUNKS for k, v in native.items()}
   required.update({f"export.{end}.{k}": v for end in (9, 10) for k, v in exported.items()})
   yarn.check_measurements(dtype, errors, required)
@@ -704,21 +716,58 @@ def test_joint_policy_missing_after_change(pinned_yarn, monkeypatch):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
-def test_joint_limits(pinned_yarn):
-  errors, native, exported = joint_request(routed_inputs(pinned_yarn, 807, torch.float16, False))
+@pytest.mark.parametrize("seed", range(1029, 1037))
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_joint_parameter_precision(pinned_yarn, seed, dtype):
+  # T1034 uses 1029–1032 for calibration and 1033–1036 for holdout.
+  errors, native, exported = joint_request(prepared_inputs(pinned_yarn, seed, dtype))
+  if seed == 1033 and dtype == torch.bfloat16:
+    assert native == {("expert", 0, 0): ((0, 6, 8), (0, 2, 8))}
+    assert not errors and not exported
+    return
+  if seed == 1029 and dtype == torch.bfloat16:
+    common = {("expert", 0, 9): ((6, 9, 10), (6, 8, 10))}
+    for path, changes in (("native", native), ("export", exported)):
+      expected = {
+        **common,
+        (path, 0, 0, 8): "changed",
+        (path, 1, 0, 8): "changed",
+        (path, 1, 0, 9): "changed",
+      }
+      if path == "native":
+        expected[path, 1, 1, 9] = "changed"
+      assert changes == expected
+    assert not errors
+    return
+  assert not native and not exported
+  check_joint_errors(dtype, errors, parameters_only=True)
+  if seed == 1031 and dtype == torch.float16:
+    with pytest.raises(ValueError, match="native.3.index_scores_1.relative"):
+      check_joint_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("parameters", [False, True])
+def test_joint_limits(pinned_yarn, parameters):
+  inputs = (
+    prepared_inputs(pinned_yarn, 1031, torch.float16)
+    if parameters
+    else routed_inputs(pinned_yarn, 807, torch.float16, False)
+  )
+  errors, native, exported = joint_request(inputs)
   assert not native and not exported and len(errors) == 134
-  check_joint_errors(torch.float16, errors)
+  check_joint_errors(torch.float16, errors, parameters_only=parameters)
   for field, row in errors.items():
     broken = errors.copy()
     del broken[field]
     with pytest.raises(ValueError, match="fields"):
-      check_joint_errors(torch.float16, broken)
+      check_joint_errors(torch.float16, broken, parameters_only=parameters)
     for name, value in (("absolute", 1.0), ("relative", 1.0), ("dtype", "torch.float64")):
       broken[field] = {**row, name: value}
       with pytest.raises(ValueError, match=field):
-        check_joint_errors(torch.float16, broken)
+        check_joint_errors(torch.float16, broken, parameters_only=parameters)
   with pytest.raises(ValueError, match="uncalibrated"):
-    check_joint_errors(torch.float32, errors)
+    check_joint_errors(torch.float32, errors, parameters_only=parameters)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

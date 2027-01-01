@@ -33774,3 +33774,36 @@ step 9 change. Validate field presence, shape, dtype and finiteness
 before discarding those measurements. Missing history, modified
 history, invalid ranks, duplicated expert IDs and damaged reductions
 also failed at the second export. All 37 cases passed in each build.
+
+### T1034 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_parameter_precision or joint_limits or joint_calibration or joint_holdout'`
+on both offline [T946 builds](#t946-results). The parameter cast
+uses the three-key path with FP32 buffers. Passing it through
+[T1028](#t1028-results) rejected FP16 seed 1031 at
+`native.3.index_scores_1.relative` (8.8491264 input epsilons).
+That control still rejects the sample under the original limits.
+
+Calibrate on 1029–1032 only. For each matching request call
+`joint_request(prepared_inputs(pinned_yarn, seed, dtype))`.
+Group errors by dtype, native or export, and role, combining both
+layers and all steps on that path. Divide both errors by the input
+epsilon. Apply the T946 rounding independently to both maxima over
+the two builds. Both produced identical 56 pairs. Check all 134
+required fields against these pairs before running 1033–1036.
+
+| Split | Dtype | Matched | Rows passed | Max native index score relative in eps | Max export logits absolute in eps |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Calibration | BF16 | 3/4 | 402 | 5.7782993 | 0.3397372 |
+| Calibration | FP16 | 4/4 | 536 | 8.8491264 | 0.4190149 |
+| Holdout | BF16 | 3/4 | 402 | 4.8016632 | 0.4115217 |
+| Holdout | FP16 | 4/4 | 536 | 4.9904299 | 0.5159762 |
+
+The BF16 exclusions differed. At 1029 four native and three
+exported key sets changed. Both paths also changed the experts
+in row 0, query 9. At 1033 the first native query in row 0
+changed experts from 0, 6, 8 to 0, 2, 8. Neither export changed.
+Each split retained 938 measurements per build. All held-out rows
+passed without retuning. Removing any required field, replacing its
+dtype or raising either error to one still fails. These bounds
+exclude the released 2048-key path.

@@ -2547,7 +2547,7 @@ def test_export_moe_consumption(case, dtype):
   mask = torch.ones_like(ids[:, :3])
 
   def check():
-    return route.errors("prefill", weights, expected, mask, dtype)
+    return route.errors("prefill", block, expected, mask, dtype)
 
   clean = check()
   assert clean["prefill.expert_ids_1"] == 0

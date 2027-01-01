@@ -33437,3 +33437,43 @@ same. No actual dispatch contradicted its live scores. Missing
 top-k evidence, changed projections, rounded gate weights or bias,
 and duplicate IDs at each ranking failed independently.
 The two call patterns use the same requests and are not pooled.
+
+### T1027 results
+
+Use both [T946 builds](#t946-results) offline. Run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_export`
+and `python tests/check_warnings.py -q tests/test_attention_numerics.py -k 'moe or route'`.
+Both builds initially rejected the seed 795 BF16 constructor at
+`export.9.group_inputs_1` with correct assignments. Compare
+live group inputs against the stored correction bias and
+project the actual inputs using the stored gate weight.
+Keep FP64 parameters separate for the full-prefix reference.
+Deliberately rounding only the bias still fails.
+
+Use seeds 789, 795, 797 and 800 on both grids and both low
+dtypes. Branch off the same six native states at length eight.
+Feed the first export's six outputs to the second export.
+Recheck rank validity, history, batched dispatch and reductions
+even after a previous change. On seed 800 the two BF16 runs
+changed groups and experts before the split. The last MoE has
+no subsequent cache layer, so this earlier change need not
+modify the stored states. Neither request enters calibration.
+
+| Path | Changed keys | Changed groups | Changed experts |
+| --- | ---: | ---: | ---: |
+| Five native chunks | 0/480 | 2/240 | 5/240 |
+| Two exported steps | 1/128 | 1/64 | 2/64 |
+
+The FP16 constructor at seed 795 changed experts in both paths.
+At seed 797 the BF16 constructor changed only in export. At
+layer 1, row 1, query 8, physical column 6 led 7 by 0.00001772
+in FP64 and trailed by 0.00006686 in export. The correct
+observed support was 1, 2, 7. Conditioning FP64 on this one
+replacement reproduced groups 0, 1 and experts 0, 1, 3.
+The maximum absolute router and logit differences on that token
+fell from 0.158558 and 0.184062 to 0.001847 and 0.002628.
+This diagnostic contributes no evidence of matching selections.
+
+Ten of 16 requests matched all three decisions across both
+paths. Six were excluded. The 19 joint export tests and 226
+adjacent routing tests passed on each build.

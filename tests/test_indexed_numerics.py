@@ -756,6 +756,41 @@ def precision_step(
   return errors
 
 
+def export_precision_step(stage, trace, results, exported, expected, prefix, dtype, decisions):
+  assert len(trace.keys) == len(trace.calls) == len(trace.ranks) == 2
+  for port in ("logits", *(f"present_{k}" for k in exported)):
+    if results.get(port) is None:
+      raise ValueError(f"{stage}: missing {port}")
+  trace.check_cache(stage, exported, results)
+  present = {k: results[f"present_{k}"] for k in exported}
+  selected, supports = [], []
+  for i, (args, _, _) in enumerate(trace.calls):
+    # Both selector implementations promote cache keys before the dot product.
+    if trace.keys[i].dtype != torch.float32 or not torch.equal(
+      trace.keys[i], present[f"indexer_{i}"].float()
+    ):
+      raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
+    selected.append(trace.physical_columns(stage, i, prefix))
+    assert args[3].shape == (prefix.size(0), 1, 1, prefix.size(1))
+    supports.append(args[3].expand(-1, 4, -1, -1))
+  measured = {**present, "logits": results["logits"]}
+  errors = precision_step(
+    stage,
+    exported,
+    measured,
+    trace.scores,
+    selected,
+    supports,
+    expected,
+    prefix,
+    dtype,
+    decisions,
+  )
+  if all(value == "overlap" for value in decisions.values()):
+    errors.update(trace.errors(stage, expected, prefix, dtype, 2, gain=1 + 0.1 * math.log(40)))
+  return errors, present
+
+
 @torch.no_grad()
 def sparse_precision(pinned, seed, dtype, cast):
   model, weights, ids, grid, pos, mask = sparse_inputs(pinned, seed, 3, dtype, cast)
@@ -811,40 +846,10 @@ def sparse_precision(pinned, seed, dtype, cast):
       trace, results = replay_indexed(
         "mla_sparse_yarn_wide", model, stage, tokens, positions, prefix, grid, exported
       )
-      assert len(trace.keys) == len(trace.calls) == len(trace.ranks) == 2
-      for port in ("logits", *(f"present_{k}" for k in exported)):
-        if results.get(port) is None:
-          raise ValueError(f"{stage}: missing {port}")
-      trace.check_cache(stage, exported, results)
-      present = {k: results[f"present_{k}"] for k in exported}
-      selected, supports = [], []
-      for i, (args, _, _) in enumerate(trace.calls):
-        # Both selector implementations promote cache keys before the dot product.
-        if trace.keys[i].dtype != torch.float32 or not torch.equal(
-          trace.keys[i], present[f"indexer_{i}"].float()
-        ):
-          raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
-        selected.append(trace.physical_columns(stage, i, prefix))
-        assert args[3].shape == (2, 1, 1, end)
-        supports.append(args[3].expand(-1, 4, -1, -1))
-      measured = {**present, "logits": results["logits"]}
-      errors.update(
-        precision_step(
-          stage,
-          exported,
-          measured,
-          trace.scores,
-          selected,
-          supports,
-          expected,
-          prefix,
-          dtype,
-          decisions,
-        )
+      step, exported = export_precision_step(
+        stage, trace, results, exported, expected, prefix, dtype, decisions
       )
-      if all(value == "overlap" for value in decisions.values()):
-        errors.update(trace.errors(stage, expected, prefix, dtype, 2, gain=1 + 0.1 * math.log(40)))
-      exported = present
+      errors.update(step)
     start = end
   # One changed decision can alter later layers and every subsequent cache read.
   if any(value != "overlap" for value in decisions.values()):

@@ -808,7 +808,7 @@ class ExportMixture(TorchFunctionMode):
       ):
         self.calls["add"].append((args[0], args[1], result))
 
-  def errors(self, stage, block, expected, mask, dtype):
+  def dispatch(self, stage, block, expected, dtype):
     for name, count in self.counts:
       # The full decoder consumes the combined branch in a second residual add.
       if name == "add" and "logits" in expected:
@@ -824,33 +824,12 @@ class ExportMixture(TorchFunctionMode):
 
     x, logits = self.calls["projection"][0]
     exact("router_logits_1", self.calls["router"][0], logits)
-    (grouped, leaders), (strength, winners), (candidates, chosen) = self.calls["topk"]
+    group_ids, chosen, weights = check_router(stage, block, x, logits, self.calls["topk"])
     batch, length, k = expected["expert_ids_1"].shape
     tokens = batch * length
     if chosen.shape != (tokens, k) or logits.shape != (tokens, block.config.n_routed_experts):
       raise NumericalConflict(f"{stage}.router_logits_1: wrong routing geometry")
-    # A rescaled ranking can preserve every ID. Check all three live score tensors.
-    scores = logits.sigmoid()
-    choice = scores + block.gate.e_score_correction_bias.to(dtype)
-    groups = choice.unflatten(-1, (block.config.n_group, -1))
-    exact("group_inputs_1", grouped, groups)
-    best = groups.sort(-1).values[..., -2:]
-    if (
-      leaders.dtype != torch.long
-      or leaders.shape != best.shape
-      or (leaders < 0).any()
-      or (leaders >= groups.size(-1)).any()
-      or (leaders[..., 0] == leaders[..., 1]).any()
-    ):
-      raise NumericalConflict(f"{stage}.group_leaders_1: invalid group ranks")
-    exact("group_leaders_1", grouped.gather(-1, leaders).sort(-1).values, best)
-    exact("group_scores_1", strength, best.sum(-1))
-    exact("group_ids_1", winners.sort(-1).values, expected["group_ids_1"].flatten(0, 1))
-    allowed = torch.zeros_like(strength, dtype=torch.bool).scatter_(1, winners, True)
-    masked = groups.masked_fill(~allowed.unsqueeze(-1), -torch.inf)
-    exact("candidate_scores_1", candidates, masked.flatten(1))
     ids, order = chosen.sort(-1)
-    exact("expert_ids_1", ids, expected["expert_ids_1"].flatten(0, 1))
     for i, name in enumerate(("gate_up_proj", "down_proj")):
       indices = self.calls["index"][i]
       if len(indices) != 1 or not isinstance(indices[0], Tensor):
@@ -867,11 +846,7 @@ class ExportMixture(TorchFunctionMode):
     exact("down_proj.input", activated, (F.silu(gate) * up).unsqueeze(-1))
     projected, scales = self.calls["scale"][0]
     exact("selected_1", projected, down.squeeze(-1).unflatten(0, (tokens, k)))
-    # Recompute the multiplier in the actual slot order before sorting for FP64.
-    weights = scores.gather(1, chosen)
-    if block.config.norm_topk_prob:
-      weights = weights / weights.sum(-1, keepdim=True)
-    exact("expert_weights_1", scales, (weights * block.config.routed_scaling_factor).unsqueeze(-1))
+    exact("expert_weights_1", scales, weights.unsqueeze(-1))
     weighted, reduced = self.calls["reduce"][0]
     exact("weighted_1", weighted, projected * scales)
     exact("sum_1", reduced, weighted.sum(1))
@@ -883,6 +858,8 @@ class ExportMixture(TorchFunctionMode):
       exact("residual_1", self.calls["add"][1][1], combined)
     selected = projected.gather(1, order.unsqueeze(-1).expand_as(projected))
     observed = {
+      "group_ids_1": group_ids,
+      "expert_ids_1": ids,
       "router_logits_1": logits,
       "expert_weights_1": scales.squeeze(-1).gather(1, order),
       "selected_1": selected.flatten(1),
@@ -890,13 +867,19 @@ class ExportMixture(TorchFunctionMode):
       "shared_1": shared.flatten(0, 1),
       "moe_1": combined.flatten(0, 1),
     }
-    errors: dict = {f"{stage}.expert_ids_1": 0.0}
-    for name, actual in observed.items():
-      field = f"{stage}.{name}"
-      errors[field] = compare_tokens(
-        field, actual.unflatten(0, (batch, length)), expected[name], mask, dtype
-      )
-    return errors
+    return {k: v.unflatten(0, (batch, length)) for k, v in observed.items()}
+
+  def errors(self, stage, block, expected, mask, dtype) -> dict:
+    observed = self.dispatch(stage, block, expected, dtype)
+    for name in ("group_ids_1", "expert_ids_1"):
+      actual = observed[name]
+      if actual.dtype != expected[name].dtype or not torch.equal(actual, expected[name]):
+        raise NumericalConflict(f"{stage}.{name}: misaligned expert dispatch")
+    return {
+      f"{stage}.{name}": compare_tokens(f"{stage}.{name}", actual, expected[name], mask, dtype)
+      for name, actual in observed.items()
+      if name != "group_ids_1"
+    }
 
 
 class ExportAttention(TorchFunctionMode):
@@ -1202,9 +1185,7 @@ def check_export(
       route = stack.enter_context(ExportMixture()) if low and case in ROUTED_MLA else None
       outputs = replay_program(prepared, inputs, stage, model.config.vocab_size)
     if route is not None:
-      errors.update(
-        route.errors(stage, weights.model.layers[1].mlp, expected, mask[:, :end], dtype)
-      )
+      errors.update(route.errors(stage, model.model.layers[1].mlp, expected, mask[:, :end], dtype))
     if attention is not None:
       errors.update(
         attention.errors(stage, expected, mask[:, :end], dtype, model.config.num_hidden_layers)

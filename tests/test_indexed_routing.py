@@ -109,7 +109,7 @@ def native_request(inputs, ends):
   model, weights, ids, grid, pos, mask = inputs
   block = model.model.layers[1].mlp
   cache = a.ObservedCache(model.config)
-  history, decisions, errors, changes = {}, {}, {}, {}
+  history, decisions, errors, changes, handoff = {}, {}, {}, {}, {}
   start = 0
   for end in ends:
     stage = f"native.{end}"
@@ -155,9 +155,11 @@ def native_request(inputs, ends):
     )
     errors.update(route_errors(stage, observed, expected, prefix, model.dtype, changes))
     history = {k: v.clone() for k, v in states.items()}
+    if end == 8:
+      handoff = history
     start = end
   changes.update({key: value for key, value in decisions.items() if value != "overlap"})
-  return changes, {} if changes else errors, history
+  return changes, {} if changes else errors, handoff
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -207,3 +209,153 @@ def test_joint_native_faults(pinned_yarn, monkeypatch):
       with pytest.raises(ValueError, match=reason):
         native_request(inputs, (10,))
   assert native_request(inputs, (10,))[0] == DRIFT[800, torch.bfloat16, False]
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_export_constructor(pinned_yarn):
+  inputs = routed_inputs(pinned_yarn, 795, torch.bfloat16, False)
+  model, weights, ids, grid, pos, mask = inputs
+  _, _, history = native_request(inputs, CHUNKS[:3])
+  prefix = mask[:, :9].contiguous()
+  with pytest.MonkeyPatch.context() as patch:
+    indexed.use_rounded_phases(patch, grid)
+    expected = a.reference(weights, ids[:, :9], prefix, pos[:, :9], 8, include_sdpa=True)
+  trace, _ = indexed.replay_indexed(
+    CASE, model, "export.9", ids[:, 8:9], pos[:, 8:9], prefix, grid, history
+  )
+  block = model.model.layers[1].mlp
+  mixture = trace.mixture
+  assert mixture is not None
+
+  def check():
+    return mixture.errors("export.9", block, expected, prefix, model.dtype)
+
+  assert check()["export.9.expert_ids_1"] == 0
+  original = block.gate.e_score_correction_bias
+  block.gate.e_score_correction_bias = original.bfloat16()
+  with pytest.raises(ValueError, match="group_inputs"):
+    check()
+  block.gate.e_score_correction_bias = original
+  assert check()["export.9.expert_ids_1"] == 0
+
+
+@torch.no_grad()
+def joint_request(pinned, seed, dtype, cast):
+  inputs = routed_inputs(pinned, seed, dtype, cast)
+  model, weights, ids, grid, pos, mask = inputs
+  native, errors, history = native_request(inputs, CHUNKS)
+  assert len(history) == 6
+  exported, decisions = {}, {}
+  for end in (9, 10):
+    stage = f"export.{end}"
+    prefix = mask[:, :end].contiguous()
+    with pytest.MonkeyPatch.context() as patch:
+      indexed.use_rounded_phases(patch, grid)
+      expected = a.reference(
+        weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True
+      )
+    trace, results = indexed.replay_indexed(
+      CASE, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, history
+    )
+    step, history = indexed.export_precision_step(
+      stage, trace, results, history, expected, prefix, dtype, decisions
+    )
+    errors.update(step)
+    if trace.mixture is None:
+      raise ValueError(f"{stage}: missing expert dispatch")
+    observed = trace.mixture.dispatch(stage, model.model.layers[1].mlp, expected, dtype)
+    errors.update(route_errors(stage, observed, expected, prefix, dtype, exported))
+  exported.update({key: value for key, value in decisions.items() if value != "overlap"})
+  return {} if native or exported else errors, native, exported
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@pytest.mark.parametrize("seed", [789, 795, 797, 800])
+def test_joint_export(pinned_yarn, seed, dtype, cast):
+  errors, native, exported = joint_request(pinned_yarn, seed, dtype, cast)
+  assert native == DRIFT.get((seed, dtype, cast), {})
+  if seed == 797 and dtype == torch.bfloat16 and not cast:
+    assert exported == {
+      ("export", 1, 1, 8): "changed",
+      ("group", 1, 8): ((0, 3), (0, 1)),
+      ("expert", 1, 8): ((0, 1, 9), (0, 1, 3)),
+    }
+  else:
+    assert exported == (native if seed == 795 and dtype == torch.float16 else {})
+  if native or exported:
+    assert not errors
+  else:
+    assert len(errors) == 134
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+def test_joint_export_after_change(pinned_yarn, monkeypatch):
+  replay = indexed.replay_indexed
+
+  def corrupt(*args):
+    trace, outputs = replay(*args)
+    if args[2] == "export.10":
+      assert trace.mixture is not None
+      calls = trace.mixture.calls
+      if fault == "rank":
+        trace.ranks[0][0, 0, 0] = -1
+      elif fault == "state":
+        del outputs["present_k_rope_0"]
+      elif fault == "ids":
+        calls["topk"][-1][1].zero_()
+      elif fault == "sum":
+        calls["reduce"][0][1].zero_()
+      elif fault == "history":
+        outputs["present_indexer_0"][0, 0, 1] += 1
+        trace.keys[0] = outputs["present_indexer_0"].float()
+    return trace, outputs
+
+  monkeypatch.setattr(indexed, "replay_indexed", corrupt)
+  for fault, role in (
+    ("rank", "indexer_0"),
+    ("state", "missing present_k_rope_0"),
+    ("ids", "expert_ids_1"),
+    ("sum", "sum_1"),
+    ("history", "indexer_0: changed"),
+  ):
+    with pytest.raises(ValueError, match=f"export.10.*{role}"):
+      joint_request(pinned_yarn, 800, torch.bfloat16, False)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_export_key_reversal(pinned_yarn, monkeypatch):
+  inputs = routed_inputs(pinned_yarn, 797, torch.bfloat16, False)
+  model, weights, ids, grid, pos, mask = inputs
+  _, _, history = native_request(inputs, CHUNKS[:3])
+  prefix = mask[:, :9].contiguous()
+  trace, results = indexed.replay_indexed(
+    CASE, model, "export.9", ids[:, 8:9], pos[:, 8:9], prefix, grid, history
+  )
+  indexed.use_rounded_phases(monkeypatch, grid)
+  args = (weights, ids[:, :9], prefix, pos[:, :9], 8)
+  expected = a.reference(*args, include_sdpa=True)
+  chosen = trace.physical_columns("export.9", 1, prefix)[1, 0]
+  assert chosen.sort().values.tolist() == [1, 2, 7]
+  assert expected["visible_1"][1, 0].nonzero().flatten().tolist() == [1, 2, 6]
+
+  # Diagnostic only. Change a single support bit pair in the independent prefix.
+  select = a.indexed_selection
+
+  def replace(attn, *args, **kwargs):
+    keys, scores, visible = select(attn, *args, **kwargs)
+    if attn is weights.model.layers[1].self_attn:
+      visible[1, 8, [6, 7]] = torch.tensor([False, True])
+    return keys, scores, visible
+
+  monkeypatch.setattr(a, "indexed_selection", replace)
+  conditioned = a.reference(*args, include_sdpa=True)
+  assert trace.mixture is not None
+  observed = trace.mixture.dispatch("export.9", model.model.layers[1].mlp, expected, model.dtype)
+  for field in ("group_ids_1", "expert_ids_1"):
+    assert torch.equal(observed[field], conditioned[field])
+    assert not torch.equal(observed[field], expected[field])
+  assert (results["logits"] - expected["logits"]).abs().max() > 0.18
+  assert (results["logits"] - conditioned["logits"]).abs().max() < 0.004

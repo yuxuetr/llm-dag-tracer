@@ -34162,3 +34162,21 @@ from the strict live prefix. No cutoff was relaxed.
    and experts. Cover the ambiguous single substitution and
    report overlapping and cancelled changes separately. No
    request-wide bound follows from boundary agreement alone.
+
+### T1043 results
+
+Both [T946 builds](#t946-results) reproduced the missing
+`model.layers.0.mlp.down_proj.weight` for early seeds 854 and
+1020 with the final-layer case. The new case initially failed as
+an unsupported fixture. Each routed case now specifies both its
+index budget and its two-layer MLP order. The early control
+uses the original swapped weights and an independent meta
+construction with the matching order. The source and meta
+schedules must each equal the declared order.
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_gate_assignment or joint_export_constructor or (joint_released and 789 and parameters)'`.
+Check the assigned gate against the source exactly. Reverse
+the declared order, change a meta weight dtype, truncate a
+correction buffer, remove a rotary buffer and round a correction
+after assignment. All five changes must fail for both schedules.
+The neighboring final-layer cases include three and 2048 keys.

@@ -14,6 +14,7 @@ from transformers import AutoModelForCausalLM
 
 pinned_yarn = yarn.pinned_yarn
 CASE = "mla_routed_yarn_wide"
+EARLY_CASE = "mla_early_yarn_wide"
 CHUNKS = (3, 5, 8, 9, 10)
 
 # Layer one, zero-based row and query, original and observed sorted assignments.
@@ -747,13 +748,28 @@ def test_joint_gate_assignment(pinned_yarn, dtype):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
-def test_joint_gate_assignment_faults(pinned_yarn, monkeypatch):
-  model = routed_inputs(pinned_yarn, 789, torch.bfloat16, False)[0]
+@pytest.mark.parametrize("case,layer", [(CASE, 1), (EARLY_CASE, 0)])
+def test_joint_gate_assignment_faults(pinned_yarn, monkeypatch, case, layer):
+  if case == EARLY_CASE:
+    model = early_inputs(pinned_yarn, 1020, torch.bfloat16, True)[0]
+  else:
+    model = routed_inputs(pinned_yarn, 789, torch.bfloat16, False)[0]
+  live = a.prepare_export(case, model, "export.9", 2, 3, 8).wrapper
+  torch.testing.assert_close(
+    live.get_parameter(f"m.model.layers.{layer}.mlp.gate.weight"),
+    model.model.layers[layer].mlp.gate.weight,
+    atol=0,
+    rtol=0,
+  )
+  with monkeypatch.context() as patch:
+    patch.setattr(model.config, "mlp_layer_types", model.config.mlp_layer_types[::-1])
+    with pytest.raises(a.NumericalConflict, match="export.9: wrong mlp_layer_types"):
+      a.prepare_export(case, model, "export.9", 2, 3, 8)
   prepare = a.prepare_meta_model
 
   def damaged(*args, **kwargs):
     prepared = prepare(*args, **kwargs)
-    gate = prepared.wrapper.get_submodule("m.model.layers.1.mlp.gate")
+    gate = prepared.wrapper.get_submodule(f"m.model.layers.{layer}.mlp.gate")
     if fault == "weight":
       gate.weight = torch.nn.Parameter(gate.get_parameter("weight").float())
     elif fault == "bias":
@@ -776,7 +792,7 @@ def test_joint_gate_assignment_faults(pinned_yarn, monkeypatch):
     ("assigned", "assigned.*correction_bias"),
   ):
     with pytest.raises(ValueError, match=f"export.9.*{reason}"):
-      a.prepare_export(CASE, model, "export.9", 2, 3, 8)
+      a.prepare_export(case, model, "export.9", 2, 3, 8)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

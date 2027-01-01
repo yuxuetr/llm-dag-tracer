@@ -23,8 +23,16 @@ from llm_dag_tracer.meta_loader import prepare_meta_model
 
 PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
-ROUTED_INDEX = {"mla_routed_yarn_wide": 3, "mla_routed_index_yarn_wide": 2048}
-INDEX_BUDGETS = {"mla_sparse_yarn_wide": 3, "mla_index_yarn_wide": 2048, **ROUTED_INDEX}
+ROUTED_INDEX = {
+  "mla_routed_yarn_wide": (3, ("dense", "sparse")),
+  "mla_routed_index_yarn_wide": (2048, ("dense", "sparse")),
+  "mla_early_yarn_wide": (3, ("sparse", "dense")),
+}
+INDEX_BUDGETS = {
+  "mla_sparse_yarn_wide": 3,
+  "mla_index_yarn_wide": 2048,
+  **{case: budget for case, (budget, _) in ROUTED_INDEX.items()},
+}
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 DECODER_CASES = (
   "llama",
@@ -104,7 +112,7 @@ def config(case: str):
     }
     if case in ROUTED_INDEX:
       options.update(
-        mlp_layer_types=["dense", "sparse"],
+        mlp_layer_types=list(ROUTED_INDEX[case][1]),
         n_routed_experts=12,
         n_group=4,
         topk_group=2,
@@ -1129,7 +1137,7 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
   if case in ROUTED_INDEX:
     check_routed_state(stage, live, model, meta=True)
     for cfg in (model.config, live.config):
-      if cfg.mlp_layer_types != ["dense", "sparse"]:
+      if cfg.mlp_layer_types != list(ROUTED_INDEX[case][1]):
         raise NumericalConflict(f"{stage}: wrong mlp_layer_types")
   if case in (*ROUTED_MLA, *ROUTED_INDEX) and live.config._experts_implementation != "batched_mm":
     raise ValueError(f"{stage}: unavailable batched experts")

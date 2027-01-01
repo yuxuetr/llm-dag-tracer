@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P770–P774](#p770p774-design-and-acceptance) — **4/5 tasks complete** (T1021–T1025).
+[P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
 
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
@@ -7794,6 +7794,6 @@ interfaces and public field counts independent of this work.
 
 ## P774 — Reconcile verification evidence
 
-**Progress** — **0/1 engine tasks complete** (T1025). **P1**
+**Progress** — **1/1 engine tasks complete** (T1025). **P1**
 
-- [ ] **T1025** *(TODO)* T1024. Reconcile both offline test collections and numerical and public baselines. Record the measured scope, unresolved limits and next reproducible gap.
+- [x] **T1025** *(DONE)* T1024. Reconcile both offline test collections and numerical and public baselines. Record the measured scope, unresolved limits and next reproducible gap. — Both builds passed 7,158 Python and 93 Rust tests. The three baselines matched. Five exploratory requests changed expert assignments. [T1025](calibration/verification.md#t1025-results).

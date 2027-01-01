@@ -34495,3 +34495,35 @@ chunk's matrix shape exactly reproduced each target logit.
 For seed 854 the sigmoid scores were equal across partitions.
 Expert 7 minus expert 5 after correction stayed +2.6702881e-5
 for eager and −9.3579292e-6 for SDPA. No cutoff was relaxed.
+
+### T1051 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_early_warmup or joint_warmup'`.
+The six new cases first failed without the shared layer move.
+Both builds passed 25 cases, including the existing final-layer
+controls. Move the original MLPs in the parameter-cast model
+and in its FP64 copy. Capture the three actual rankings and
+dispatch in each 64-token chunk (63 tokens in the last chunk).
+Before slicing the independent 2048-token reference, retain
+the assignments at queries 0 through 2046.
+
+| Seed | Dtype | Changed groups | Changed experts | Result |
+| --- | --- | ---: | ---: | --- |
+| 789 | BF16 | 2 | 9 | Prefix drift |
+| 789 | FP16 | 0 | 1 | Prefix drift |
+| 790 | BF16 and FP16 | — | — | FP64 expert cutoff at 643 |
+| 791 | BF16 | 5 | 15 | Prefix drift |
+| 791 | FP16 | — | — | Live expert cutoff at 1113 |
+
+The three comparable prefixes have 6,141 positions per build.
+All seven group changes also changed the expert set. There
+were 25 changed expert sets in total. The tests pin each
+position, including query 141 for seed 789 in FP16. Eight
+faults on that control removed, shortened, recast or shifted
+the first chunk's group or expert IDs. Each was rejected.
+
+Both seed 790 runs produced 32 live chunks before the reference
+failed. Seed 791 in FP16 stopped after 17 completed chunks
+at offset 25 of the next chunk. The [T1047 exclusions](#longer-early-routing-probe)
+remain in force. No changed or excluded prefix counts as an
+end-to-end precision pass.

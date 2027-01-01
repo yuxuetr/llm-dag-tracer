@@ -581,12 +581,16 @@ def early_inputs(pinned, seed, dtype, parameters):
     if parameters
     else routed_inputs(pinned, seed, dtype, False)
   )
+  move_mixture_first(*inputs[:2])
+  return inputs
+
+
+def move_mixture_first(live, weights):
   # Reinitializing in a different order would also change the attention weights.
-  for model in inputs[:2]:
+  for model in (live, weights):
     first, last = model.model.layers
     first.mlp, last.mlp = last.mlp, first.mlp
     model.config.mlp_layer_types = ["sparse", "dense"]
-  return inputs
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -1462,6 +1466,103 @@ GATE_EFFECTS = {
 }
 
 
+@contextmanager
+def observe_warmup(model, chunks, layer, end, tokens, valid):
+  assert end - tokens.size(1) == 64 * len(chunks)
+  block = model.model.layers[layer].mlp
+  with native_route(f"warm.{end}", block, tokens, valid, layer=layer) as observed:
+    yield
+  chunks.append(observed)
+
+
+def warmup_reference(weights, grid, ids, pos, mask):
+  # Capture the independent full-prefix terms before reference slices the last query.
+  mixture = a.mixture
+  terms, reference = {}, []
+
+  def record(*args, **kwargs):
+    assert not terms
+    reference.append(args[2][:, :2047])
+    terms.update(mixture(*args, **kwargs))
+    return terms
+
+  with pytest.MonkeyPatch.context() as patch:
+    indexed.use_rounded_phases(patch, grid)
+    patch.setattr(a, "mixture", record)
+    a.reference(weights, ids[:, :2048], mask[:, :2048], pos[:, :2048], 2047, include_sdpa=True)
+  (original,) = reference
+  return terms, original
+
+
+def warmup_assignments(terms, groups, experts, chunks, *, layer):
+  assignments = {}
+  for role, positions in (("group_ids", groups), ("expert_ids", experts)):
+    field = f"{role}_{layer}"
+    original = terms[role][:, :2047]
+    if any(chunk.get(field) is None for chunk in chunks):
+      raise ValueError(f"warm.{field}: missing ranking")
+    for i, chunk in enumerate(chunks):
+      target = original[:, i * 64 : (i + 1) * 64]
+      if chunk[field].shape != target.shape or chunk[field].dtype != torch.long:
+        raise a.NumericalConflict(f"warm.{field}: invalid chunk {i}")
+    observed = torch.cat([chunk[field] for chunk in chunks], dim=1)
+    assert observed.shape == original.shape and observed.size(1) == 2047
+    assert original.dtype == torch.long
+    changed = (observed != original).any(-1)[0].nonzero().flatten().tolist()
+    if changed != positions:
+      raise a.NumericalConflict(f"warm.{field}: changed positions {changed}, expected {positions}")
+    assignments[role] = observed
+  return assignments
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize(
+  "seed,dtype,groups,experts",
+  [
+    (789, torch.bfloat16, [176, 281], [133, 176, 281, 304, 306, 540, 1589, 1887, 1933]),
+    (789, torch.float16, [], [141]),
+    (790, torch.bfloat16, None, None),
+    (790, torch.float16, None, None),
+    (
+      791,
+      torch.bfloat16,
+      [623, 723, 1002, 1040, 1374],
+      [171, 623, 723, 863, 1002, 1040, 1251, 1253, 1268, 1374, 1437, 1469, 1517, 1948, 1957],
+    ),
+    (791, torch.float16, None, None),
+  ],
+)
+@torch.no_grad()
+def test_joint_early_warmup(pinned_yarn, seed, dtype, groups, experts):
+  _, model, weights, grid = released_decoder(pinned_yarn, dtype, "parameters", seed=seed)
+  move_mixture_first(model, weights)
+  chunks = []
+  observe = partial(observe_warmup, model, chunks, 0)
+  if seed == 791 and dtype == torch.float16:
+    with pytest.raises(ValueError, match=r"ambiguous warm\.1152\.expert cutoff at \[25\]"):
+      indexed.released_history(model, observe=observe, seed=seed)
+    assert len(chunks) == 17
+    return
+  ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
+  assert len(chunks) == 32 and mask.all()
+  if seed == 790:
+    with pytest.raises(ValueError, match=r"ambiguous expert cutoff at \[0, 643\]"):
+      warmup_reference(weights, grid, ids, pos, mask)
+    return
+  terms, _ = warmup_reference(weights, grid, ids, pos, mask)
+  check = partial(warmup_assignments, terms, groups, experts, layer=0)
+  check(chunks)
+  if seed == 789 and dtype == torch.float16:
+    for role in ("group_ids_0", "expert_ids_0"):
+      damaged = chunks[0].copy()
+      values = damaged.pop(role)
+      with pytest.raises(ValueError, match=role):
+        check([damaged, *chunks[1:]])
+      for bad in (values[:, :-1], values.float(), values.roll(1, dims=1)):
+        with pytest.raises(a.NumericalConflict, match=role):
+          check([{**damaged, role: bad}, *chunks[1:]])
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize(
   "seed,dtype,policy,groups,experts",
@@ -1580,16 +1681,11 @@ GATE_EFFECTS = {
   ],
 )
 @torch.no_grad()
-def test_joint_warmup(pinned_yarn, seed, dtype, policy, groups, experts, monkeypatch):
+def test_joint_warmup(pinned_yarn, seed, dtype, policy, groups, experts):
   _, model, weights, grid = released_decoder(pinned_yarn, dtype, policy, seed=seed)
   chunks = []
 
-  @contextmanager
-  def observe(end, tokens, valid):
-    assert end - tokens.size(1) == 64 * len(chunks)
-    with native_route(f"warm.{end}", model.model.layers[1].mlp, tokens, valid) as observed:
-      yield
-    chunks.append(observed)
+  observe = partial(observe_warmup, model, chunks, 1)
 
   if experts is None:
     # The chunk starts at 768. Its first ambiguous expert is query 768 + 51.
@@ -1603,31 +1699,10 @@ def test_joint_warmup(pinned_yarn, seed, dtype, policy, groups, experts, monkeyp
   with gate.register_forward_pre_hook(lambda _, args: inputs.append(args[0])):
     ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
   assert len(chunks) == 32 and mask.all()
-  # Capture the independent full-prefix terms before reference slices the last query.
-  mixture = a.mixture
-  terms, reference = {}, []
-
-  def record(*args, **kwargs):
-    assert not terms
-    reference.append(args[2][:, :2047])
-    terms.update(mixture(*args, **kwargs))
-    return terms
-
-  indexed.use_rounded_phases(monkeypatch, grid)
-  with monkeypatch.context() as patch:
-    patch.setattr(a, "mixture", record)
-    a.reference(weights, ids[:, :2048], mask[:, :2048], pos[:, :2048], 2047, include_sdpa=True)
-  assignments = {}
-  for role, positions in (("group_ids", groups), ("expert_ids", experts)):
-    original = terms[role][:, :2047]
-    observed = torch.cat([chunk[f"{role}_1"] for chunk in chunks], dim=1)
-    assignments[role] = observed
-    assert observed.shape == original.shape and observed.size(1) == 2047
-    assert observed.dtype == original.dtype == torch.long
-    assert (observed != original).any(-1)[0].nonzero().flatten().tolist() == positions
+  terms, reference_input = warmup_reference(weights, grid, ids, pos, mask)
+  assignments = warmup_assignments(terms, groups, experts, chunks, layer=1)
 
   if policy == "parameters" and seed in (790, 791):
-    (reference_input,) = reference
     assert len(inputs) == 32
     live = torch.cat(inputs, dim=1)
     excluded = (698, 1443) if seed == 790 and dtype == torch.bfloat16 else ()

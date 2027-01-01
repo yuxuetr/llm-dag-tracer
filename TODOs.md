@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P781–P785](#p781p785-design-and-acceptance) — **0/5 tasks complete** (T1032–T1036).
+[P781–P785](#p781p785-design-and-acceptance) — **1/5 tasks complete** (T1032–T1036).
 
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
@@ -7887,9 +7887,9 @@ public fields and checkpoint byte accounting unchanged.
 
 ## P781 — Verify prepared gate precision
 
-**Progress** — **0/1 engine tasks complete** (T1032). **P0**
+**Progress** — **1/1 engine tasks complete** (T1032). **P0**
 
-- [ ] **T1032** *(TODO)* T1031. Check all 58 gates, folded representatives and three precision policies against the pinned meta model. Verify the synthetic state before and after assignment. Reject missing, retyped or mis-shaped gate and buffer evidence.
+- [x] **T1032** *(DONE)* T1031. Check all 58 gates, folded representatives and three precision policies against the pinned meta model. Verify the synthetic state before and after assignment. Reject missing, retyped or mis-shaped gate and buffer evidence. — Both builds verified 58 pinned gates, one folded gate and six synthetic precision combinations. Four isolated state faults were detected. [T1032](calibration/verification.md#t1032-results).
 
 ## P782 — Isolate changed assignments
 

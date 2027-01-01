@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P780](#p780--scope-router-cutoffs-to-valid-queries) — **0/1 tasks complete** (T1031).
+[P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
 [P775–P779](#p775p779-design-and-acceptance) — **5/5 tasks complete** (T1026–T1030).
 
@@ -7860,6 +7860,6 @@ score order, ID range and uniqueness checks on all slots.
 Compare with the same mask when the current chunk is shorter
 than the prefix. Leave the public protocol and limits unchanged.
 
-**Progress** — **0/1 engine tasks complete** (T1031). **P0**
+**Progress** — **1/1 engine tasks complete** (T1031). **P0**
 
-- [ ] **T1031** *(TODO)* T1030. Recover the masked cases at seeds 954 and 985. Reject the valid near tie at seed 866, malformed IDs on padding and mismatched masks. Recheck the paired sample and affected paths in both environments.
+- [x] **T1031** *(DONE)* T1030. Recover the masked cases at seeds 954 and 985. Reject the valid near tie at seed 866, malformed IDs on padding and mismatched masks. Recheck the paired sample and affected paths in both environments. — Both masked cases recovered. One valid ambiguity remains in 480 paired requests. Passed IDs cover all 7,260 cases per build. [T1031](calibration/verification.md#t1031-results).

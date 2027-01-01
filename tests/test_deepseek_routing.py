@@ -442,37 +442,50 @@ def check_v2(gate, x, calls, output):
   return route, gaps
 
 
-def compare_v2(original, rounded, live):
+def v2_ambiguities(original, rounded, live) -> dict[str, list[int]]:
+  issues = {}
   for path, (_, gaps) in zip(("original", "rounded", "live"), (original, rounded, live)):
     for kind, gap in gaps.items():
-      ambiguous = (gap <= 1e-6).nonzero().flatten().tolist()
-      if ambiguous:
-        raise ValueError(f"ambiguous {path} {kind} cutoff at {ambiguous}")
+      if not torch.isfinite(gap).all():
+        raise ValueError(f"nonfinite {path} {kind} gap")
+      rows = (gap <= 1e-6).nonzero().flatten().tolist()
+      if rows:
+        issues[f"{path} {kind}"] = rows
+  return issues
+
+
+def compare_v2(original, rounded, live):
+  if issues := v2_ambiguities(original, rounded, live):
+    raise ValueError(f"ambiguous V2 cutoffs {issues}")
   target, observed = rounded[0], live[0]
-  torch.testing.assert_close(observed.logits.double(), target.logits, rtol=0, atol=2e-5)
   assert changed(target, observed) == ([], [])
   return changed(original[0], observed)
+
+
+def measure_v2(cfg, x, weight, dtype):
+  gate = make_v2_gate(cfg, weight.to(dtype))
+  inputs = x.to(dtype)
+  with Rankings() as trace:
+    output = gate(inputs)
+  live = check_v2(gate, inputs, trace.calls, output)
+  replay(cfg, gate, export_gate(gate, inputs), inputs, trace.calls, output)
+  original = v2_selection(x.double() @ weight.double().T)
+  rounded = v2_selection(inputs.double() @ gate.weight.double().T)
+  ref = rounded[0].logits
+  torch.testing.assert_close(live[0].logits.double(), ref, rtol=0, atol=2e-5)
+  selected = (ref.gather(1, output[2]) - ref.logsumexp(-1, keepdim=True)).exp()
+  torch.testing.assert_close(
+    output[1].double(), selected * cfg.routed_scaling_factor, rtol=2e-5, atol=0
+  )
+  return original, rounded, live
 
 
 @pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_full_router_v2_native(router_config, dtype):
   x, weight = v2_operands(router_config, 793)
-  gate = make_v2_gate(router_config, weight.to(dtype))
-  inputs = x.to(dtype)
-  with Rankings() as trace:
-    output = gate(inputs)
-  live = check_v2(gate, inputs, trace.calls, output)
-  replay(router_config, gate, export_gate(gate, inputs), inputs, trace.calls, output)
-  original = v2_selection(x.double() @ weight.double().T)
-  rounded = v2_selection(inputs.double() @ gate.weight.double().T)
-  changes = compare_v2(original, rounded, live)
-  ref = rounded[0].logits
-  selected = (ref.gather(1, output[2]) - ref.logsumexp(-1, keepdim=True)).exp()
-  torch.testing.assert_close(
-    output[1].double(), selected * router_config.routed_scaling_factor, rtol=2e-5, atol=0
-  )
-  if gate.topk_method == "greedy":
+  changes = compare_v2(*measure_v2(router_config, x, weight, dtype))
+  if router_config.topk_method == "greedy":
     assert changes == ([], [3, 218] if dtype == torch.bfloat16 else [])
   elif dtype == torch.bfloat16:
     assert changes == ([30, 148], [7, 10, 30, 148])
@@ -537,3 +550,58 @@ def test_full_router_v2_export_faults(router_config):
   graph.recompile()
   with pytest.raises(AssertionError, match="global softmax"):
     replay(router_config, gate, graph, x, calls, eager)
+
+
+@pytest.mark.parametrize("router_config", ["V2"], indirect=True)
+@pytest.mark.parametrize(("seed", "row"), [(792, 181), (795, 126)])
+def test_full_router_v2_batch_cutoffs(router_config, seed, row):
+  x, weight = v2_operands(router_config, seed)
+  for size in (256, 32, 16, 8, 4, 2, 1):
+    i = row % size
+    block = x[row - i : row - i + size]
+    original, rounded, live = measure_v2(router_config, block, weight, torch.float32)
+    assert torch.equal(block[i], x[row])
+    with pytest.raises(ValueError, match="original group"):
+      compare_v2(original, rounded, live)
+    issues = v2_ambiguities(original, rounded, live)
+    assert issues["original group"] == issues["rounded group"] == [i]
+    assert issues.get("live group", []) == ([i] if live[1]["group"][i] <= 1e-6 else [])
+
+    # Hold the projection fixed while changing softmax precision in each direction.
+    ref, observed = original[0], live[0]
+    once, _ = v2_selection(ref.logits.float())
+    promoted, _ = v2_selection(observed.logits.double())
+    assert changed(ref, once) == changed(observed, promoted) == ([], [])
+    if seed == 792:
+      assert ref.groups[i].tolist() == [1, 2, 4]
+      assert ref.experts[i].tolist() == [34, 36, 49, 53, 85, 86]
+      assert ref.logits[i, 34] > ref.logits[i, 8]
+      assert issues["live group"] == [i]
+      # BLAS implementations can accumulate the same dot products in different orders.
+      if observed.logits[i, 8] > observed.logits[i, 34]:
+        assert observed.groups[i].tolist() == [0, 2, 4]
+        assert observed.experts[i].tolist() == [8, 14, 17, 49, 53, 86]
+      else:
+        assert changed(ref, observed) == ([], [])
+    else:
+      assert ref.groups[i].tolist() == [4, 5, 6]
+      assert ref.experts[i].tolist() == [83, 91, 105, 115, 130, 133]
+      assert changed(ref, observed) == ([], [])
+      assert original[1]["group"][i].item() == pytest.approx(9.86315515e-7, abs=1e-13)
+
+
+@pytest.mark.parametrize("path", ["original", "rounded", "live"])
+@pytest.mark.parametrize("kind", ["group", "expert"])
+def test_full_router_v2_strict_cutoffs(path, kind):
+  x = torch.arange(160, dtype=torch.float64).view(1, -1)
+  runs = {name: v2_selection(x / 20) for name in ("original", "rounded", "live")}
+  gap = runs[path][1][kind]
+  gap.fill_(1e-6)
+  assert v2_ambiguities(*runs.values()) == {f"{path} {kind}": [0]}
+  with pytest.raises(ValueError, match=f"{path} {kind}"):
+    compare_v2(*runs.values())
+  gap.fill_(1.000001e-6)
+  assert compare_v2(*runs.values()) == ([], [])
+  gap.fill_(torch.nan)
+  with pytest.raises(ValueError, match=f"{path} {kind}"):
+    compare_v2(*runs.values())

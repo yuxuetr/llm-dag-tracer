@@ -35930,3 +35930,29 @@ exported softmax to the row axis. Each failed at its own
 check. The eager weight remained unchanged. The explicit
 ranking count check also avoids relying on the framework's
 generic sequence length error for missing evidence.
+
+### T1086 results
+
+Run the T1084 command with `-k 'v2 and cutoffs'`. Both
+environments passed all 44 router tests including the eight
+new cutoff cases. For each of the [two T1083 rows](#v2-near-the-third-group-cutoff)
+replay aligned blocks of 256, 32, 16, 8, 4, 2 and 1 rows.
+All fourteen exports matched eager exactly on this arm64 CPU.
+
+For seed 792, row 181, sizes 2 through 256 in the sample
+preferred expert 8 over 34 in the projection and replaced
+three experts relative to the single row. FP64 softmax on
+live logits preserved that order. A single FP32 cast after
+FP64 projection retained expert 34. The CPU-dependent order
+is checked against the live projection. Both outcomes must
+fail strict comparison because the group gaps are below 1e-6.
+
+For seed 795, row 126, the selected experts stayed fixed.
+The sampled multi-row gaps were 1.072884e-6 and the single
+row gap was 9.946525e-7. Both FP64 controls gave 9.863155e-7.
+All sizes failed strict comparison, including the six where
+the live result alone passed. The validator now identifies
+every ambiguous path, boundary and row. Altering only one
+gap at a time confirms rejection at exactly 1e-6 and on NaN,
+and acceptance just above the threshold, on all three paths
+for both group and expert cutoffs.

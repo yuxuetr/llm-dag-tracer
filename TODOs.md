@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P770–P774](#p770p774-design-and-acceptance) — **2/5 tasks complete** (T1021–T1025).
+[P770–P774](#p770p774-design-and-acceptance) — **3/5 tasks complete** (T1021–T1025).
 
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
@@ -7782,9 +7782,9 @@ interfaces and public field counts independent of this work.
 
 ## P772 — Validate frozen limits on fresh requests
 
-**Progress** — **0/1 engine tasks complete** (T1023). **P0**
+**Progress** — **1/1 engine tasks complete** (T1023). **P0**
 
-- [ ] **T1023** *(TODO)* T1022. Replay seeds 804–806 without retuning. Report the full denominator and changed or ambiguous selections, check missing and corrupt measurements, retain the adjacent FP32 controls.
+- [x] **T1023** *(DONE)* T1022. Replay seeds 804–806 without retuning. Report the full denominator and changed or ambiguous selections, check missing and corrupt measurements, retain the adjacent FP32 controls. — All 679 matching measurements passed on seven requests per build. Five BF16 requests changed sets. [T1023](calibration/verification.md#t1023-results).
 
 ## P773 — Verify exported routing with indexed attention
 

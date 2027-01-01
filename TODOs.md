@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P863–P867](#p863p867-design-and-acceptance) — **3/5 tasks complete** (T1114–T1118).
+[P863–P867](#p863p867-design-and-acceptance) — **4/5 tasks complete** (T1114–T1118).
 
 
 [P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
@@ -8850,9 +8850,9 @@ weights or opaque kernel costs. Preserve the public protocols.
 
 ## P866 — Compare paired and single tokens
 
-**Progress** — **0/1 engine tasks complete** (T1117). **P1**
+**Progress** — **1/1 engine tasks complete** (T1117). **P1**
 
-- [ ] **T1117** *(TODO)* T1116. Compare a pair with its separate calls on the same published-width bank. Check repeated experts, idle offsets, the shared branch and fixed-factor replay. Detect a token mix-up.
+- [x] **T1117** *(DONE)* T1116. Compare a pair with its separate calls on the same published-width bank. Check repeated experts, idle offsets, the shared branch and fixed-factor replay. Detect a token mix-up. — Both builds passed all 228 gate and expert tests. Single-token factors accounted for every parent difference across all six pairs per kernel. [T1117](calibration/verification.md#t1117-results).
 
 ## P867 — Reconcile measurements
 

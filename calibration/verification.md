@@ -35956,3 +35956,38 @@ every ambiguous path, boundary and row. Altering only one
 gap at a time confirms rejection at exactly 1e-6 and on NaN,
 and acceptance just above the threshold, on all three paths
 for both group and expert cutoffs.
+
+### T1087 results
+
+Run the T1084 command. The 36 seed, gate and precision
+combinations now exercise both eager and export, including
+the six stable cases from T1084. The two builds reproduced the
+[T1083 diagnostic](#full-v2-and-v2-lite-diagnostic) row by row.
+The table counts each 256-row draw once per gate and cast.
+The last two columns compare the eligible rows to FP64 on
+original operands. Every eligible choice agreed with FP64 on
+rounded operands. The outputs, rankings and slot order agreed
+exactly between eager and export even on the excluded rows.
+
+| Gate | Cast | Eligible / 1,536 | Excluded | Group changes | Expert set changes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| V2 | FP32 | 1,533 | 3 | 0 | 0 |
+| V2 | FP16 | 1,530 | 6 | 1 | 3 |
+| V2 | BF16 | 1,533 | 3 | 14 | 25 |
+| V2-Lite | FP32 | 1,534 | 2 | N/A | 0 |
+| V2-Lite | FP16 | 1,534 | 2 | N/A | 1 |
+| V2-Lite | BF16 | 1,534 | 2 | N/A | 17 |
+
+The V2 original group exclusions are seed 791 row 98, seed
+792 row 181 and seed 795 row 126. FP16 adds rounded and live
+expert exclusions at seed 791 rows 122 and 215 and seed 794
+row 69. Lite has original expert exclusions at seed 791 row
+250 and seed 792 row 141. It has no group ranking.
+
+Strict comparison still rejects each run with an ambiguous
+row. The diagnostic requires the exact sorted union from all
+three paths. An isolated control rejects partial, duplicate
+and extra exclusions and a changed expert in a retained row.
+Six cutoff controls exposed acceptance of an empty gap vector.
+Missing or truncated gap records now fail before filtering.
+These checks establish routing on synthetic tensors only.

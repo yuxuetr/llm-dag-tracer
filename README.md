@@ -2095,6 +2095,17 @@ and BF16 on 33. One BF16 row changed only the group mask.
 These counts describe the sampled CPU gates. They exclude
 the expert networks and give no checkpoint accuracy estimate.
 
+The same command checks [V2 and V2-Lite](calibration/verification.md#t1087-results)
+at their published gate widths. V2 selects three groups by
+maximum probability before choosing six experts. Lite selects
+six directly. Both keep the selected global softmax weights
+and apply their configured scale. A gap at or below 1e-6 on
+any applicable boundary in the original FP64, rounded FP64
+or live calculation makes the row ambiguous. The diagnostic
+lists those rows separately. For example, switching from a
+batch to a [single row](calibration/verification.md#t1086-results)
+changed three V2 experts inside that ambiguity range.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

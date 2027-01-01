@@ -444,8 +444,14 @@ def check_v2(gate, x, calls, output):
 
 def v2_ambiguities(original, rounded, live) -> dict[str, list[int]]:
   issues = {}
-  for path, (_, gaps) in zip(("original", "rounded", "live"), (original, rounded, live)):
+  shape = original[0].logits.shape
+  required = {"group", "expert"} if shape[1] == 160 else {"expert"}
+  for path, (route, gaps) in zip(("original", "rounded", "live"), (original, rounded, live)):
+    if route.logits.shape != shape or set(gaps) != required:
+      raise ValueError(f"incomplete {path} cutoffs")
     for kind, gap in gaps.items():
+      if gap.shape != (shape[0],):
+        raise ValueError(f"incomplete {path} {kind} gap")
       if not torch.isfinite(gap).all():
         raise ValueError(f"nonfinite {path} {kind} gap")
       rows = (gap <= 1e-6).nonzero().flatten().tolist()
@@ -454,12 +460,20 @@ def v2_ambiguities(original, rounded, live) -> dict[str, list[int]]:
   return issues
 
 
-def compare_v2(original, rounded, live):
-  if issues := v2_ambiguities(original, rounded, live):
-    raise ValueError(f"ambiguous V2 cutoffs {issues}")
-  target, observed = rounded[0], live[0]
-  assert changed(target, observed) == ([], [])
-  return changed(original[0], observed)
+def compare_v2(original, rounded, live, *, excluded=()) -> tuple[list[int], list[int]]:
+  issues = v2_ambiguities(original, rounded, live)
+  # Diagnostic runs must account for exactly the union, even when only one path is close.
+  omitted = {row for rows in issues.values() for row in rows}
+  if sorted(omitted) != list(excluded):
+    raise ValueError(f"ambiguous V2 cutoffs {issues}, requested exclusions {excluded}")
+
+  def eligible_changes(reference):
+    groups, experts = changed(reference, live[0])
+    return sorted(set(groups) - omitted), sorted(set(experts) - omitted)
+
+  conflicts = eligible_changes(rounded[0])
+  assert conflicts == ([], []), f"rounded FP64 disagreement {conflicts}"
+  return eligible_changes(original[0])
 
 
 def measure_v2(cfg, x, weight, dtype):
@@ -482,17 +496,53 @@ def measure_v2(cfg, x, weight, dtype):
 
 @pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_full_router_v2_native(router_config, dtype):
-  x, weight = v2_operands(router_config, 793)
-  changes = compare_v2(*measure_v2(router_config, x, weight, dtype))
-  if router_config.topk_method == "greedy":
-    assert changes == ([], [3, 218] if dtype == torch.bfloat16 else [])
-  elif dtype == torch.bfloat16:
-    assert changes == ([30, 148], [7, 10, 30, 148])
-  elif dtype == torch.float16:
-    assert changes == ([30], [30])
+@pytest.mark.parametrize("seed", range(791, 797))
+def test_full_router_v2_seed_changes(router_config, dtype, seed):
+  x, weight = v2_operands(router_config, seed)
+  runs = measure_v2(router_config, x, weight, dtype)
+  lite = router_config.topk_method == "greedy"
+  if lite:
+    assert all(route.groups.size(1) == 0 and set(gaps) == {"expert"} for route, gaps in runs)
+    excluded = {791: [250], 792: [141]}.get(seed, [])
   else:
-    assert changes == ([], [])
+    excluded = {791: [98], 792: [181], 795: [126]}.get(seed, [])
+    if dtype == torch.float16:
+      excluded += {791: [122, 215], 794: [69]}.get(seed, [])
+  if excluded:
+    with pytest.raises(ValueError, match="ambiguous V2"):
+      compare_v2(*runs)
+
+  groups, experts = compare_v2(*runs, excluded=excluded)
+  if dtype == torch.float32:
+    assert not groups and not experts
+  elif dtype == torch.float16:
+    assert groups == ([30] if not lite and seed == 793 else [])
+    changes = {791: [86]} if lite else {791: [232], 793: [30], 794: [90]}
+    assert experts == changes.get(seed, [])
+  elif lite:
+    assert not groups
+    assert (
+      experts
+      == ([4, 38, 150, 157], [5, 237, 240], [3, 218], [2, 224, 237], [248], [14, 81, 234, 255])[
+        seed - 791
+      ]
+    )
+  else:
+    assert (
+      groups
+      == ([37, 111], [9, 89, 96], [30, 148], [151], [158], [29, 112, 120, 164, 191])[seed - 791]
+    )
+    assert (
+      experts
+      == (
+        [13, 37, 54, 55, 111, 205, 232],
+        [9, 82, 89, 96],
+        [7, 10, 30, 148],
+        [8, 151],
+        [158],
+        [29, 112, 120, 130, 158, 164, 191],
+      )[seed - 791]
+    )
 
 
 @pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
@@ -605,3 +655,25 @@ def test_full_router_v2_strict_cutoffs(path, kind):
   gap.fill_(torch.nan)
   with pytest.raises(ValueError, match=f"{path} {kind}"):
     compare_v2(*runs.values())
+  runs[path][1][kind] = gap[:0]
+  with pytest.raises(ValueError, match=f"incomplete {path}"):
+    compare_v2(*runs.values())
+  del runs[path][1][kind]
+  with pytest.raises(ValueError, match=f"incomplete {path}"):
+    compare_v2(*runs.values())
+
+
+def test_full_router_v2_exclusion_faults():
+  logits = torch.arange(160, dtype=torch.float64).expand(3, -1) / 20
+  original, rounded, live = (v2_selection(logits) for _ in range(3))
+  original[1]["group"][0] = 0
+  rounded[1]["expert"][0] = 0
+  live[1]["expert"][1] = 0
+  live[0].experts[:2, 0] = 0
+  for wrong in ([0], [0, 0, 1], [0, 1, 2]):
+    with pytest.raises(ValueError, match="ambiguous V2"):
+      compare_v2(original, rounded, live, excluded=wrong)
+  assert compare_v2(original, rounded, live, excluded=[0, 1]) == ([], [])
+  live[0].experts[2, 0] = 0
+  with pytest.raises(AssertionError, match="rounded FP64"):
+    compare_v2(original, rounded, live, excluded=[0, 1])

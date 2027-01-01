@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P863–P867](#p863p867-design-and-acceptance) — **2/5 tasks complete** (T1114–T1118).
+[P863–P867](#p863p867-design-and-acceptance) — **3/5 tasks complete** (T1114–T1118).
 
 
 [P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
@@ -8844,9 +8844,9 @@ weights or opaque kernel costs. Preserve the public protocols.
 
 ## P865 — Isolate projection rounding
 
-**Progress** — **0/1 engine tasks complete** (T1116). **P1**
+**Progress** — **1/1 engine tasks complete** (T1116). **P1**
 
-- [ ] **T1116** *(TODO)* T1115. Exchange FP16 packed projections in both directions, test cancellation and reproduce the BF16 channel 937 midpoint with explicit FP32 orders. Check the effects through the parent.
+- [x] **T1116** *(DONE)* T1115. Exchange FP16 packed projections in both directions, test cancellation and reproduce the BF16 channel 937 midpoint with explicit FP32 orders. Check the effects through the parent. — Each build passed 22 checks including 40 projection exchanges. Explicit sums reproduced the FP16 cancellation. The BF16 endpoint edit changed only channel 937. [T1116](calibration/verification.md#t1116-results).
 
 ## P866 — Compare paired and single tokens
 

@@ -1981,8 +1981,8 @@ On [12 fresh requests](calibration/verification.md#t1023-results)
 with a three-key budget, seven retained the same selections.
 All 679 numerical measurements from those requests met the
 [frozen limits](calibration/verification.md#t1022-results).
-Five BF16 requests changed keys and remain outside those
-bounds. These CPU checks cover selected synthetic paths.
+Five BF16 requests changed keys and were excluded from the
+error comparison. These CPU checks cover selected synthetic paths.
 Checkpoint values and internal top-k costs remain unverified.
 
 For [routed exports](calibration/verification.md#t939-results), the tests

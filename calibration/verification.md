@@ -33306,7 +33306,7 @@ batched expert backend on the prepared model.
 
 Start from eight native slots with the two padded rows at
 seed 789. Export slots nine and ten separately and feed the
-first program's six outputs into the second decoder alongside
+first program's six cache outputs into the second decoder alongside
 the next token, positions and mask. Compare the two compact
 rank sets with independent physical selections and both SDPA
 masks. At the router verify distinct top-two group members
@@ -33324,3 +33324,95 @@ leaders, winning groups, final IDs, reductions, the shared
 operand and the second compact state. A missing router
 selection and a changed schedule also failed. This joint
 test uses FP32, synthetic parameters and three key slots.
+
+### T1025 results
+
+Use the [T946 builds](#t946-results) offline. Both still report
+Python 3.12.9, Torch 2.15.0 and Diffusers 0.43.0. Transformers
+is 5.26.0 or 5.28.0.dev0 at the same clean source revision.
+Repeat the [T1019](#t1019-results) regression and baseline checks.
+Reconcile the union of passed IDs with the full collection
+including generation. The initial loopback skip was rerun
+successfully on two local Gloo ranks.
+
+| Check | Locked | Source |
+| --- | ---: | ---: |
+| Unique Python tests passed | 7158 | 7158 |
+| Rust tests passed with CLI | 93 | 93 |
+| Reviewed Python warnings | 18 | 18 |
+| Pyright errors and warnings | 0 | 0 |
+
+The indexed file added 76 tests. The 2,070 attention tests ran
+alongside development. After the shared observer change, rerun
+the 226 cases matching `moe or route` and all 437 YaRN and indexed
+cases. Both Ruff checks passed on 124 files. The reviewed warnings
+remain 17 tensor assignments during export and one legacy weight
+normalization. Cargo still reports xcrun SDK diagnostics.
+
+All 16 saved digests matched. The T919 FP32 and T957 SDPA
+reports reproduced byte for byte (74 and 336 requests, with
+17,544 measurements in the latter). These reports exclude the
+new synthetic cases. Both T914 offline native rebuilds using
+the saved graphs matched. All 75 configuration digests matched,
+69 resolved natively, three header sets remain unavailable
+and five position limits remain absent. No weights were
+downloaded and no remote model code ran.
+
+| Public scope | Verified fields | Applicable fields | Fully verified models |
+| --- | ---: | ---: | ---: |
+| 69 native | 5197 | 5673 | 0 |
+| All 75 | 5300 | 6296 | 0 |
+
+The native remainder includes 414 partial fields, 56 unknown,
+three DeepSeek size conflicts, two RWKV logits mismatches and
+one SmolLM dtype mismatch. All 36 opaque cost fields still
+include top-k. Observed rankings do not establish internal costs.
+
+#### Routed low-precision experiment
+
+On both builds repeat the [T1024](#t1024-results) model setup
+for seeds 789–800, using the corresponding T1016 input IDs and
+masks. Reinitialize the routed model at the same seed and
+randomize its correction bias in the same RNG context.
+Use the full ten-token eager request. For BF16 and FP16,
+load the FP32 state into a model constructed with the target
+dtype or cast a copy of the full model. Keep the original
+parameters for the rounded-phase FP64 prefix. The constructor
+keeps the router weight in FP32 while a full cast rounds it.
+
+Run `ranking` on both indexers, hook the four-group top-k
+input and output at shape (20, 4), and use `observe_mixture`
+to compare sorted expert IDs. Exclude padded queries.
+Both builds gave the following differences at zero-based row 1.
+Every other valid token matched at these three decision points.
+
+| Seed | Path | Query | Groups, FP64 → native | Experts, FP64 → native |
+| ---: | --- | ---: | --- | --- |
+| 795 | BF16 and FP16 constructor | 8 | 0,2 → 0,2 | 1,6,7 → 1,2,6 |
+| 797 | BF16 cast | 9 | 1,3 → 1,3 | 4,9,10 → 3,4,9 |
+| 800 | Both BF16 paths | 6 | 0,1 → 1,3 | 2,3,4 → 3,4,10 |
+
+No key set changed in 1,440 valid layer queries. Two of 720
+group decisions and five of 720 expert decisions changed
+across five of 48 requests. For seed 800 BF16 constructor,
+group 0 exceeded group 3 by 0.00088631 in FP64 and trailed
+by 0.00038064 in the native call. The maximum logit difference
+at the changed token stayed below 0.022582 across these
+five cases. This exploratory sample excludes exported execution
+and contributes no new precision limits.
+
+#### Priorities after T1025
+
+1. Check the five routed cases and stable controls in full
+   and chunked eager execution. Separate group reversals from
+   final expert changes and verify actual dispatch for both.
+   Account for the router weight, correction bias and grid
+   precision independently.
+2. Replay both exported steps with low-precision routed states.
+   Include an earlier change in the native history. Require
+   agreement on keys, groups and experts before calibrating
+   any joint path. Preserve the T1022 dense bounds.
+3. Extend the [T1019 released-budget control](#t1019-results)
+   to exported low-precision steps at 2048 and 2049 tokens.
+   Check both layer exclusions and distinguish score overlap
+   from an actual wrong compact rank.

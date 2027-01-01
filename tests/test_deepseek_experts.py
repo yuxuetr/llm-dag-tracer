@@ -3,6 +3,7 @@
 import math
 from copy import deepcopy
 from functools import partial
+from itertools import pairwise
 
 import pytest
 import test_deepseek_routing as routing
@@ -252,3 +253,75 @@ def test_v2_expert_fp16_cross(router_config):
     SwapProduct("packed", batched["packed"].roll(1, 0), batched["packed"]),
   ):
     capture(block, x)
+
+
+def midpoint(block, x, ids, calls, channel):
+  # Locate by token and expert because topk(sorted=False) need not preserve slot order.
+  i = 4 * ids.size(1) + (ids[4] == 126).nonzero().item()
+  packed = (x[4].double() @ block.experts.gate_up_proj[126].double().T).bfloat16()
+  gate, up = packed.double().chunk(2)
+  active = (gate * gate.sigmoid()).bfloat16() * up.bfloat16()
+  if "down_input" not in calls:
+    raise ValueError("missing down_input")
+  torch.testing.assert_close(calls["down_input"][i], active, rtol=0, atol=0)
+  terms = active.float() * block.experts.down_proj[126, channel].float()
+  assert terms.shape == (8,)
+  # Two explicit summation orders bound this example without assuming either kernel's order.
+  zero = torch.zeros((), dtype=torch.float32)
+  low = sum(terms, zero).bfloat16()
+  high = sum(terms.flip(0), zero).bfloat16()
+  assert torch.nextafter(low, low.new_tensor(torch.inf)) == high, "adjacent midpoint values"
+  middle = (low.double() + high.double()) / 2
+  assert middle - terms.double().sum() == 2**-27, "midpoint distance"
+  return i, low.item(), high.item()
+
+
+@pytest.mark.parametrize("router_config", ["V2"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_bf16_midpoint(router_config):
+  block, x, ids, scales = sparse_case(router_config, torch.bfloat16)
+  calls, _ = capture(block, x)
+  channel = 4508
+  i, low, high = midpoint(block, x, ids, calls, channel)
+  assert (low, high) == (0.11572265625, 0.1162109375)
+  assert calls["down"][i, channel].item() in (low, high)
+  block.config._experts_implementation = "grouped_mm"
+  grouped, _ = capture(block, x)
+  assert grouped["selected"].flatten(0, 1)[i, channel].item() in (low, high)
+  with pytest.raises(AssertionError, match="midpoint"):
+    midpoint(block, x, ids, calls, channel + 1)
+  incomplete = calls.copy()
+  del incomplete["down_input"]
+  with pytest.raises(ValueError, match="down_input"):
+    midpoint(block, x, ids, incomplete, channel)
+
+  block.config._experts_implementation = "batched_mm"
+  shared = block.shared_experts(x)
+  assert shared[4, channel].item() == 1.3828125
+  before = None
+  sums = []
+  rounded = [0.388671875] * 2 + [0.390625] * 7 + [0.392578125] * 8 + [0.39453125]
+  for step, expected in enumerate(rounded):
+    down = calls["down"].clone()
+    down[i, channel] = low + step * (high - low)
+    with SwapProduct("down", calls["down"], down) as swap:
+      replay, output = capture(block, x)
+    assert swap.hits == 1
+    routed = check_reduction(replay, down, scales)
+    result = output.flatten(0, 1)
+    torch.testing.assert_close(result, routed + shared, rtol=0, atol=0)
+    sums.append(replay["reduced"][4, channel].item())
+    if before is None:
+      before = result
+    assert (result != before).nonzero().tolist() == ([[4, channel]] if step == 17 else [])
+    assert routed[4, channel].item() == expected
+    assert result[4, channel].item() == (1.78125 if step == 17 else 1.7734375)
+    if step == 1:
+      # The cast hides the difference, but the restored slot must still be checked.
+      wrong = down.clone()
+      wrong[i, channel] = low
+      with pytest.raises(AssertionError, match="selected"):
+        check_reduction(replay, wrong, scales)
+  assert sums[0] == pytest.approx(0.38926822, abs=1e-5)
+  assert sums[1] == pytest.approx(0.38953197, abs=1e-5)
+  assert all(a < b for a, b in pairwise(sums))

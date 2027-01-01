@@ -36208,3 +36208,36 @@ FP16 step toward positive infinity on the first token,
 expert 90 or 20 respectively for V2 or Lite. Both edits
 affect activation channel 2 and only that token. A rolled
 baseline fails before substitution.
+
+### T1091 results
+
+The T1089 command passed all 11 tests on both builds.
+For the BF16 case locate expert 126 on zero-based token 4
+without assuming an order for unsorted top-k. Recompute its
+packed vector in FP64, cast to BF16, round SiLU and multiply
+by the up projection. These eight activations matched the
+actual down input. At channel 4,508 the [T1088 dot product](#a-difference-hidden-by-bf16-rounding)
+is exactly 2⁻²⁷ below the midpoint. Forward and reverse
+FP32 additions round to adjacent BF16 values. Either
+native result is permitted. No kernel order is inferred.
+
+Starting at the lower value 0.11572265625, substitute
+18 successive BF16 values spaced by 2⁻¹¹ at just that
+location in the batched block. Check the slot, weighted
+terms, FP32 sum, cast and final result at each step.
+Every FP32 sum increased. For the fixed input the shared
+value was 1.3828125. Both builds produced these results.
+
+| Steps from lower value | BF16 routed | With shared |
+| --- | ---: | ---: |
+| 0–1 | 0.388671875 | 1.7734375 |
+| 2–8 | 0.390625 | 1.7734375 |
+| 9–16 | 0.392578125 | 1.7734375 |
+| 17 | 0.39453125 | 1.78125 |
+
+The output cast hid the first change and the shared addition
+hid two later cast transitions. Step 17 changed only the
+target token and channel. The checker rejected the adjacent
+channel, missing down input and a stale slot at step one
+even though its output still matched. Steps beyond the
+two adjacent results are controlled perturbations.

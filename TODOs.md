@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P797](#p797--handle-masked-and-underfilled-index-selections) — **0/1 tasks complete** (T1048).
+[P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
 
 
 [P792–P796](#p792p796-design-and-acceptance) — **5/5 tasks complete** (T1043–T1047).
@@ -8048,7 +8048,7 @@ production casts, public evidence grades or protocol changes.
 
 ## P797 — Handle masked and underfilled index selections
 
-**Progress** — **0/1 engine tasks complete** (T1048). **P0**
+**Progress** — **1/1 engine tasks complete** (T1048). **P0**
 
 The [T1047 five-token probe](calibration/verification.md#priorities-after-t1047)
 found a false rejection while checking the changed token itself.
@@ -8060,4 +8060,4 @@ physical selection from the row mask and observed ranks. Require
 valid score support and a complete set of unique in-range raw ranks,
 even for a masked query. Keep full-budget faults detectable.
 
-- [ ] **T1048** *(TODO)* T1047. Replay both early BF16 seeds from a one-token prefix through length six. Check masked and underfilled rows, physical keys, live dispatch, six carried states and the first eviction. Reject damaged records and reconcile both offline suites.
+- [x] **T1048** *(DONE)* T1047. Replay both early BF16 seeds from a one-token prefix through length six. Check masked and underfilled rows, physical keys, live dispatch, six carried states and the first eviction. Reject damaged records and reconcile both offline suites. — Both builds passed 7,380 Python tests. Two five-step exports passed, with the eager and SDPA difference recorded separately. [T1048](calibration/verification.md#t1048-results).

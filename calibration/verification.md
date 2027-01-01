@@ -36112,11 +36112,19 @@ on the measured operands. This illustrates sensitivity to
 summation order. The kernel's internal order remains unknown.
 
 ```python
-terms = torch.tensor([
-  0.04622650146484375, 0.17059326171875, 0.04347991943359375,
-  0.059329986572265625, -0.12792205810546875, -0.13332366943359375,
-  -0.00013542920351028442, 0.05771827697753906,
-], dtype=torch.float32)
+terms = torch.tensor(
+  [
+    0.04622650146484375,
+    0.17059326171875,
+    0.04347991943359375,
+    0.059329986572265625,
+    -0.12792205810546875,
+    -0.13332366943359375,
+    -0.00013542920351028442,
+    0.05771827697753906,
+  ],
+  dtype=torch.float32,
+)
 assert sum(terms).bfloat16().item() == 0.11572265625
 assert sum(terms.flip(0)).bfloat16().item() == 0.1162109375
 ```

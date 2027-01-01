@@ -2012,11 +2012,20 @@ showed earlier expert differences in all 17 completed prefixes.
 The remaining prefix had an ambiguous FP16 cutoff at query 819.
 No full request qualified for a precision bound.
 
-The separate [early routing control](calibration/verification.md#t1039-results)
-moves the MoE before the second attention. Changing one expert
-set in native BF16 changed one downstream compact key, latent and
-rotary slot. The affected logits depended on which later queries
-read that slot. This diagnostic uses synthetic inputs and weights.
+For two of those seeds, [substituting the live gate input and rounded
+weight](calibration/verification.md#t1046-results) in FP64 reproduced
+all 8,188 live group and expert sets. They differed from the original
+FP64 path at 12 group and 32 expert positions. Two ambiguous group
+cutoffs reduced the weight-only comparison to 8,186 positions.
+
+The [early routing control](calibration/verification.md#t1045-results)
+moves the MoE before the second attention. With a three-key budget,
+ten of 16 settings matched throughout native and exported decode,
+two changed routing and four had ambiguous reference selections.
+[Changing one BF16 expert set](calibration/verification.md#t1039-results)
+changed a single downstream compact key, latent and rotary slot.
+In exported decode, only later queries that read that slot changed
+logits. These diagnostics use synthetic inputs and weights.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

@@ -34279,3 +34279,70 @@ There are seven joint-only expert changes and five cancellations
 in the 8,186 eligible comparisons. Group and expert sets can
 change at the same query. Agreement with live dispatch does
 not certify FP64 equivalence, logits or the full request.
+
+### T1047 results
+
+Use the same offline builds as [T1042](#t1042-results).
+Python 3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0 were common
+to Transformers 5.26.0 and the clean 5.28.0.dev0 source checkout
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Match unique passed IDs against a fresh
+`python tests/check_warnings.py --with-generation --collect-only -q`.
+Each build passed 7,377 Python cases including generation and
+the two-rank local Gloo rerun of the sandbox skip. The reviewed
+17 export assignment warnings and one legacy weight-normalization
+warning remain. Both Rust runs passed 93 offline tests with the CLI feature.
+Ruff format and lint passed on all 125 files. Pyright passed
+on src and tests. The existing xcrun SDK diagnostics remain.
+
+Repeat [T1042](#t1042-results) for the evidence baselines.
+All 16 archived digests matched. In both builds the 74 FP32
+profiles, 336 SDPA precision profiles and native reconstruction
+from archived graphs matched T919, T957 and T914 byte for byte.
+Rechecked all 75 pinned configuration digests. The 69 resolved
+native configurations still have 5,197 verified fields out of
+5,673 applicable. Three header sets and five position limits
+remain absent. The other gaps are unchanged. Across all 75,
+5,300 of 6,296 fields are verified and no model is verified
+on every applicable field. These synthetic checks change no
+production code, public protocols or release grades.
+
+#### Longer early routing probe
+
+Use `released_decoder` with the parameter cast. Swap both MLPs
+and set the sparse then dense schedule in the model and FP64
+copy as in `early_inputs`. Use `released_history` with
+`native_route(..., layer=0)` in each chunk. Capture the unsliced
+FP64 routing terms from the 2049-token reference. Compare the
+first 2,047 positions and run `native_request` on the two boundary
+tokens with the saved cache. Results per build follow.
+
+| Seed | Dtype | Prefix group / expert changes | Dropped columns in layers 0, 1 at length 2049 |
+| --- | --- | --- | --- |
+| 789 | BF16 | 2 / 9 | 1712, 1963 |
+| 789 | FP16 | 0 / 1 | 1712, 1963 |
+| 791 | BF16 | 5 / 15 | 33, 1437 |
+
+All three completed settings matched the reference decisions
+at both native boundary steps. Each prefix differed earlier.
+Seed 790 in both precisions stopped in the FP64 expert reference
+at query 643 with a gap of 7.7806564e-7. Seed 791 in FP16 stopped
+in the live expert ranking at query 1113 (1088 + 25) with a gap
+of 8.3446503e-7. Both are below the unchanged 1e-6 cutoff.
+This probe adds no export or end-to-end precision claims.
+
+#### Priorities after T1047
+
+1. Replay short early exports. Give `joint_decode` a four-token
+   native prefix for seed 854, BF16 constructor, and request
+   length five. Row 1 is padded with two valid past keys.
+   Both builds return five negative infinities and no visible
+   keys on that row. Raw top-k still returns three indices.
+   The observer rejects rank 2 before reading the valid decision
+   on row 0. Length six succeeds. Seed 789 gives the same pair.
+2. Cover early routing with 2048 keys at both exported boundary
+   steps. Preserve the three exclusions above. For seed 789,
+   check the change in the second eviction from column 1586
+   in [T1041](#t1041-results) to 1963 here. The whole schedule
+   changed. A single-decision intervention would be needed to
+   attribute a change to any particular routed token.

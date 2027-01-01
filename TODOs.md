@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P813–P817](#p813p817-design-and-acceptance) — **0/5 tasks complete** (T1064–T1068).
+
+
 [P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
 
 
@@ -8232,3 +8235,56 @@ archive comparisons disagree.
 **Progress** — **1/1 engine tasks complete** (T1063). **P1**
 
 - [x] **T1063** *(DONE)* T1062. Run both suites and archive comparisons. Recount release fields, document the limits of synthetic findings and prioritize reproducible gaps. — Both builds passed 7,405 Python and 93 Rust tests. Archives matched. The two attention outputs isolated the observed logit differences. [T1063](calibration/verification.md#t1063-results).
+
+
+## P813–P817 design and acceptance
+
+In the [T1063 experiment](calibration/verification.md#priorities-after-t1063)
+both decoders produced token 66 while 58 BF16 or 57 FP16 logits
+differed. Test the early-MoE, parameter-only seed 789 fixture from
+the same 2,048-token native history. Observe each real eager matmul
+and exported SDPA, verify the physical mask (omit 1712 then 1963),
+YaRN scale, projected query, expanded cache and output projection
+input. Capture the original context before any substitution.
+
+Replay the three substitutions in each direction. The first alone
+should align FP16 layer-two cache writes and all index scores.
+Both should align all logits. Require the original routing checks
+and reject missing, shifted or single-element faults. Independently
+compute masked FP64 attention from each call's rounded operands.
+Separate rounding in eager scores, softmax, probability storage
+and accumulation. Compare per-head errors with matched operands
+and keep opaque SDPA intermediates unknown. Treat substitutions
+as diagnostics. Preserve the BF16 overlap, full-prefix limits,
+public release grades and protocol. Reassess if either framework
+changes the observed operators or control outcomes.
+
+## P813 — Check live attention inputs and outputs
+
+**Progress** — **0/1 engine tasks complete** (T1064). **P0**
+
+- [ ] **T1064** *(TODO)* T1063. Check the actual Q/K/V, scale, physical mask and projected context at both layers. Reject missing reads, wrong layers and isolated changes.
+
+## P814 — Isolate context propagation
+
+**Progress** — **0/1 engine tasks complete** (T1065). **P0**
+
+- [ ] **T1065** *(TODO)* T1064. Swap each context separately and both together in each direction. Check dispatch, projection inputs, all six states, scores, support and logits.
+
+## P815 — Attribute eager rounding
+
+**Progress** — **0/1 engine tasks complete** (T1066). **P0**
+
+- [ ] **T1066** *(TODO)* T1065. Recompute attention from rounded inputs in FP64 and check eager intermediates through the probability-weighted sum with independent fault controls.
+
+## P816 — Compare per-head errors
+
+**Progress** — **0/1 engine tasks complete** (T1067). **P0**
+
+- [ ] **T1067** *(TODO)* T1066. Quantify local eager and exported errors. Pair equal inputs, isolate FP16 input changes and report the limits of the comparison.
+
+## P817 — Reconcile offline evidence
+
+**Progress** — **0/1 engine tasks complete** (T1068). **P1**
+
+- [ ] **T1068** *(TODO)* T1067. Reconcile both test collections, numerical archives and public field counts. Document remaining uncertainties and prioritize reproducible next checks.

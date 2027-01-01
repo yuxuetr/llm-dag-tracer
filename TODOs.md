@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P843–P847](#p843p847-design-and-acceptance) — **0/5 tasks complete** (T1094–T1098).
+[P843–P847](#p843p847-design-and-acceptance) — **1/5 tasks complete** (T1094–T1098).
 
 
 [P838–P842](#p838p842-design-and-acceptance) — **5/5 tasks complete** (T1089–T1093).
@@ -8605,9 +8605,9 @@ alone excludes the sparse sum. Preserve public field grades.
 
 ## P843 — Check a repeated expert at published width
 
-**Progress** — **0/1 engine tasks complete** (T1094). **P0**
+**Progress** — **1/1 engine tasks complete** (T1094). **P0**
 
-- [ ] **T1094** *(TODO)* T1093. Bind V2 expert 43 and Lite expert 4 to both rows, slots and FP32 weights. Verify shapes, parameter count and the three native paths against FP64. Reject reordered inputs, missing occurrences and unit weights.
+- [x] **T1094** *(DONE)* T1093. Bind V2 expert 43 and Lite expert 4 to both rows, slots and FP32 weights. Verify shapes, parameter count and the three native paths against FP64. Reject reordered inputs, missing occurrences and unit weights. — Both builds passed all four cases. Exact FP32 checks caught a Lite BF16 weight swap hidden by output tolerance. [T1094](calibration/verification.md#t1094-results).
 
 ## P844 — Verify every eager update
 

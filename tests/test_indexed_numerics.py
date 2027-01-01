@@ -118,7 +118,7 @@ def test_sparse_indexer(pinned_yarn, seed, monkeypatch):
 def check_outputs(stage, observed, expected, mask, *, export=False):
   probabilities = () if export else ("probabilities_0", "probabilities_1")
   mixture = ()
-  if "expert_ids_1" in expected:
+  if not export and "expert_ids_1" in expected:
     mixture = (
       "router_logits_1",
       "expert_ids_1",
@@ -224,8 +224,9 @@ def test_sparse_prefix(pinned_yarn, budget, seed, monkeypatch):
 class IndexAttention(a.ExportAttention):
   """Observe compact keys at the two supported V3.2 scoring operators."""
 
-  def __init__(self):
+  def __init__(self, *, routed=False):
     super().__init__()
+    self.mixture = a.ExportMixture() if routed else None
     self.keys = []
     self.scores = []
     self.ranks = []
@@ -237,13 +238,30 @@ class IndexAttention(a.ExportAttention):
       self.keys.append(args[1].squeeze(1).transpose(-1, -2).clone())
     if func is aten.einsum.default and args[0] == "bqhd,bkd->bqhk" and not a.is_fake(out):
       self.keys.append(args[1][1].clone())
-    if func is aten.topk.default and not a.is_fake(args[0]):
+    # In this two-layer schedule the only MoE follows the second SDPA.
+    if self.mixture is not None and len(self.calls) == 2:
+      self.mixture.observe(func, args, out)
+    elif func is aten.topk.default and not a.is_fake(args[0]):
       self.scores.append(args[0].clone())
       self.ranks.append(out[1].clone())
     return out
 
-  def check_step(self, stage, history, results, expected, mask):
-    if len(self.keys) != 2 or len(self.scores) != 2:
+  def physical_columns(self, stage, i, mask):
+    # These single-token three-slot decodes already have three keys per row.
+    rank = self.ranks[i]
+    if (
+      rank.dtype != torch.long
+      or rank.shape != (mask.size(0), 1, 3)
+      or (rank < 0).any()
+      or (rank >= mask.sum(1)[:, None, None]).any()
+    ):
+      raise NumericalConflict(f"{stage}.indexer_{i}: invalid rank")
+    end = mask.size(1)
+    physical = torch.arange(end).expand_as(mask).masked_fill(~mask.bool(), end).sort().values
+    return physical[:, None].gather(-1, rank).int()
+
+  def check_step(self, stage, history, results, expected, mask, *, block=None):
+    if len(self.keys) != 2 or len(self.scores) != 2 or len(self.ranks) != 2:
       raise ValueError(f"{stage}: missing or repeated index reads")
     states = {
       name: results[f"present_{name}"]
@@ -255,12 +273,26 @@ class IndexAttention(a.ExportAttention):
     self.check_cache(stage, history, results)
     for i, read in enumerate(self.keys):
       name = f"indexer_{i}"
-      check_scores(f"{stage}.{name}", self.scores[i], expected[f"index_scores_{i}"])
+      if self.mixture is not None:
+        check_selection(
+          f"{stage}.{name}",
+          self.scores[i],
+          self.physical_columns(stage, i, mask),
+          expected[f"index_scores_{i}"],
+          expected[f"visible_{i}"],
+          3,
+        )
+      else:
+        check_scores(f"{stage}.{name}", self.scores[i], expected[f"index_scores_{i}"])
       if read.dtype != torch.float32 or not torch.equal(read, states[name]):
         raise NumericalConflict(f"{stage}.{name}: wrong index read")
       for row, length in enumerate(mask[:, :-1].sum(1).tolist()):
         if not torch.equal(read[row, :length], history[name][row, :length]):
           raise NumericalConflict(f"{stage}.{name}: changed compact history")
+    if "expert_ids_1" in expected:
+      if self.mixture is None or block is None:
+        raise ValueError(f"{stage}: missing expert dispatch")
+      self.mixture.errors(stage, block, expected, mask, torch.float32)
     return states
 
 
@@ -275,7 +307,7 @@ def replay_indexed(case, model, stage, tokens, positions, prefix, grid, history)
     "position_ids": positions,
     **{f"past_{k}": v for k, v in history.items()},
   }
-  with IndexAttention() as attention:
+  with IndexAttention(routed=case == "mla_routed_yarn_wide") as attention:
     outputs = a.replay_program(prepared, inputs, stage, 128)
   results = dict(zip(prepared.output_names, outputs, strict=True))
   assert len(results) == len(outputs) == 7
@@ -785,8 +817,6 @@ def sparse_precision(pinned, seed, dtype, cast):
           raise ValueError(f"{stage}: missing {port}")
       trace.check_cache(stage, exported, results)
       present = {k: results[f"present_{k}"] for k in exported}
-      # At these last two queries each row already has at least three valid keys.
-      physical = torch.arange(end).expand_as(prefix).masked_fill(~prefix.bool(), end).sort().values
       selected, supports = [], []
       for i, (args, _, _) in enumerate(trace.calls):
         # Both selector implementations promote cache keys before the dot product.
@@ -794,15 +824,7 @@ def sparse_precision(pinned, seed, dtype, cast):
           trace.keys[i], present[f"indexer_{i}"].float()
         ):
           raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
-        rank = trace.ranks[i]
-        if (
-          rank.dtype != torch.long
-          or rank.shape != (2, 1, 3)
-          or (rank < 0).any()
-          or (rank >= prefix.sum(1)[:, None, None]).any()
-        ):
-          raise NumericalConflict(f"{stage}.indexer_{i}: invalid rank")
-        selected.append(physical[:, None].gather(-1, rank).int())
+        selected.append(trace.physical_columns(stage, i, prefix))
         assert args[3].shape == (2, 1, 1, end)
         supports.append(args[3].expand(-1, 4, -1, -1))
       measured = {**present, "logits": results["logits"]}
@@ -962,3 +984,74 @@ def test_sparse_holdout(pinned_yarn, seed, dtype, cast):
     assert not errors
   else:
     check_sparse_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_sparse_routed_export(pinned_yarn, monkeypatch):
+  from copy import deepcopy
+  from functools import partial
+
+  from transformers import AutoModelForCausalLM
+
+  _, _, ids, grid, pos, mask = sparse_inputs(pinned_yarn, 789, 3)
+  use_rounded_phases(monkeypatch, grid)
+  case = "mla_routed_yarn_wide"
+  cfg = a.config(case)
+  assert cfg.first_k_dense_replace == 2 and cfg.mlp_layer_types == ["dense", "sparse"]
+  with torch.random.fork_rng(devices=[]):
+    torch.default_generator.manual_seed(789)
+    model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval()
+    block = model.model.layers[1].mlp
+    block.gate.e_score_correction_bias.uniform_(-0.04, 0.04)
+  weights = deepcopy(model).double()
+  prefix = mask[:, :8].contiguous()
+  cache = a.ObservedCache(model.config)
+  expected = a.reference(weights, ids[:, :8], prefix, pos[:, :8], 0)
+  history, _ = eager_step(model, cache, {}, ids[:, :8], pos[:, :8], prefix, expected)
+  for end in (9, 10):
+    stage = f"decode.{end}"
+    prefix = mask[:, :end].contiguous()
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
+    prior = history
+    trace, results = replay_indexed(
+      case, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, history
+    )
+
+    check = partial(trace.check_step, stage, prior, results, expected, prefix, block=block)
+
+    history = check()
+    assert len(history) == 6
+    assert len(trace.scores) == 2
+    assert trace.mixture is not None
+    router = trace.mixture.calls
+    assert len(router["topk"]) == 3
+    assert expected["expert_ids_1"].shape == (2, 1, 3)
+    for value, reason in (
+      (trace.ranks[0], "indexer_0"),
+      (router["topk"][0][1], "group"),
+      (router["topk"][2][1], "expert_ids_1"),
+      (router["reduce"][0][1], "sum_1"),
+      (router["topk"][1][1], "group_ids_1"),
+      (results["present_indexer_1"], "indexer_1"),
+    ):
+      original = value.clone()
+      value.fill_(0)
+      with pytest.raises(NumericalConflict, match=reason):
+        check()
+      value.copy_(original)
+    routed, shared, combined = router["add"][0]
+    router["add"][0] = (routed, torch.zeros_like(shared), combined)
+    with pytest.raises(NumericalConflict, match="shared_1"):
+      check()
+    router["add"][0] = (routed, shared, combined)
+    last = router["topk"].pop()
+    with pytest.raises(ValueError, match="missing MoE topk"):
+      check()
+    router["topk"].append(last)
+    assert check().keys() == history.keys()
+
+  with monkeypatch.context() as patch:
+    patch.setitem(vars(model.config), "mlp_layer_types", ["dense", "dense"])
+    with pytest.raises(NumericalConflict, match="mlp_layer_types"):
+      a.prepare_export(case, model, "decode", 2, 3, 8)

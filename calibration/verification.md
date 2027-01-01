@@ -33291,3 +33291,36 @@ native index-score relative L2 error was 6.422661 input eps
 in FP16 against a limit of eight. No holdout measurement
 was used to revise a bound. These counts describe this small
 sample and cannot establish a population failure rate.
+
+### T1024 results
+
+On both [T946 builds](#t946-results), run
+`python tests/check_warnings.py -q tests/test_indexed_numerics.py -k sparse_routed_export`.
+The fixture initially failed at construction. In a direct
+probe, both observers counted all five top-k calls. For the
+[T1020](#t1020-results) override with a dense first layer
+and a routed second layer, the second SDPA separates both
+indexer calls from the three router calls. Use this boundary
+only for that schedule. Check the explicit schedule and the
+batched expert backend on the prepared model.
+
+Start from eight native slots with the two padded rows at
+seed 789. Export slots nine and ten separately and feed the
+first program's six outputs into the second decoder alongside
+the next token, positions and mask. Compare the two compact
+rank sets with independent physical selections and both SDPA
+masks. At the router verify distinct top-two group members
+and their scores, the two winning groups and the final three
+experts. Compare the batched projections and reductions with
+the all-expert FP64 prefix.
+
+| Total slots | Row 0 expert IDs | Row 1 expert IDs | Peak logit error |
+| ---: | --- | --- | ---: |
+| 9 | 1, 7, 8 | 3, 4, 8 | 1.64e-7 or less |
+| 10 | 3, 7, 8 | 3, 4, 5 | 1.66e-7 or less |
+
+Both builds rejected changed compact ranks, within-group
+leaders, winning groups, final IDs, reductions, the shared
+operand and the second compact state. A missing router
+selection and a changed schedule also failed. This joint
+test uses FP32, synthetic parameters and three key slots.

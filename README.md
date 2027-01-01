@@ -1970,11 +1970,20 @@ six states including the compact index keys. With the released
 [2048-key budget](calibration/verification.md#t1018-results), both
 layers retained all 2048 valid keys and excluded different keys
 at 2049. A separate [eager MoE check](calibration/verification.md#t1020-results)
-follows the explicit per-layer schedule and verifies routing.
-These CPU checks cover selected synthetic paths. They leave
-checkpoint values and internal top-k costs unverified. The
-[low-precision experiment](calibration/verification.md#t1019-results)
-found changes in selected keys even on short inputs.
+follows the explicit per-layer schedule. The
+[routed FP32 export](calibration/verification.md#t1024-results)
+checks both key selections and all three expert rankings at
+their own operators, including the shared and routed branches.
+
+The [low-precision checks](calibration/verification.md#t1021-results)
+separate changed selections from errors in physical indices.
+On [12 fresh requests](calibration/verification.md#t1023-results)
+with a three-key budget, seven retained the same selections.
+All 679 numerical measurements from those requests met the
+[frozen limits](calibration/verification.md#t1022-results).
+Five BF16 requests changed keys and remain outside those
+bounds. These CPU checks cover selected synthetic paths.
+Checkpoint values and internal top-k costs remain unverified.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

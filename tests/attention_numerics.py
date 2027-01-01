@@ -23,7 +23,7 @@ from llm_dag_tracer.meta_loader import prepare_meta_model
 
 PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
-INDEX_BUDGETS = {"mla_sparse_yarn_wide": 3, "mla_index_yarn_wide": 2048}
+INDEX_BUDGETS = {"mla_sparse_yarn_wide": 3, "mla_index_yarn_wide": 2048, "mla_routed_yarn_wide": 3}
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 DECODER_CASES = (
   "llama",
@@ -101,6 +101,15 @@ def config(case: str):
       "index_head_dim": 128,
       "index_topk": INDEX_BUDGETS[case],
     }
+    if case == "mla_routed_yarn_wide":
+      options.update(
+        mlp_layer_types=["dense", "sparse"],
+        n_routed_experts=12,
+        n_group=4,
+        topk_group=2,
+        num_experts_per_tok=3,
+        moe_intermediate_size=24,
+      )
     case = "deepseek_v32"
   elif case in (*DENSE_MLA, *ROUTED_MLA):
     routed = case in ROUTED_MLA
@@ -719,8 +728,12 @@ class ExportMixture(TorchFunctionMode):
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     result = func(*args, **(kwargs or {}))
+    self.observe(func, args, result)
+    return result
+
+  def observe(self, func, args, result):
     if not args or not isinstance(args[0], Tensor) or is_fake(args[0]):
-      return result
+      return
     aten = torch.ops.aten
     if func is aten.linear.default and args[0].ndim == 2:
       self.calls["projection"].append((args[0], result))
@@ -750,7 +763,6 @@ class ExportMixture(TorchFunctionMode):
         func is aten.add.Tensor and isinstance(args[1], Tensor) and args[1].shape == args[0].shape
       ):
         self.calls["add"].append((args[0], args[1], result))
-    return result
 
   def errors(self, stage, block, expected, mask, dtype):
     for name, count in self.counts:
@@ -768,7 +780,7 @@ class ExportMixture(TorchFunctionMode):
 
     x, logits = self.calls["projection"][0]
     exact("router_logits_1", self.calls["router"][0], logits)
-    (grouped, _), (strength, winners), (candidates, chosen) = self.calls["topk"]
+    (grouped, leaders), (strength, winners), (candidates, chosen) = self.calls["topk"]
     batch, length, k = expected["expert_ids_1"].shape
     tokens = batch * length
     if chosen.shape != (tokens, k) or logits.shape != (tokens, block.config.n_routed_experts):
@@ -778,7 +790,17 @@ class ExportMixture(TorchFunctionMode):
     choice = scores + block.gate.e_score_correction_bias.to(dtype)
     groups = choice.unflatten(-1, (block.config.n_group, -1))
     exact("group_inputs_1", grouped, groups)
-    exact("group_scores_1", strength, groups.sort(-1).values[..., -2:].sum(-1))
+    best = groups.sort(-1).values[..., -2:]
+    if (
+      leaders.dtype != torch.long
+      or leaders.shape != best.shape
+      or (leaders < 0).any()
+      or (leaders >= groups.size(-1)).any()
+      or (leaders[..., 0] == leaders[..., 1]).any()
+    ):
+      raise NumericalConflict(f"{stage}.group_leaders_1: invalid group ranks")
+    exact("group_leaders_1", grouped.gather(-1, leaders).sort(-1).values, best)
+    exact("group_scores_1", strength, best.sum(-1))
     exact("group_ids_1", winners.sort(-1).values, expected["group_ids_1"].flatten(0, 1))
     allowed = torch.zeros_like(strength, dtype=torch.bool).scatter_(1, winners, True)
     masked = groups.masked_fill(~allowed.unsqueeze(-1), -torch.inf)
@@ -1032,7 +1054,14 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
     raise NumericalConflict(f"{stage}: wrong decoder class")
   if live.config._attn_implementation != "sdpa":
     raise ValueError(f"{stage}: unavailable SDPA decoder")
-  if case in ROUTED_MLA and live.config._experts_implementation != "batched_mm":
+  if case == "mla_routed_yarn_wide":
+    for cfg in (model.config, live.config):
+      if cfg.mlp_layer_types != ["dense", "sparse"]:
+        raise NumericalConflict(f"{stage}: wrong mlp_layer_types")
+  if (
+    case in (*ROUTED_MLA, "mla_routed_yarn_wide")
+    and live.config._experts_implementation != "batched_mm"
+  ):
     raise ValueError(f"{stage}: unavailable batched experts")
   if case == "llama3_scaled" or "_yarn" in case:
     # A later whole-model cast can legitimately change the replay grid.

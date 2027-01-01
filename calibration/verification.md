@@ -34233,3 +34233,49 @@ Queries 8 and 9 skip it. For seed 1020 query 9 skips the changed
 slot and its logits are identical. All six suffix comparisons
 also check the neighboring row. The intervention is diagnostic
 and separate from the normal two-step replay.
+
+### T1046 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_warmup`
+on the two [T946 builds](#t946-results). Keep all 32 live gate
+inputs from each parameter-cast run for seeds 790 and 791.
+Use the full-prefix FP64 gate input before slicing the output.
+Recompute in FP64 with the original correction bias. Require
+the observed weight to equal the original rounded exactly once
+and the bias to remain FP32. Reject truncated inputs, wrong
+precision, NaNs and shifted group or expert rows.
+
+The [earlier diagnostic](#separating-gate-inputs-from-gate-precision)
+stopped on the first ambiguous weight-only group. After excluding
+query 698, the same 790 BF16 comparison also stops at query 1443.
+Require both failures in order. Exclude both positions from
+weight-only group and expert sets and from all comparisons
+requiring that substitution. The other runs retain all queries.
+The live and joint comparisons still cover all 8,188 positions.
+
+Counts below are positions differing from the original FP64
+decisions per build. Input and both use 2,047 positions per row.
+Weight and the last three columns use 2,045 for BF16 seed 790
+and 2,047 otherwise. Overlap counts locations changed in both
+single substitutions. Cancellation counts locations changed
+in at least one single substitution but restored by doing both.
+Joint only counts locations changed solely by doing both.
+
+| Seed | Precision | Role | Input | Weight | Both | Overlap | Cancellation | Joint only |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 790 | BF16 | Group | 6 | 1 | 6 | 1 | 1 | 1 |
+| 790 | BF16 | Expert | 14 | 3 | 18 | 2 | 1 | 4 |
+| 790 | FP16 | Group | 1 | 1 | 1 | 1 | 0 | 0 |
+| 790 | FP16 | Expert | 1 | 1 | 1 | 1 | 0 | 0 |
+| 791 | BF16 | Group | 4 | 1 | 5 | 0 | 1 | 1 |
+| 791 | BF16 | Expert | 8 | 6 | 11 | 2 | 4 | 3 |
+| 791 | FP16 | Group | 0 | 0 | 0 | 0 | 0 | 0 |
+| 791 | FP16 | Expert | 2 | 2 | 2 | 2 | 0 | 0 |
+
+Both substitutions together exactly reproduce all live sorted
+groups and experts. They differ from the original at 12 group
+and 32 expert positions, with query 698 among the latter.
+There are seven joint-only expert changes and five cancellations
+in the 8,186 eligible comparisons. Group and expert sets can
+change at the same query. Agreement with live dispatch does
+not certify FP64 equivalence, logits or the full request.

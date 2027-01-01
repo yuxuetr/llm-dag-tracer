@@ -1164,6 +1164,78 @@ def test_joint_warmup_faults(pinned_yarn, monkeypatch):
     indexed.released_history(model)
 
 
+def gate_effects(weights, gate, original, terms, excluded, live, assignments):
+  """Cross the captured gate input and weight in FP64, keeping the correction fixed."""
+  if live.shape != original.shape or live.dtype != gate.weight.dtype or not live.isfinite().all():
+    raise ValueError("missing or invalid gate input")
+  mlp = deepcopy(weights.model.layers[1].mlp)
+  torch.testing.assert_close(gate.weight, mlp.gate.weight.to(live.dtype), rtol=0, atol=0)
+  torch.testing.assert_close(
+    gate.e_score_correction_bias, mlp.gate.e_score_correction_bias.float(), rtol=0, atol=0
+  )
+
+  def route(x, valid=None):
+    return a.mixture(mlp, weights.config, x.double(), include_selected=True, valid=valid)
+
+  input_only = route(live)
+  mlp.gate.weight.copy_(gate.weight)
+  both = route(live)
+  valid = torch.ones(original.shape[:2], dtype=torch.bool)
+  for q in excluded:
+    with pytest.raises(ValueError, match=rf"ambiguous group cutoff at \[0, {q}\]"):
+      route(original, valid)
+    valid[0, q] = False
+  weight_only = route(original, valid)
+
+  def differences(actual, target):
+    return set((actual != target).any(-1)[0].nonzero().flatten().tolist())
+
+  ambiguous = set(excluded)
+  effects = {}
+  for role in ("group_ids", "expert_ids"):
+    if not torch.equal(both[role], assignments[role]):
+      raise a.NumericalConflict(f"warm.{role}: substituted gate disagrees with live routing")
+    target = terms[role][:, : original.size(1)]
+    inputs = differences(input_only[role], target)
+    rounded = differences(weight_only[role], target) - ambiguous
+    # An ambiguous group also invalidates the downstream expert comparison.
+    joint = differences(both[role], target) - ambiguous
+    singles = (inputs | rounded) - ambiguous
+    counts = (len(inputs & rounded), len(singles - joint), len(joint - singles))
+    effects[role] = (sorted(inputs), sorted(rounded), counts)
+  return effects
+
+
+# T1046. Per role, freeze the input-only and weight-only differences,
+# followed by the counts for overlap, cancellation and joint-only changes.
+GATE_EFFECTS = {
+  (790, torch.bfloat16): {
+    "group_ids": ([212, 929, 1090, 1152, 1862, 2017], [1862], (1, 1, 1)),
+    "expert_ids": (
+      [197, 212, 273, 306, 371, 698, 929, 1080, 1090, 1115, 1152, 1764, 1862, 2017],
+      [1764, 1773, 1862],
+      (2, 1, 4),
+    ),
+  },
+  (790, torch.float16): {
+    "group_ids": ([1361], [1361], (1, 0, 0)),
+    "expert_ids": ([1361], [1361], (1, 0, 0)),
+  },
+  (791, torch.bfloat16): {
+    "group_ids": ([90, 780, 962, 1620], [323], (0, 1, 1)),
+    "expert_ids": (
+      [90, 780, 962, 1179, 1229, 1383, 1620, 1756],
+      [42, 215, 323, 1383, 1440, 1756],
+      (2, 4, 3),
+    ),
+  },
+  (791, torch.float16): {
+    "group_ids": ([], [], (0, 0, 0)),
+    "expert_ids": ([1383, 1756], [1383, 1756], (2, 0, 0)),
+  },
+}
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize(
   "seed,dtype,policy,groups,experts",
@@ -1300,26 +1372,48 @@ def test_joint_warmup(pinned_yarn, seed, dtype, policy, groups, experts, monkeyp
     assert len(chunks) == 12
     return
 
-  ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
+  gate = model.model.layers[1].mlp.gate
+  inputs = []
+  with gate.register_forward_pre_hook(lambda _, args: inputs.append(args[0])):
+    ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
   assert len(chunks) == 32 and mask.all()
   # Capture the independent full-prefix terms before reference slices the last query.
   mixture = a.mixture
-  terms = {}
+  terms, reference = {}, []
 
   def record(*args, **kwargs):
     assert not terms
+    reference.append(args[2][:, :2047])
     terms.update(mixture(*args, **kwargs))
     return terms
 
   indexed.use_rounded_phases(monkeypatch, grid)
-  monkeypatch.setattr(a, "mixture", record)
-  a.reference(weights, ids[:, :2048], mask[:, :2048], pos[:, :2048], 2047, include_sdpa=True)
+  with monkeypatch.context() as patch:
+    patch.setattr(a, "mixture", record)
+    a.reference(weights, ids[:, :2048], mask[:, :2048], pos[:, :2048], 2047, include_sdpa=True)
+  assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):
     original = terms[role][:, :2047]
     observed = torch.cat([chunk[f"{role}_1"] for chunk in chunks], dim=1)
+    assignments[role] = observed
     assert observed.shape == original.shape and observed.size(1) == 2047
     assert observed.dtype == original.dtype == torch.long
     assert (observed != original).any(-1)[0].nonzero().flatten().tolist() == positions
+
+  if policy == "parameters" and seed in (790, 791):
+    (reference_input,) = reference
+    assert len(inputs) == 32
+    live = torch.cat(inputs, dim=1)
+    excluded = (698, 1443) if seed == 790 and dtype == torch.bfloat16 else ()
+    check = partial(gate_effects, weights, gate, reference_input, terms, excluded)
+    assert check(live, assignments) == GATE_EFFECTS[seed, dtype]
+    if seed == 790 and dtype == torch.float16:
+      for damaged in (live[:, :-1], live.float(), torch.full_like(live, torch.nan)):
+        with pytest.raises(ValueError, match="gate input"):
+          check(damaged, assignments)
+      for role, ids_seen in assignments.items():
+        with pytest.raises(a.NumericalConflict, match=role):
+          check(live, {**assignments, role: ids_seen.roll(1, dims=1)})
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

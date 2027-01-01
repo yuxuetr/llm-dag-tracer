@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P838–P842](#p838p842-design-and-acceptance) — **2/5 tasks complete** (T1089–T1093).
+[P838–P842](#p838p842-design-and-acceptance) — **3/5 tasks complete** (T1089–T1093).
 
 
 [P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
@@ -8560,9 +8560,9 @@ Preserve public matrix grades and protocol boundaries.
 
 ## P840 — Expose the BF16 midpoint before reduction
 
-**Progress** — **0/1 engine tasks complete** (T1091). **P0**
+**Progress** — **1/1 engine tasks complete** (T1091). **P0**
 
-- [ ] **T1091** *(TODO)* T1090. Reproduce the eight-term V2 dot product and its adjacent values. Check both FP32 sums, the BF16 cast and shared addition. Reject a wrong channel, missing evidence and a visible perturbation without inferring kernel order.
+- [x] **T1091** *(DONE)* T1090. Reproduce the eight-term V2 dot product and its adjacent values. Check both FP32 sums, the BF16 cast and shared addition. Reject a wrong channel, missing evidence and a visible perturbation without inferring kernel order. — Eleven tests passed per build. The routed cast changed at steps 2, 9 and 17. Only step 17 changed the final value. [T1091](calibration/verification.md#t1091-results).
 
 ## P841 — Replay exported V2 expert operations
 

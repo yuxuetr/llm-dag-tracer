@@ -34924,3 +34924,84 @@ path found 57 of 128 BF16 logits and 97 of 128 FP16 logits
 changed when the eviction moved. Neither the forced runs nor
 agreement on the selected set resolves the untouched BF16
 interval overlap.
+
+### T1063 results
+
+Repeat the [T1058 offline checks](#t1058-results) using Python
+3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0 with Transformers
+5.26.0 and the clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each environment
+passed 7,405 distinct Python tests, including eight new cases.
+Match the passing IDs against a fresh generation-inclusive
+collection with `python tests/check_warnings.py --with-generation --collect-only -q`.
+The one sandbox skip passed separately on two local Gloo ranks.
+The reviewed warnings remain 17 export tensor assignments and
+one legacy weight normalization call. Both offline Rust CLI
+runs passed 93 tests with the existing xcrun SDK diagnostics.
+Pyright passed for src and tests on both builds. Ruff format
+and lint passed on all 125 files.
+
+All 16 archive digests matched. T919 (74 FP32 cases), T957
+(168 calibration and 168 holdout SDPA precision cases) and
+T914 (native rebuild from saved graphs) matched their respective
+archives byte for byte. All 75 pinned configuration digests
+matched. Resolve 69 natively with remote code disabled. The
+5,197 verified fields out of 5,673 applicable leave 414 partial
+arithmetic fields, 36 opaque kernel costs, 15 unknown fields
+from three absent header sets, five absent position limits,
+three DeepSeek index-size conflicts, two RWKV logits mismatches
+and one SmolLM dtype mismatch. Across 75 public releases 5,300
+of 6,296 fields are verified. None passes every applicable field.
+These synthetic CPU tests change no production or protocol code
+and establish no new public release grades.
+
+#### Diagnostic on attention outputs
+
+Use the early receiver from `live_index_pair` with seed 789
+and the parameter policy. Start both `live_index_step` and
+`export_index_step` from its native 2,048-token prefix. In a
+TorchFunctionMode capture each eager probability × value matmul
+(left shape 1 × 4 × 1 × 2049) and each live exported
+`aten.scaled_dot_product_attention.default` result. Save the
+two untouched contexts per path. In fresh calls substitute
+one or both outputs with the other path's saved context before
+the corresponding output projection. Compare with that donor's
+untouched execution. No index or cache substitutions here.
+
+Both builds agreed. Before substitutions, 77 first-layer
+context elements differed in each dtype. The second layer
+differed at 39 BF16 and 42 FP16 elements. In BF16, all six
+states and every second-layer index score already matched.
+FP16 differed at 5 latent, 29 rotary and 51 compact elements
+in the second layer and at all 2,049 scores. Replacing the
+first context in either direction aligned all three projection
+inputs, all states and all scores. Replacing only the second
+context preserved the FP16 differences. The second-layer
+support and greedy token 66 agreed throughout.
+
+| Receiving path | Dtype | Different logits before | First only | Second only | Both |
+| --- | --- | --- | --- | --- | --- |
+| Eager | BF16 | 58 | 58 | 0 | 0 |
+| Export | BF16 | 58 | 58 | 0 | 0 |
+| Eager | FP16 | 57 | 59 | 39 | 0 |
+| Export | FP16 | 57 | 58 | 34 | 0 |
+
+Counts are out of 128 logits. This intervention locates a
+difference for one input. It does not establish which backend
+is closer to a higher-precision calculation.
+
+#### Priorities after T1063
+
+1. Turn the two-way context intervention into a regression.
+   Check the query, key, value, physical support and scale at
+   each attention operation and the exact context consumed by
+   each output projection. Verify first-layer expert dispatch
+   and isolate the FP16 suffix changes. Reject a wrong layer,
+   a missing read and a single changed element even if the
+   greedy token is unchanged.
+2. Recompute each attention context from its own rounded
+   operands in FP64. Separate score and softmax rounding from
+   the weighted sum. Compare eager and SDPA errors per head
+   under the same physical mask, including the BF16 case with
+   identical index scores. Keep these observations separate
+   from the full-prefix reference and release field counts.

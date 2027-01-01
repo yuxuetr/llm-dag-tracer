@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P818–P822](#p818p822-design-and-acceptance) — **0/5 tasks complete** (T1069–T1073).
+
+
 [P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
 
 
@@ -8288,3 +8291,55 @@ changes the observed operators or control outcomes.
 **Progress** — **1/1 engine tasks complete** (T1068). **P1**
 
 - [x] **T1068** *(DONE)* T1067. Reconcile both test collections, numerical archives and public field counts. Document remaining uncertainties and prioritize reproducible next checks. — Each build passed 7,413 Python and 93 Rust tests. Archives matched. A seed 791 diagnostic isolated 17 remaining logit differences at routed channel 46. [T1068](calibration/verification.md#t1068-results).
+
+
+## P818–P822 design and acceptance
+
+The [T1068 experiment](calibration/verification.md#priorities-after-t1068)
+left 17 of 128 FP16 logits unequal after copying both eager
+contexts to export. On this synthetic DeepSeek V3.2 CPU decoder,
+keep the first MoE, parameter-only cast and native 2,048-token
+prefix. Vary model and token seeds independently and check both
+attention reads at the first eviction. Keep seed 789 as a control.
+
+For seed 791, bind a single addition to its actual routed and
+shared inputs. Intervene on one channel per replay and compare
+the rounded sum, next query, cache, scores and logits. Trace
+the selected experts by ID through each path's actual operations.
+Compute independent FP64 references from rounded operands and
+locate the earliest observable difference. Distinguish product
+rounding, reduction and final storage. Reject incomplete, shifted
+and corrupted evidence even if the greedy token stays fixed.
+Retain the ambiguous warm-up cutoff at query 1113. No change
+to production arithmetic, public grades or protocol. Recheck
+the conclusions if operators, ordering or cast behavior change.
+
+## P818 — Independent prefix and decode seeds
+
+**Progress** — **0/1 engine tasks complete** (T1069). **P0**
+
+- [ ] **T1069** *(TODO)* T1068. Check both attention layers, cache, masks and routing at seed 791 in both casts. Exercise a token-only change and confirm the residual logit differences.
+
+## P819 — Isolate routed channels
+
+**Progress** — **0/1 engine tasks complete** (T1070). **P0**
+
+- [ ] **T1070** *(TODO)* T1069. Replace only channel 9, 34 or 46 before the shared addition. Verify propagation and reject missing, repeated or shifted changes.
+
+## P820 — Bind expert operations
+
+**Progress** — **0/1 engine tasks complete** (T1071). **P0**
+
+- [ ] **T1071** *(TODO)* T1070. Match actual gate/up, activation, down and weighted contributions by expert ID and validate inputs, dispatch order and reduction operands on both paths.
+
+## P821 — Attribute expert rounding
+
+**Progress** — **0/1 engine tasks complete** (T1072). **P0**
+
+- [ ] **T1072** *(TODO)* T1071. Compare every selected channel with independent FP64 calculations. Identify the first differences, quantify propagation and test isolated faults.
+
+## P822 — Reconcile offline evidence
+
+**Progress** — **0/1 engine tasks complete** (T1073). **P1**
+
+- [ ] **T1073** *(TODO)* T1072. Reconcile both test collections, archive replays and public field counts. Record remaining limits and prioritize the next reproducible checks.

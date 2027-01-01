@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P798–P802](#p798p802-design-and-acceptance) — **3/5 tasks complete** (T1049–T1053).
+[P798–P802](#p798p802-design-and-acceptance) — **4/5 tasks complete** (T1049–T1053).
 
 
 [P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
@@ -8107,9 +8107,9 @@ limits, production changes or public evidence upgrades.
 
 ## P801 — Replay long early exports
 
-**Progress** — **0/1 engine tasks complete** (T1052). **P0**
+**Progress** — **1/1 engine tasks complete** (T1052). **P0**
 
-- [ ] **T1052** *(TODO)* T1051. Verify both native and exported boundary steps on eligible prefixes. Check the schedule, cache handoff, evictions, route and injected faults without reusing three-key tolerances.
+- [x] **T1052** *(DONE)* T1051. Verify both native and exported boundary steps on eligible prefixes. Check the schedule, cache handoff, evictions, route and injected faults without reusing three-key tolerances. — Both builds passed 22 cases. The three new settings matched all 24 key sets and 12 routing decisions. One BF16 overlap persisted on both paths. [T1052](calibration/verification.md#t1052-results).
 
 ## P802 — Reconcile numerical evidence
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P833–P837](#p833p837-design-and-acceptance) — **3/5 tasks complete** (T1084–T1088).
+[P833–P837](#p833p837-design-and-acceptance) — **4/5 tasks complete** (T1084–T1088).
 
 
 [P828–P832](#p828p832-design-and-acceptance) — **5/5 tasks complete** (T1079–T1083).
@@ -8505,9 +8505,9 @@ Keep public grades, schemas and downstream consumers unchanged.
 
 ## P836 — Reconcile V2 selections across six seeds
 
-**Progress** — **0/1 engine tasks complete** (T1087). **P0**
+**Progress** — **1/1 engine tasks complete** (T1087). **P0**
 
-- [ ] **T1087** *(TODO)* T1086. Compare the two gates over seeds 791–796 in FP32, FP16 and BF16 on both paths. Pin exclusions and changes per row and compare eligible IDs with FP64 on rounded inputs. Keep strict failures distinct from diagnostics.
+- [x] **T1087** *(DONE)* T1086. Compare the two gates over seeds 791–796 in FP32, FP16 and BF16 on both paths. Pin exclusions and changes per row and compare eligible IDs with FP64 on rounded inputs. Keep strict failures distinct from diagnostics. — Both builds passed 75 gate tests. FP16 changed 3 V2 and 1 Lite expert sets on eligible rows, BF16 changed 25 and 17. No eligible rounded-reference conflicts. [T1087](calibration/verification.md#t1087-results).
 
 ## P837 — Recheck the matrix and prioritize follow-ups
 

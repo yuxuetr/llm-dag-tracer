@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P803–P807](#p803p807-design-and-acceptance) — **4/5 tasks complete** (T1054–T1058).
+[P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
 
 
 [P798–P802](#p798p802-design-and-acceptance) — **5/5 tasks complete** (T1049–T1053).
@@ -8172,6 +8172,6 @@ forced decisions separately from observed ones on both builds.
 
 ## P807 — Reconcile offline evidence
 
-**Progress** — **0/1 engine tasks complete** (T1058). **P1**
+**Progress** — **1/1 engine tasks complete** (T1058). **P1**
 
-- [ ] **T1058** *(TODO)* T1057. Run both suites and archive comparisons. Recount public fields, distinguish synthetic findings and record reproducible next checks.
+- [x] **T1058** *(DONE)* T1057. Run both suites and archive comparisons. Recount public fields, distinguish synthetic findings and record reproducible next checks. — Both builds passed 7,397 Python and 93 Rust tests. The archived results matched. Native substitutions exposed a past-key interaction in both dtypes. [T1058](calibration/verification.md#t1058-results).

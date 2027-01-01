@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P838–P842](#p838p842-design-and-acceptance) — **3/5 tasks complete** (T1089–T1093).
+[P838–P842](#p838p842-design-and-acceptance) — **4/5 tasks complete** (T1089–T1093).
 
 
 [P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
@@ -8566,9 +8566,9 @@ Preserve public matrix grades and protocol boundaries.
 
 ## P841 — Replay exported V2 expert operations
 
-**Progress** — **0/1 engine tasks complete** (T1092). **P1**
+**Progress** — **1/1 engine tasks complete** (T1092). **P1**
 
-- [ ] **T1092** *(TODO)* T1091. Export private batched copies on zeros. Replay both blocks at all three precisions and compare the live rankings, products, reduction and shared result. Reject modified parameters or intermediate operations.
+- [x] **T1092** *(DONE)* T1091. Export private batched copies on zeros. Replay both blocks at all three precisions and compare the live rankings, products, reduction and shared result. Reject modified parameters or intermediate operations. — Both builds passed all 20 block tests. Six exported blocks matched natively. A hidden BF16 change failed at the down product. [T1092](calibration/verification.md#t1092-results).
 
 ## P842 — Reconcile verification coverage
 

@@ -33477,3 +33477,47 @@ This diagnostic contributes no evidence of matching selections.
 Ten of 16 requests matched all three decisions across both
 paths. Six were excluded. The 19 joint export tests and 226
 adjacent routing tests passed on each build.
+
+### T1028 results
+
+On both [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_calibration or joint_limits or joint_holdout'`.
+Use the three-key budget and the [T1027](#t1027-results) split.
+Keep the [dense limits](#t1022-results) independent. Admit
+measurements only for whole requests with matching valid keys,
+groups and experts, including native history. Every admitted
+request has 80 native and 54 exported measurements, including
+projected router logits and expert multipliers in FP32. Each
+export also measures the selected expert outputs before mixing.
+
+Pool maxima per dtype, path and role on seeds 807–809 across
+stages, layers, grids and builds. Divide by input epsilon.
+Round twice the maximum up to a power of two independently
+for absolute and relative L2 errors. The builds agreed to seven
+decimal places. Check all 134 entries per dtype against the
+28 role pairs before touching seeds 810–812. Reject missing
+entries, changed dtypes and excessive errors for every field.
+
+| Path | Input | Role | Absolute peak | Relative peak | Limits |
+| --- | --- | --- | ---: | ---: | --- |
+| Native | BF16 | router logits | 0.356948 | 1.036234 | 1, 4 |
+| Native | FP16 | router logits | 0.335910 | 1.084605 | 1, 4 |
+| Export | BF16 | multipliers | 0.101473 | 0.061884 | 0.25, 0.125 |
+| Export | FP16 | multipliers | 0.089582 | 0.065593 | 0.25, 0.25 |
+| Export | BF16 | selected outputs | 0.005953 | 1.558867 | 0.015625, 4 |
+| Export | FP16 | selected outputs | 0.005285 | 1.439104 | 0.015625, 4 |
+
+| Sample per build | Matched | Changed | Ambiguous | Measurements within limits |
+| --- | ---: | ---: | ---: | ---: |
+| Calibration | 8/12 | 2/12 | 2/12 | 1072/1072 |
+| Holdout | 8/12 | 4/12 | 0/12 | 1072/1072 |
+
+Seed 807 changed keys and experts on both BF16 paths. At seed
+808 both constructor grids hit the FP64 index cutoff guard.
+The holdout changed no limits. At seed 811 both BF16 paths
+changed layer 0 keys, then groups and experts on row 0, query
+9 in native and exported execution. At seed 812 both BF16
+paths changed only a native expert on row 1, query 2.
+Both exported steps agreed there. Only two BF16 and six FP16
+holdout requests contributed errors. These limits are specific
+to this small synthetic CPU sample.

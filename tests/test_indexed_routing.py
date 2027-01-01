@@ -359,3 +359,112 @@ def test_joint_export_key_reversal(pinned_yarn, monkeypatch):
     assert not torch.equal(observed[field], expected[field])
   assert (results["logits"] - expected["logits"]).abs().max() > 0.18
   assert (results["logits"] - conditioned["logits"]).abs().max() < 0.004
+
+
+def check_joint_errors(dtype, errors):
+  # T1028. Each pair bounds absolute and relative L2 errors in input epsilon units.
+  if dtype not in (torch.float16, torch.bfloat16):
+    raise ValueError("uncalibrated joint precision")
+  half = dtype == torch.float16
+  common = {
+    "router_logits_1": (1, 4),
+    "shared_1": (1 / 64, 4),
+    "expert_weights_1": (1 / 4, 1 / 8),
+  }
+  native = {
+    **common,
+    "logits": (1 if half else 2, 4),
+    "moe_1": (1 / 32, 4),
+    "routed_1": (1 / 64 if half else 1 / 32, 4),
+  }
+  exported = {
+    **common,
+    "logits": (1, 2 if half else 4),
+    "moe_1": (1 / 32 if half else 1 / 64, 4),
+    "routed_1": (1 / 64, 4),
+    "selected_1": (1 / 64, 4),
+    "expert_weights_1": (1 / 4, 1 / 4 if half else 1 / 8),
+  }
+  for i in (0, 1):
+    for path in (native, exported):
+      path[f"indexer_{i}"] = path[f"kv_latent_{i}"] = (8, 2)
+      path[f"k_rope_{i}"] = (2 if half else 1, 2)
+    native[f"index_scores_{i}"] = (1 / 8, 8)
+    native[f"probabilities_{i}"] = (0.5 if half else 1, 1)
+    exported[f"index_scores_{i}"] = (1 / 8, 8 if half else 4)
+    exported[f"sdpa_{i}.key_rope"] = exported[f"k_rope_{i}"]
+    exported[f"sdpa_{i}.query_nope"] = (1, 4 if half else 2)
+    for role in ("key_nope", "query_rope", "value"):
+      exported[f"sdpa_{i}.{role}"] = (1, 2)
+    exported[f"sdpa_{i}.context"] = (0.5, 2 if half else 4)
+  required = {f"native.{end}.{k}": v for end in CHUNKS for k, v in native.items()}
+  required.update({f"export.{end}.{k}": v for end in (9, 10) for k, v in exported.items()})
+  yarn.check_measurements(dtype, errors, required)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(807, 810))
+def test_joint_calibration(pinned_yarn, seed, dtype, cast):
+  if seed == 808 and not cast:
+    with pytest.raises(ValueError, match="ambiguous index cutoff"):
+      joint_request(pinned_yarn, seed, dtype, cast)
+    return
+  errors, native, exported = joint_request(pinned_yarn, seed, dtype, cast)
+  if seed == 807 and dtype == torch.bfloat16:
+    assert not errors
+    expert = {("expert", 0, 9): ((1, 3, 5), (1, 2, 3))}
+    if cast:
+      assert native == {**expert, ("native", 1, 1, 8): "changed"}
+      assert exported == {**expert, ("export", 1, 1, 8): "changed"}
+    else:
+      assert native == {
+        **expert,
+        ("group", 1, 9): ((1, 3), (0, 1)),
+        ("expert", 1, 9): ((3, 5, 11), (0, 3, 5)),
+        ("native", 1, 1, 9): "changed",
+      }
+      assert not exported
+    return
+  assert not native and not exported
+  check_joint_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+def test_joint_limits(pinned_yarn):
+  errors, native, exported = joint_request(pinned_yarn, 807, torch.float16, False)
+  assert not native and not exported and len(errors) == 134
+  check_joint_errors(torch.float16, errors)
+  for field, row in errors.items():
+    broken = errors.copy()
+    del broken[field]
+    with pytest.raises(ValueError, match="fields"):
+      check_joint_errors(torch.float16, broken)
+    for name, value in (("absolute", 1.0), ("relative", 1.0), ("dtype", "torch.float64")):
+      broken[field] = {**row, name: value}
+      with pytest.raises(ValueError, match=field):
+        check_joint_errors(torch.float16, broken)
+  with pytest.raises(ValueError, match="uncalibrated"):
+    check_joint_errors(torch.float32, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(810, 813))
+def test_joint_holdout(pinned_yarn, seed, dtype, cast):
+  errors, native, exported = joint_request(pinned_yarn, seed, dtype, cast)
+  if seed == 811 and dtype == torch.bfloat16:
+    routes = {
+      ("group", 0, 9): ((0, 3), (0, 2)),
+      ("expert", 0, 9): ((1, 2, 10), (1, 2, 8)),
+    }
+    assert native == {**routes, ("native", 0, 0, 9): "changed"}
+    assert exported == {**routes, ("export", 0, 0, 9): "changed"}
+    assert not errors
+    return
+  if seed == 812 and dtype == torch.bfloat16:
+    assert native == {("expert", 1, 2): ((2, 10, 11), (2, 9, 11))}
+    assert not exported and not errors
+    return
+  assert not native and not exported
+  check_joint_errors(dtype, errors)

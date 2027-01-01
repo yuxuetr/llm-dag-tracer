@@ -954,7 +954,9 @@ def check_measurements(dtype, errors, required):
     storage = dtype
     if field.endswith((".scores", ".scores_vs_eager")):
       storage = torch.float64
-    elif field.endswith((".index_scores_0", ".index_scores_1")):
+    elif field.endswith(
+      (".index_scores_0", ".index_scores_1", ".router_logits_1", ".expert_weights_1")
+    ):
       storage = torch.float32
     if (
       not isinstance(row, dict)

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P787–P791](#p787p791-design-and-acceptance) — **3/5 tasks complete** (T1038–T1042).
+[P787–P791](#p787p791-design-and-acceptance) — **4/5 tasks complete** (T1038–T1042).
 
 
 [P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
@@ -7976,9 +7976,9 @@ out of any matched set. Do not transfer three-key precision limits.
 
 ## P790 — Sample eviction and handoff
 
-**Progress** — **0/1 engine tasks complete** (T1041). **P1**
+**Progress** — **1/1 engine tasks complete** (T1041). **P1**
 
-- [ ] **T1041** *(TODO)* T1040. Verify native and exported tokens 2048 and 2049 on the same new prefixes. Check physical key choices, experts, groups and state handoff independently of warm-up agreement. Preserve exclusions and report denominators.
+- [x] **T1041** *(DONE)* T1040. Verify native and exported tokens 2048 and 2049 on the same new prefixes. Check physical key choices, experts, groups and state handoff independently of warm-up agreement. Preserve exclusions and report denominators. — Across three seeds all 144 boundary key sets and 72 router decisions matched per build. All six inputs and outputs were challenged. [T1041](calibration/verification.md#t1041-results).
 
 ## P791 — Reconcile the evidence
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P843–P847](#p843p847-design-and-acceptance) — **2/5 tasks complete** (T1094–T1098).
+[P843–P847](#p843p847-design-and-acceptance) — **3/5 tasks complete** (T1094–T1098).
 
 
 [P838–P842](#p838p842-design-and-acceptance) — **5/5 tasks complete** (T1089–T1093).
@@ -8617,9 +8617,9 @@ alone excludes the sparse sum. Preserve public field grades.
 
 ## P845 — Separate three rounding decisions
 
-**Progress** — **0/1 engine tasks complete** (T1096). **P0**
+**Progress** — **1/1 engine tasks complete** (T1096). **P0**
 
-- [ ] **T1096** *(TODO)* T1095. Hold eager products fixed and isolate casting each term, adding in the input dtype and switching to expert order. Compare both native endpoints including the shared addition. Exercise each transition with a controlled example.
+- [x] **T1096** *(DONE)* T1095. Hold eager products fixed and isolate casting each term, adding in the input dtype and switching to expert order. Compare both native endpoints including the shared addition. Exercise each transition with a controlled example. — Both builds passed 38 block tests. Each controlled channel changed at just one transition. Fixed products matched both native endpoints. [T1096](calibration/verification.md#t1096-results).
 
 ## P846 — Check both shared widths
 

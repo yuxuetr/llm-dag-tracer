@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P792–P796](#p792p796-design-and-acceptance) — **0/5 tasks complete** (T1043–T1047).
+
+
 [P787–P791](#p787p791-design-and-acceptance) — **5/5 tasks complete** (T1038–T1042).
 
 
@@ -7985,3 +7988,56 @@ out of any matched set. Do not transfer three-key precision limits.
 **Progress** — **1/1 engine tasks complete** (T1042). **P1**
 
 - [x] **T1042** *(DONE)* T1041. Reconcile both offline suites, public fields and numerical baselines. Document the observed scope, any unresolved decisions and the next reproducible priorities. — Both builds passed 7,374 Python and 93 Rust tests. All three baselines matched. The early export and separate gate input and weight probes define the next priorities. [T1042](calibration/verification.md#t1042-results).
+
+
+## P792–P796 design and acceptance
+
+Follow the [T1042 priorities](calibration/verification.md#priorities-after-t1042).
+Both builds currently request a missing dense down projection on
+layer zero for early seeds 854 and 1020. Prepare the explicit
+sparse then dense schedule on the same synthetic weights. Keep
+the strict meta and assigned inventories. Observe the routed
+block between the first attention and its residual. Check both
+physical key selections independently. Compare two exported
+steps with the native and FP64 controls. Challenge the changed
+token and a later read, including a non-reader. Preserve every
+ambiguous cutoff and keep the final-layer limits separate.
+
+For the final MoE use the existing 32 chunks for parameter-cast
+seeds 790 and 791 in both low precisions. Compare original and
+observed gate inputs crossed with original and rounded weights
+in FP64. Hold the correction fixed. Reproduce the live group and
+expert sets, isolate query 698 in the weight-only control and
+account for overlapping, cancelled and joint-only differences.
+These are diagnostics on synthetic V3.2 inputs. No new bounds,
+production casts, public evidence grades or protocol changes.
+
+## P792 — Prepare early exports
+
+**Progress** — **0/1 engine tasks complete** (T1043). **P0**
+
+- [ ] **T1043** *(TODO)* T1042. Prepare the early schedule with exact state names, dtypes and shapes. Reject mismatched schedules, missing evidence and precision changes. Keep both final-layer budgets working.
+
+## P793 — Inspect early dispatch
+
+**Progress** — **0/1 engine tasks complete** (T1044). **P0**
+
+- [ ] **T1044** *(TODO)* T1043. Separate layer-zero dispatch from the second index selection and attention. Verify projection, rankings, both batched products, reduction, shared branch and residual. Inject missing, repeated and incorrect observations.
+
+## P794 — Follow early routing through decode
+
+**Progress** — **0/1 engine tasks complete** (T1045). **P0**
+
+- [ ] **T1045** *(TODO)* T1044. Compare two exported steps with native and FP64 decisions, including stable, changed and excluded cases. Isolate the effect of one cached change on a reader and a non-reader. Verify the six carried states.
+
+## P795 — Separate gate input and weight effects
+
+**Progress** — **0/1 engine tasks complete** (T1046). **P1**
+
+- [ ] **T1046** *(TODO)* T1045. Check all four substitutions against the long-prefix controls at group and expert granularity. Lock disagreement positions and counts, including overlap, cancellation, joint-only differences and the ambiguous query. Reject damaged observations.
+
+## P796 — Reconcile the evidence
+
+**Progress** — **0/1 engine tasks complete** (T1047). **P1**
+
+- [ ] **T1047** *(TODO)* T1046. Reconcile both offline suites with the saved numerical and public-field evidence. Document scope, exclusions and next priorities with reproducible checks.

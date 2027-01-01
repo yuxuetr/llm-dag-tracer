@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P786](#p786--verify-warm-up-routing) — **0/1 tasks complete** (T1037).
+[P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
 
 [P781–P785](#p781p785-design-and-acceptance) — **5/5 tasks complete** (T1032–T1036).
 
@@ -7928,6 +7928,6 @@ the unsliced FP64 reference. Identify the first ambiguous position
 without changing the cutoff or admitting an incomplete request.
 Keep this check separate from the two token boundary result.
 
-**Progress** — **0/1 engine tasks complete** (T1037). **P0**
+**Progress** — **1/1 engine tasks complete** (T1037). **P0**
 
-- [ ] **T1037** *(TODO)* T1036. Lock all 2,047 valid positions across 32 chunks for five settings and the FP16 constructor exclusion at query 819. Check exact change locations and reject missing evidence.
+- [x] **T1037** *(DONE)* T1036. Lock all 2,047 valid positions across 32 chunks for five settings and the FP16 constructor exclusion at query 819. Check exact change locations and reject missing evidence. — Five complete prefixes yielded 47 expert and 10 group differences across 10,235 positions. Query 819 remained excluded. Both suites covered 7,329 unique tests. [T1037](calibration/verification.md#t1037-results).

@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P828–P832](#p828p832-design-and-acceptance) — **0/5 tasks complete** (T1079–T1083).
+
+
 [P823–P827](#p823p827-design-and-acceptance) — **5/5 tasks complete** (T1074–T1078).
 
 
@@ -8401,3 +8404,55 @@ the attribution if any of the paired controls diverge.
 **Progress** — **1/1 engine tasks complete** (T1078). **P1**
 
 - [x] **T1078** *(DONE)* T1077. Reconcile the full collections, Rust tests, numerical replays and public matrix in both environments. Record limits and prioritize reproducible next steps. — Each build passed 7,427 Python and 93 Rust tests. Archives matched. Separate FP16 casts changed two router decisions hidden by the joint cast at seed 791. [T1078](calibration/verification.md#t1078-results).
+
+
+## P828–P832 design and acceptance
+
+The [T1078 probe](calibration/verification.md#priorities-after-t1078)
+showed that jointly rounding a 7,168-wide projection to FP16
+can hide two changes visible when rounding one operand at a time.
+The current 12-expert decoder checks cannot establish behavior
+for the published 256-expert gates. Exercise just the official
+V3, R1 and V3.2 routers offline, with the pinned declarations,
+one CPU thread and identical synthetic draws. Reuse the live
+three-ranking check. Independently sort in FP64 before and after
+rounding. Preserve the strict 1e-6 group and expert cutoffs.
+
+At seed 791 check the zero-based rows 85 and 148, then compare
+six seeds without counting repeated configurations or backends
+as additional rows. Distinguish group changes from replacements
+within the same groups. Check the exported graph on the same
+operands before expanding to a decoder. Reject missing rankings,
+bad masks, ambiguous boundaries and incorrect per-slot weights.
+Keep public grades, protocols, checkpoint claims and kernel
+costs unchanged. Revisit any discrepancy on its exact inputs.
+
+## P828 — Validate the full native routers
+
+**Progress** — **0/1 engine tasks complete** (T1079). **P0**
+
+- [ ] **T1079** *(TODO)* T1078. Bind the pinned declarations to the official gates and check FP32, FP16 and BF16 projections, FP32 bias, three rankings, masks and unbiased normalized slot weights against independent references.
+
+## P829 — Separate operand rounding
+
+**Progress** — **0/1 engine tasks complete** (T1080). **P0**
+
+- [ ] **T1080** *(TODO)* T1079. Isolate input, weight and joint FP16 casts for V3.2. Check every changed group and expert ID and the original near-cutoff gap at row 148.
+
+## P830 — Check additional seeds and cutoffs
+
+**Progress** — **0/1 engine tasks complete** (T1081). **P0**
+
+- [ ] **T1081** *(TODO)* T1080. Compare both low precisions over seeds 791–796 by group and expert set. Separate within-group changes and require ambiguous group and expert controls to fail.
+
+## P831 — Replay exported routers
+
+**Progress** — **0/1 engine tasks complete** (T1082). **P0**
+
+- [ ] **T1082** *(TODO)* T1081. Check the exported parameter and bias, ranking operands, selections and weights against eager and the original and rounded FP64 controls. Exercise isolated faults.
+
+## P832 — Reconcile evidence and choose follow-ups
+
+**Progress** — **0/1 engine tasks complete** (T1083). **P1**
+
+- [ ] **T1083** *(TODO)* T1082. Reconcile both full collections, Rust, numerical replays and the native matrix. Document limits and prioritize next steps from reproducible evidence.

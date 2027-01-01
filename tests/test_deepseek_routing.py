@@ -175,3 +175,38 @@ def test_full_router_faults(router_config):
       check_live(router_config, gate, x, calls, (logits, wrong, ids))
   with pytest.raises(AssertionError, match="slot IDs"):
     check_live(router_config, gate, x, calls, (logits, scales, ids.roll(1, 1)))
+
+
+def expert_boundary(route: Route, bias, row: int, last: int, first_out: int) -> float:
+  scores = route.logits[row].sigmoid() + bias
+  eligible = torch.isin(torch.arange(256) // 32, route.groups[row])
+  values, order = scores.masked_fill(~eligible, -torch.inf).sort(descending=True)
+  assert order[7:9].tolist() == [last, first_out], "expert boundary IDs"
+  return (values[7] - values[8]).item()
+
+
+def test_full_router_isolated_casts(router_config):
+  x, weight, bias = operands(791)
+  original = reference(x, weight, bias)
+  inputs = measure(router_config, make_gate(router_config, weight, bias), x.half())
+  params = measure(router_config, make_gate(router_config, weight.half(), bias), x)
+  both = measure(router_config, make_gate(router_config, weight.half(), bias), x.half())
+  assert changed(original, both) == ([], [])
+  assert changed(original, inputs) == ([85], [85])
+  assert changed(original, params) == ([], [148])
+  assert original.groups[85].tolist() == [1, 2, 3, 6]
+  assert inputs.groups[85].tolist() == [1, 3, 5, 6]
+  assert original.experts[85].tolist() == [50, 67, 80, 110, 124, 199, 201, 209]
+  assert inputs.experts[85].tolist() == [50, 110, 124, 176, 193, 199, 201, 209]
+  assert original.experts[148].tolist() == [9, 12, 52, 66, 67, 72, 139, 149]
+  assert params.experts[148].tolist() == [9, 12, 52, 67, 72, 139, 140, 149]
+  assert expert_boundary(original, bias, 148, 66, 140) == pytest.approx(1.15242444e-6, abs=1e-13)
+  for route in (original, inputs, params, both):
+    strength = (route.logits[85].sigmoid() + bias).view(8, 32).sort(-1).values[:, -2:].sum(-1)
+    values, order = strength.sort(descending=True)
+    assert order[3:5].tolist() == ([5, 2] if route is inputs else [2, 5])
+    assert values[3] - values[4] > 1e-6
+    last, first_out = (140, 66) if route is params else (66, 140)
+    assert expert_boundary(route, bias, 148, last, first_out) > 1e-6
+  with pytest.raises(AssertionError, match="boundary IDs"):
+    expert_boundary(original, bias, 148, 140, 66)

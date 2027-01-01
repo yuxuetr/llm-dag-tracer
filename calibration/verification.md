@@ -35698,3 +35698,26 @@ Live FP32 recomputation and slot order had to match exactly.
 The tests rejected a missing ranking, a single unmasked loser,
 normalization with the selection bias, rotated weights and
 rotated IDs. These are synthetic gate checks only.
+
+### T1080 results
+
+Run the T1079 command with `-k isolated_casts` for V3.2.
+The input-only, weight-only and joint FP16 casts all passed
+the native guards and selected the same sets as their own
+FP64 projections in both installations. Against the original
+FP64 control, the fourth and fifth group IDs at row 85
+changed order only for the input cast. The eighth and ninth
+eligible experts at row 148 changed order only for the
+weight cast. The test checks all 256 rows and rejects a
+reversed boundary even when the same two IDs are supplied.
+
+| Operands | Row 85 groups | Gap | Row 148 experts | Gap |
+| --- | --- | ---: | --- | ---: |
+| Original in FP64 | 2, 5 | 1.51762e-5 | 66, 140 | 1.15242e-6 |
+| FP16 input | 5, 2 | 5.00679e-5 | 66, 140 | 4.38690e-5 |
+| FP16 parameter | 2, 5 | 8.32081e-5 | 140, 66 | 3.48687e-5 |
+| Both | 2, 5 | 1.82390e-5 | 66, 140 | 8.28505e-6 |
+
+The last three rows use the actual FP32 gate projections and
+bias. At row 85 the input cast removed experts 67 and 80 and
+admitted 176 and 193. The joint cast kept both original sets.

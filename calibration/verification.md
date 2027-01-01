@@ -36469,3 +36469,101 @@ Both builds rejected an absent contribution, a zeroed first
 down slice and swapped down slices. Restoring the matrix
 restored the pass. The routed bank remained on meta throughout
 this shared calculation.
+
+### T1098 results
+
+Repeat the [offline checks](#t1088-results) with Python 3.12.9,
+PyTorch 2.15.0, Diffusers 0.43.0 and both Transformers 5.26.0
+and 5.28.0.dev0 at clean source revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each collection
+with generation enabled matched 7,544 distinct passing test IDs.
+The 42 expert tests include 22 new cases. The two-rank Gloo
+test skipped in the sandbox passed separately on loopback.
+Both environments passed Pyright on src and tests and all 93
+offline Rust CLI tests. Ruff checked 127 files. There were 17
+known export assignment warnings and one legacy weight norm
+warning in each Python run. The macOS SDK diagnostics remain.
+
+All 16 archive and 75 configuration digests matched. The 74
+FP32 profiles from T919, 336 SDPA profiles from T957 and T914
+native rebuild from saved graphs were byte-identical to their
+respective archives. Across the 69 native passes, 5,197 of
+5,673 applicable fields remain verified. The other 476 include
+414 partial compute fields, 36 unknown opaque costs, 15 missing
+header checks, five unknown position limits, three conflicting
+index sizes and three mismatches. V2 and Lite each retain 83 of
+91 verified, six partial and two unknown. The full public set
+retains 5,300 of 6,296 applicable fields verified. Six of 75
+releases lack a native pass and none has all fields verified.
+
+#### Twelve routed slots at published width
+
+The T1094 tests isolate one expert. To probe all six choices
+on both of its rows, run `sparse_case` and `repeated_inputs`
+under `torch.no_grad()` on one CPU thread. Select the matching
+two rows of the original six-slot ID and multiplier tables.
+Keep the FP32 multipliers in slot order. Map the sorted unique
+IDs to consecutive local IDs using `return_inverse=True` and
+require the inverse lookup to recover the original ID table.
+Each pair has eleven active experts. Use a fresh configuration
+copy with only the routed count reduced to eleven, preserving
+the published widths and six slots. The routed matrices contain
+259,522,560 parameters for V2 and 95,158,272 for Lite.
+
+Construct `DeepseekV2Experts` on meta, cast and allocate empty
+CPU tensors. Fill each expert independently using T1094's FP32
+initialization with seed 797 plus its original ID, then cast.
+Evaluate the FP64 reference by matching each original ID to
+its token and multiplier, summing the weighted contributions
+per token and adding the two T1097 shared references. Execute
+each native expert implementation on the two rows and add
+the T1097 native shared output in the input dtype. Both builds
+agreed. The table counts changed final elements relative to
+batched execution. The last column gives the largest absolute
+final difference from FP64 over all three paths.
+
+| Model | Elements | Grouped | Eager | Maximum error |
+| --- | ---: | ---: | ---: | ---: |
+| V2 FP16 | 10,240 | 506 | 4,176 | 0.003001 |
+| V2 BF16 | 10,240 | 33 | 4,100 | 0.032777 |
+| Lite FP16 | 4,096 | 50 | 601 | 0.001230 |
+| Lite BF16 | 4,096 | 4 | 568 | 0.013897 |
+
+Grouped and eager gave identical down vectors in slot order.
+To isolate ordering, reverse the local bank along the expert
+axis and replace every local ID i with 10 − i. Verify the
+original IDs again. Every down vector stayed fixed for each
+implementation. Batched and grouped outputs remained unchanged.
+Eager followed the new ascending local order at every update.
+Its result matched the last T1096 reduction on the original
+vectors using the reversed IDs.
+
+A separate control changes only the shared calculation. Hold
+the full shared activation fixed, run two half-width down
+linears and add their results in the input dtype. The last
+column below counts changes after adding this split result
+to the original batched routed output. It includes possible
+differences in kernel arithmetic and intermediate rounding.
+
+| Model | Reversed eager routed | Reversed eager final | Split shared final |
+| --- | ---: | ---: | ---: |
+| V2 FP16 | 5,734 | 4,228 | 1,962 |
+| V2 BF16 | 5,754 | 4,324 | 2,018 |
+| Lite FP16 | 2,279 | 586 | 1,341 |
+| Lite BF16 | 2,264 | 587 | 1,337 |
+
+These are local synthetic probes on two rows. They exclude
+unselected experts, released weights and end-to-end inference.
+The shared output is added explicitly outside the sparse block.
+
+#### Priorities after T1098
+
+1. Exercise the twelve-slot fixture in a repeatable test. Bind
+   both mappings and per-expert seeds to the original gate.
+   Reject an ID reassignment without its matching weight slice.
+2. Verify the reversed bank at every eager update and replay
+   both sums on fixed products. Keep the batched and grouped
+   controls, with host-specific counts confined to calibration.
+3. Separate splitting the shared down projection from rounding
+   the two partial results. Compare a full dot product and both
+   slice sums in FP64 before testing lower-precision addition.

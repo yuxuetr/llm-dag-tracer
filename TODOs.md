@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P858–P862](#p858p862-design-and-acceptance) — **2/5 tasks complete** (T1109–T1113).
+[P858–P862](#p858p862-design-and-acceptance) — **3/5 tasks complete** (T1109–T1113).
 
 
 [P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
@@ -8788,9 +8788,9 @@ No protocol, runtime or public field changes are planned.
 
 ## P860 — Trace V3.2 slot contributions
 
-**Progress** — **0/1 engine tasks complete** (T1111). **P0**
+**Progress** — **1/1 engine tasks complete** (T1111). **P0**
 
-- [ ] **T1111** *(TODO)* T1110. Replay affected rows with the official batched experts. Separate changed IDs, order and factors at fixed projections. Verify cancellations including seed 793 row 169 and reject incomplete or misaligned contributions.
+- [x] **T1111** *(DONE)* T1110. Replay affected rows with the official batched experts. Separate changed IDs, order and factors at fixed projections. Verify cancellations including seed 793 row 169 and reject incomplete or misaligned contributions. — Thirteen V3.2 checks passed in both builds. Each substitution preserved seven common projections. A scalar control reproduced cancellation at channel 7,085. [T1111](calibration/verification.md#t1111-results).
 
 ## P861 — Verify grouped and eager parent calls
 

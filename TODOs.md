@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P818–P822](#p818p822-design-and-acceptance) — **3/5 tasks complete** (T1069–T1073).
+[P818–P822](#p818p822-design-and-acceptance) — **4/5 tasks complete** (T1069–T1073).
 
 
 [P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
@@ -8334,9 +8334,9 @@ the conclusions if operators, ordering or cast behavior change.
 
 ## P821 — Attribute expert rounding
 
-**Progress** — **0/1 engine tasks complete** (T1072). **P0**
+**Progress** — **1/1 engine tasks complete** (T1072). **P0**
 
-- [ ] **T1072** *(TODO)* T1071. Compare every selected channel with independent FP64 calculations. Identify the first differences, quantify propagation and test isolated faults.
+- [x] **T1072** *(DONE)* T1071. Compare every selected channel with independent FP64 calculations. Identify the first differences, quantify propagation and test isolated faults. — One adjacent FP16 value differed from the rounded FP64 dot. Replacing that coordinate aligned the six states, 2,049 scores and all 128 logits on both builds. [T1072](calibration/verification.md#t1072-results).
 
 ## P822 — Reconcile offline evidence
 

@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P863–P867](#p863p867-design-and-acceptance) — **0/5 tasks complete** (T1114–T1118).
+
+
 [P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
 
 
@@ -8803,3 +8806,56 @@ No protocol, runtime or public field changes are planned.
 **Progress** — **1/1 engine tasks complete** (T1113). **P1**
 
 - [x] **T1113** *(DONE)* T1112. Reconcile both test collections, native field counts, configuration digests and numerical archives. Record measured gaps and rank follow-up work. — Both builds passed 7,634 Python and 93 Rust tests. The native rebuild and 410 profiles matched. Six single-row parent calls at width 2,048 matched isolated down projections. [T1113](calibration/verification.md#t1113-results).
+
+
+## P863–P867 design and acceptance
+
+[T1113](calibration/verification.md#t1113-results) exercised the
+published V3.2 intermediate width on one synthetic token. The
+current regression uses width eight. It cannot detect a faulty
+mapping into the nine-expert bank or explain the observed
+projection cancellations. Two other BF16 substitutions and
+multiple tokens in the same bank still need direct checks.
+
+Retain the full gate, run one compact BF16 bank at a time and
+key isolated FP64 references by original ID. Keep the per-row
+factors separate from those recorded in the batch. Verify
+the official parent and all three dispatch implementations
+with exact comparisons on the same operands. Use a controlled
+second token to exercise repeated experts within the memory
+budget. On the reduced block, isolate the two projection
+kernels and test explicit rounding orders without prescribing
+a backend's unsorted top-k order. Include missing, edited and
+restored inputs. Run offline on both Transformers builds.
+Synthetic comparisons cannot resolve checkpoint totals, FP8
+weights or opaque kernel costs. Preserve the public protocols.
+
+## P863 — Verify published-width projections
+
+**Progress** — **0/1 engine tasks complete** (T1114). **P0**
+
+- [ ] **T1114** *(TODO)* T1113. Check the original IDs, dimensions, parameter totals and isolated BF16 projections against FP64 for the three substitutions and the shared branch. Reject missing and swapped references.
+
+## P864 — Verify the compact V3.2 parent
+
+**Progress** — **0/1 engine tasks complete** (T1115). **P0**
+
+- [ ] **T1115** *(TODO)* T1114. Check both correction buffers and all three kernels on each nine-expert bank. Verify ID remapping, slot factors, shared addition and replayed batch factors. Detect missing experts and corrupted dispatch.
+
+## P865 — Isolate projection rounding
+
+**Progress** — **0/1 engine tasks complete** (T1116). **P1**
+
+- [ ] **T1116** *(TODO)* T1115. Exchange FP16 packed projections in both directions, test cancellation and reproduce the BF16 channel 937 midpoint with explicit FP32 orders. Check the effects through the parent.
+
+## P866 — Compare paired and single tokens
+
+**Progress** — **0/1 engine tasks complete** (T1117). **P1**
+
+- [ ] **T1117** *(TODO)* T1116. Compare a pair with its separate calls on the same published-width bank. Check repeated experts, idle offsets, the shared branch and fixed-factor replay. Detect a token mix-up.
+
+## P867 — Reconcile measurements
+
+**Progress** — **0/1 engine tasks complete** (T1118). **P1**
+
+- [ ] **T1118** *(TODO)* T1117. Reconcile both collections and pinned field counts, replay archived numerical evidence and prioritize further checks from the remaining gaps.

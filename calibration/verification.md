@@ -36860,3 +36860,31 @@ from four to five while retaining a nondecreasing sequence and
 the correct total. The packed and down checks reject that
 change independently. Dropping a product and reversing only
 the original ID lookup also failed.
+
+### T1107 results
+
+Run the T1104 command with `-k "hidden_multiplier or parent"`.
+Both builds passed the 24 selected tests. Before observing the
+multiplication in the actual parent call, both models and
+both dtypes accepted the edited batched result. The dispatch
+hook saw the original gate output and the direct expert replay
+correctly used those original factors.
+
+The new control takes the first T1105 row and tries the two
+adjacent FP32 values per slot in turn. It requires a single
+changed factor whose final parent output matches exactly.
+Requiring a downward edit and an unchanged routed subtotal
+would miss the V2 FP16 grouped case on this host. The control
+then inserts the edit inside the expert forward call, leaving
+the external arguments unchanged. A separate control returns
+the cached routed output without multiplying anything.
+
+Across all twelve combinations of model, precision and expert
+implementation the parent output stayed identical in both
+controls. The actual multiplier check rejected all twelve
+edits. The product count rejected all twelve omissions.
+Restoring the original forward method reproduced the dispatch,
+both branch outputs and final sum exactly. The eager comparison
+follows ascending expert ID and slot order. The other paths
+compare all six factors in the gate's slot order. These are
+synthetic fault injections, separate from observed model errors.

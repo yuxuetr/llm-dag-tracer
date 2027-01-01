@@ -2126,10 +2126,16 @@ rows per model through the full gate. They materialize only
 the [eleven active experts](calibration/verification.md#t1099-results)
 for the twelve slots and the full shared MLP. They verify FP32
 multipliers even when a weight swap fits the output tolerance.
+The [cutoff checks](calibration/verification.md#t1104-results)
+separate changes in selected IDs from changes in scores while
+keeping ambiguous rows excluded. Replaying [one row at a time](calibration/verification.md#t1105-results)
+checks whether the FP32 weights alone explain the difference.
+The tests also verify [empty expert ranges](calibration/verification.md#t1106-results)
+and the [multipliers used inside the parent](calibration/verification.md#t1107-results)
+when a one-step edit leaves the final output unchanged.
 Separate tests isolate [expert order](calibration/verification.md#t1100-results)
 and [shared projection rounding](calibration/verification.md#t1101-results).
-These synthetic checks exclude inactive experts and give no
-accuracy estimate for released weights.
+These synthetic checks give no accuracy estimate for released weights.
 
 
 For [routed exports](calibration/verification.md#t939-results), the tests

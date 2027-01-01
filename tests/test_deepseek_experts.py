@@ -496,7 +496,7 @@ class ExpertTerms(TorchFunctionMode):
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
     if func is torch.Tensor.mul and isinstance(args[1], torch.Tensor) and args[1].size(-1) == 1:
-      self.terms.append((args[0], args[1], out))
+      self.terms.append((args[0], args[1].clone(), out))
     elif func is torch.nn.functional.linear:
       self.linears.append((args[0], args[1], out))
     elif func is torch.Tensor.index_add_:
@@ -969,6 +969,7 @@ def capture_parent(block, rows, active):
 
   with (
     routing.Rankings() as trace,
+    ExpertTerms() as products,
     block.gate.register_forward_hook(lambda _, args, out: gate.append(out)),
     block.experts.register_forward_pre_hook(rebase),
     block.experts.register_forward_hook(lambda _, args, out: sparse.append(out)),
@@ -977,6 +978,17 @@ def capture_parent(block, rows, active):
     output = block(rows.unsqueeze(0))
   (selection,) = gate
   routing.check_v2(block.gate, rows, trace.calls, selection)
+  _, weights, ids = selection
+  # Dispatch hooks cannot see a substitution inside the expert implementation.
+  consumed = [factor for _, factor, _ in products.terms]
+  if block.experts.config._experts_implementation == "eager":
+    # The sorted local bank preserves original ID order. Eager visits slots first.
+    expected = [weights.T[ids.T == expert].unsqueeze(-1) for expert in ids.unique(sorted=True)]
+  else:
+    expected = [weights.unsqueeze(-1)]
+  if len(consumed) != len(expected):
+    raise ValueError("missing expert multiplication or extra product")
+  torch.testing.assert_close(consumed, expected, rtol=0, atol=0, msg="consumed multipliers")
   (routed,) = sparse
   ((residual, extra),) = shared
   torch.testing.assert_close(residual, rows.unsqueeze(0), rtol=0, atol=0, msg="shared input")
@@ -1064,10 +1076,11 @@ def test_v2_expert_single_parent(active_parent):
       products, result = check_active(
         parent.experts, row, ids, factors, active, local[slot], target[slot]
       )
-      single = capture_parent(parent, row, active)
+      dispatch, observed = capture_parent(parent, row, active)
       reference = (target[slot] * factors.double().unsqueeze(-1)).sum(1), shared64[slot]
-      check_parent(row, ids, factors, result, shared[slot], reference, *single)
-      parts.append((factors, products, result, single[1][2][0]))
+      check_parent(row, ids, factors, result, shared[slot], reference, dispatch, observed)
+      _, _, output = observed
+      parts.append((factors, products, result, output[0]))
 
     scales, products, results, outputs = (torch.cat(v) for v in zip(*parts, strict=True))
     exact = partial(torch.testing.assert_close, rtol=0, atol=0)
@@ -1207,3 +1220,49 @@ def test_v2_expert_idle_removal(active_parent):
       torch.testing.assert_close(reduced, full, rtol=0, atol=0, msg=f"{mode} idle experts")
       with pytest.raises(AssertionError, match="original IDs"):
         check_active(compact, row, ids, weights, selected.flip(0), compact_ids, reference)
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("mode", ["batched_mm", "grouped_mm", "eager"])
+@torch.no_grad()
+def test_v2_expert_hidden_multiplier(active_parent, mode, monkeypatch):
+  parent, rows, active, _, _ = active_parent
+  row = rows[:1]
+  experts = parent.experts
+  forward = experts.forward
+  experts.config._experts_implementation = mode
+  dispatch, baseline = capture_parent(parent, row, active)
+  routed, shared, output = baseline
+  _, ids, weights = dispatch[0]
+  local = torch.searchsorted(active, ids)
+  # Require an actual one-step change invisible after the shared addition.
+  for step in range(2 * weights.size(1)):
+    slot, direction = divmod(step, 2)
+    altered = weights.clone()
+    value = weights[0, slot]
+    altered[0, slot] = torch.nextafter(value, value.new_tensor((-math.inf, math.inf)[direction]))
+    candidate = forward(row, local, altered)
+    if torch.equal(candidate.unsqueeze(0) + shared, output):
+      break
+  else:
+    pytest.fail(f"no hidden {mode} multiplier")
+  assert (weights != altered).sum() == 1
+
+  def edit(x, indices, factors):
+    torch.testing.assert_close(factors, weights, rtol=0, atol=0)
+    return forward(x, indices, altered)
+
+  outputs = []
+  with (
+    monkeypatch.context() as patch,
+    parent.register_forward_hook(lambda _, args, out: outputs.append(out)),
+  ):
+    patch.setattr(experts, "forward", edit)
+    with pytest.raises(AssertionError, match="consumed multipliers"):
+      capture_parent(parent, row, active)
+    patch.setattr(experts, "forward", lambda *args: routed)
+    with pytest.raises(ValueError, match="missing expert multiplication"):
+      capture_parent(parent, row, active)
+  torch.testing.assert_close(outputs, [output, output], rtol=0, atol=0)
+  restored = capture_parent(parent, row, active)
+  torch.testing.assert_close(restored, (dispatch, baseline), rtol=0, atol=0)

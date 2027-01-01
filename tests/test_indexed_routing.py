@@ -51,6 +51,17 @@ def routed_inputs(pinned, seed, dtype, cast):
   return model, weights, ids, grid, pos, mask
 
 
+def prepared_inputs(pinned, seed, dtype):
+  from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
+
+  inputs = routed_inputs(pinned, seed, dtype, False)
+  model = inputs[0]
+  _cast_floating_params_inplace(model, dtype)
+  assert all(p.dtype == dtype for p in model.parameters())
+  assert all(b.dtype == torch.float32 for b in model.buffers())
+  return inputs
+
+
 @contextmanager
 def native_route(stage, block, tokens, valid):
   if valid.shape != tokens.shape:
@@ -440,6 +451,93 @@ def test_joint_calibration(pinned_yarn, seed, dtype, cast):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+def test_joint_gate_inventory(pinned_yarn):
+  cfg = pinned_yarn
+  assert cfg.dtype == torch.bfloat16
+  assert cfg.mlp_layer_types == ["dense"] * 3 + ["sparse"] * 58
+
+  def verify(model, indices, weight_dtype, buffer_dtype):
+    gates = {
+      i: layer.mlp.gate for i, layer in enumerate(model.model.layers) if hasattr(layer.mlp, "gate")
+    }
+    assert list(gates) == list(indices)
+    for gate in gates.values():
+      assert gate.weight.is_meta and gate.weight.shape == (256, 7168)
+      assert gate.weight.dtype == weight_dtype
+      bias = gate.e_score_correction_bias
+      assert bias.is_meta and bias.shape == (256,) and bias.dtype == buffer_dtype
+    for grid in (model.model.rotary_emb.inv_freq, model.model.rotary_emb.original_inv_freq):
+      assert grid.is_meta and grid.shape == (32,) and grid.dtype == buffer_dtype
+    return sum(g.weight.nbytes for g in gates.values())
+
+  with torch.device("meta"):
+    model = AutoModelForCausalLM.from_config(deepcopy(cfg), attn_implementation="eager")
+  full = range(3, 61)
+  assert verify(model, full, torch.float32, torch.float32) == 425721856
+  assert verify(model.to(cfg.dtype), full, cfg.dtype, cfg.dtype) == 212860928
+  for fold in (False, True):
+    prepared = a.prepare_meta_model(
+      deepcopy(cfg), mode="decode", batch_size=1, seq_len=3, cache_len=8, fold_layers=fold
+    )
+    size = verify(prepared.wrapper.m, [1] if fold else full, cfg.dtype, torch.float32)
+    assert size == (3670016 if fold else 212860928)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_joint_gate_assignment(pinned_yarn, dtype):
+  for policy in ("constructor", "whole", "parameters"):
+    if policy == "parameters":
+      model, weights, *_ = prepared_inputs(pinned_yarn, 789, dtype)
+    else:
+      model, weights, *_ = routed_inputs(pinned_yarn, 789, dtype, policy == "whole")
+    live = a.prepare_export(CASE, model, "export.9", 2, 3, 8).wrapper
+    gate = live.get_submodule("m.model.layers.1.mlp.gate")
+    original = weights.model.layers[1].mlp.gate
+    for name, low in (
+      ("weight", policy != "constructor"),
+      ("e_score_correction_bias", policy == "whole"),
+    ):
+      expected = getattr(original, name).to(dtype if low else torch.float32)
+      torch.testing.assert_close(getattr(gate, name), expected, atol=0, rtol=0)
+    grid = live.get_buffer("m.model.rotary_emb.inv_freq")
+    assert grid.dtype == (dtype if policy == "whole" else torch.float32)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+def test_joint_gate_assignment_faults(pinned_yarn, monkeypatch):
+  model = routed_inputs(pinned_yarn, 789, torch.bfloat16, False)[0]
+  prepare = a.prepare_meta_model
+
+  def damaged(*args, **kwargs):
+    prepared = prepare(*args, **kwargs)
+    gate = prepared.wrapper.get_submodule("m.model.layers.1.mlp.gate")
+    if fault == "weight":
+      gate.weight = torch.nn.Parameter(gate.get_parameter("weight").float())
+    elif fault == "bias":
+      gate.e_score_correction_bias = gate.get_buffer("e_score_correction_bias")[:-1]
+    elif fault == "missing":
+      del prepared.wrapper.get_submodule("m.model.rotary_emb").original_inv_freq
+    else:
+
+      def after_load(module, keys):
+        module.e_score_correction_bias = module.e_score_correction_bias.bfloat16()
+
+      gate.register_load_state_dict_post_hook(after_load)
+    return prepared
+
+  monkeypatch.setattr(a, "prepare_meta_model", damaged)
+  for fault, reason in (
+    ("weight", "meta.*gate.weight"),
+    ("bias", "meta.*correction_bias"),
+    ("missing", "meta.*original_inv_freq"),
+    ("assigned", "assigned.*correction_bias"),
+  ):
+    with pytest.raises(ValueError, match=f"export.9.*{reason}"):
+      a.prepare_export(CASE, model, "export.9", 2, 3, 8)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize("seed,dtype", [(954, torch.bfloat16), (985, torch.float16)])
 @torch.no_grad()
 def test_joint_masked_cutoff(pinned_yarn, seed, dtype):
@@ -452,10 +550,7 @@ def test_joint_masked_cutoff(pinned_yarn, seed, dtype):
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @torch.no_grad()
 def test_joint_valid_cutoff(pinned_yarn):
-  from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
-
-  inputs = routed_inputs(pinned_yarn, 866, torch.bfloat16, False)
-  _cast_floating_params_inplace(inputs[0], torch.bfloat16)
+  inputs = prepared_inputs(pinned_yarn, 866, torch.bfloat16)
   with pytest.raises(ValueError, match="ambiguous native.10.expert cutoff"):
     native_request(inputs, (10,))
 

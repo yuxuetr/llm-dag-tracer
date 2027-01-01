@@ -1089,6 +1089,23 @@ def check_float_measurement(
     )
 
 
+def check_routed_state(stage: str, live, model, *, meta: bool):
+  # assign=True can silently replace the prepared weight and buffer precision.
+  phase = "meta" if meta else "assigned"
+  for buffers in (False, True):
+    actual = dict(live.named_buffers() if buffers else live.named_parameters())
+    reference = dict(model.named_buffers() if buffers else model.named_parameters())
+    for name in sorted(actual.keys() | reference.keys()):
+      if name not in actual or name not in reference:
+        raise ValueError(f"{stage}.{phase}.{name}: missing state")
+      value, source = actual[name], reference[name]
+      dtype = source.dtype
+      if meta and source.is_floating_point():
+        dtype = torch.float32 if buffers else model.dtype
+      if value.is_meta != meta or value.shape != source.shape or value.dtype != dtype:
+        raise NumericalConflict(f"{stage}.{phase}.{name}: expected {source.shape} {dtype}")
+
+
 def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: int):
   prepared = prepare_meta_model(
     config(case),
@@ -1106,6 +1123,7 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
   if live.config._attn_implementation != "sdpa":
     raise ValueError(f"{stage}: unavailable SDPA decoder")
   if case == "mla_routed_yarn_wide":
+    check_routed_state(stage, live, model, meta=True)
     for cfg in (model.config, live.config):
       if cfg.mlp_layer_types != ["dense", "sparse"]:
         raise NumericalConflict(f"{stage}: wrong mlp_layer_types")
@@ -1152,6 +1170,8 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
       live.get_submodule(owner).register_buffer(
         attr, model.get_buffer(name).clone(), persistent=False
       )
+  if case == "mla_routed_yarn_wide":
+    check_routed_state(stage, live, model, meta=False)
   return prepared
 
 

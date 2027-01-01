@@ -33708,3 +33708,31 @@ passed. No Rust or production code changed.
    report ranks, assignments and state handoffs separately.
    Collect independent calibration and holdout evidence before
    proposing bounds for that path.
+
+### T1032 results
+
+On the two offline [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py tests/test_indexed_numerics.py -k 'joint_gate or joint_export_constructor or joint_valid_cutoff or sparse_routed'`.
+A deliberately FP32 meta gate previously passed because assignment
+replaced it. Compare the named parameters and buffers separately
+before loading and after restoring nonpersistent buffers. A wrong
+weight dtype, truncated bias, missing original grid and rounded
+post-load bias each fail with the phase and field name.
+
+The pinned V3.2 meta constructor and the unfolded graph have gates
+at layers 3–60 inclusive. The folded pair has one at layer 1.
+All gate matrices are 256 × 7168 with 256 correction entries.
+The three policies have the following full-model gate weight
+footprints, excluding buffers and checkpoint storage.
+
+| Policy | Gate weight | Correction and both grids | Gate bytes |
+| --- | --- | --- | ---: |
+| Constructor | FP32 | FP32 | 425721856 |
+| Whole-model cast | BF16 | BF16 | 212860928 |
+| Prepared parameters | BF16 | FP32 | 212860928 |
+
+The folded prepared representative has 3,670,016 gate bytes.
+On the synthetic decoder the gate is 12 × 48. Exercise all three
+policies with BF16 and also with an FP16 override. Compare
+assigned values to casts of the original synthetic parameters.
+Both builds passed all seven tests. No production casts changed.

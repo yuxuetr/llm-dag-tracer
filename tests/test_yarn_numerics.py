@@ -944,15 +944,23 @@ def check_wide_errors(dtype: torch.dtype, errors: dict, *, export=False) -> None
   if export:
     stages = stages[-2:]
   required = {f"{stage}.{name}": bound for stage in stages for name, bound in limits.items()}
+  check_measurements(dtype, errors, required)
+
+
+def check_measurements(dtype, errors, required):
   if errors.keys() != required.keys():
     raise ValueError("incomplete wide MLA fields")
   for field, row in errors.items():
-    product = field.endswith((".scores", ".scores_vs_eager"))
+    storage = dtype
+    if field.endswith((".scores", ".scores_vs_eager")):
+      storage = torch.float64
+    elif field.endswith((".index_scores_0", ".index_scores_1")):
+      storage = torch.float32
     if (
       not isinstance(row, dict)
       or row.keys() != {"device", "dtype", "absolute", "relative"}
       or row["device"] != "cpu"
-      or row["dtype"] != str(torch.float64 if product else dtype)
+      or row["dtype"] != str(storage)
     ):
       raise ValueError(f"{field}: invalid measurement")
     absolute, relative = required[field]

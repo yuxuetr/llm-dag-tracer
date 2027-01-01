@@ -33211,3 +33211,53 @@ reproduced every substitution. The isolated reversal for 794
 again reproduced the layer 1 decision and reduced the final
 two-token maximum logit error from above 0.18 to below 0.003164.
 This conditional replay contributes no independent measurements.
+
+### T1022 results
+
+Use the two [T946 builds](#t946-results) offline. Run
+`python tests/check_warnings.py -q tests/test_indexed_numerics.py -k sparse_calibration`.
+The four seed 801 cases failed without the measurement path.
+Both selector implementations cast stored keys to FP32 for
+the dot product. Compare that read exactly to the promoted
+present state. Check history separately, including native
+chunk writes and both exported handoffs. Compare compact
+slots by valid length and require an exactly zero unused tail.
+
+On seeds 801–803, measure BF16 and FP16 with constructor
+and whole-model cast grids. Keep every request in the
+selection audit, including repeated queries at export.
+Eight of 360 native decisions and four of 96 exported
+decisions changed across the two BF16 runs of seed 803.
+Both first changed at layer 0, row 0, query 7. Neither
+request contributes numerical bounds. Eight other native
+decisions had overlapping intervals with unchanged IDs.
+No observed cutoff tied.
+
+For each of the ten matching requests, `sparse_precision`
+returns 55 native and 42 exported rows. Measure compact
+keys, finite scores, latent and rotary caches and logits at
+each step. Include native probabilities or exported SDPA
+inputs and context. Use the rounded phase grid in the
+independent FP64 prefix. Compare only valid tokens.
+
+For each path, dtype and role, pool both layers, stages,
+grid choices and builds. Apply the [T946 rule](#t946-results)
+separately to absolute and relative L2 errors in input epsilon
+units. The builds produced identical maxima to seven decimals.
+Selected peaks and the frozen limits in `check_sparse_errors`
+follow. Scores are stored in FP32 but use the input epsilon.
+
+| Path | Input | Role | Peak absolute | Peak relative | Limits |
+| --- | --- | --- | ---: | ---: | --- |
+| Native | BF16 | compact key | 3.594756 | 0.850017 | 8, 2 |
+| Export | BF16 | compact key | 4.529598 | 0.778878 | 16, 2 |
+| Native | FP16 | compact key | 5.097015 | 0.806811 | 16, 2 |
+| Export | FP16 | compact key | 5.097015 | 0.817772 | 16, 2 |
+| Native | BF16 | index score | 0.038387 | 3.054451 | 0.125, 8 |
+| Export | BF16 | index score | 0.039917 | 2.967523 | 0.125, 8 |
+| Native | FP16 | index score | 0.032243 | 3.379709 | 0.125, 8 |
+| Export | FP16 | index score | 0.032581 | 2.211684 | 0.125, 8 |
+
+All 970 rows per build met the frozen limits. These data cover
+only the three-key synthetic CPU path. The existing FP32
+criteria and the released-budget check remain separate.

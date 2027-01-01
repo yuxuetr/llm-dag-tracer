@@ -228,6 +228,7 @@ class IndexAttention(a.ExportAttention):
     super().__init__()
     self.keys = []
     self.scores = []
+    self.ranks = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = super().__torch_function__(func, types, args, kwargs)
@@ -238,6 +239,7 @@ class IndexAttention(a.ExportAttention):
       self.keys.append(args[1][1].clone())
     if func is aten.topk.default and not a.is_fake(args[0]):
       self.scores.append(args[0].clone())
+      self.ranks.append(out[1].clone())
     return out
 
   def check_step(self, stage, history, results, expected, mask):
@@ -262,7 +264,7 @@ class IndexAttention(a.ExportAttention):
     return states
 
 
-def export_step(case, model, stage, tokens, positions, prefix, grid, history, expected):
+def replay_indexed(case, model, stage, tokens, positions, prefix, grid, history):
   prepared = a.prepare_export(case, model, stage, tokens.size(0), 3, prefix.size(1) - 1)
   torch.testing.assert_close(
     prepared.wrapper.get_buffer("m.model.rotary_emb.inv_freq"), grid, rtol=0, atol=0
@@ -277,6 +279,11 @@ def export_step(case, model, stage, tokens, positions, prefix, grid, history, ex
     outputs = a.replay_program(prepared, inputs, stage, 128)
   results = dict(zip(prepared.output_names, outputs, strict=True))
   assert len(results) == len(outputs) == 7
+  return attention, results
+
+
+def export_step(case, model, stage, tokens, positions, prefix, grid, history, expected):
+  attention, results = replay_indexed(case, model, stage, tokens, positions, prefix, grid, history)
   present = attention.check_step(stage, history, results, expected, prefix)
   return present, attention, results
 
@@ -680,3 +687,181 @@ def test_sparse_ranking(pinned_yarn, seed, dtype, cast, monkeypatch):
     assert logits is not None
     assert (logits - ref["logits"][:, -2:]).abs().max() > 0.18
     assert (logits - conditioned["logits"][:, -2:]).abs().max() < 0.003164
+
+
+def precision_step(
+  stage, history, observed, scores, columns, supports, expected, mask, dtype, decisions
+):
+  path, end = stage.split(".")
+  count = observed["logits"].size(1)
+  start = int(end) - count
+  errors = {}
+  assert len(scores) == len(columns) == len(supports) == 2
+  for i in (0, 1):
+    name = f"{stage}.index_scores_{i}"
+    target = expected[f"index_scores_{i}"]
+    tied, overlap, changed = ranking(
+      name, scores[i], columns[i], supports[i], target, expected[f"visible_{i}"], mask, 3
+    )
+    for row, query in (tied | overlap | changed).nonzero().tolist():
+      status = "tie" if tied[row, query] else "changed" if changed[row, query] else "overlap"
+      decisions[path, i, row, start + query] = status
+    finite = target.isfinite()
+    errors[name] = a.precision_error(scores[i][finite], target[finite], name)
+    field = f"indexer_{i}"
+    keys = observed[field]
+    for row, length in enumerate(mask[:, :start].sum(1).tolist()):
+      if length and not torch.equal(keys[row, :length], history[field][row, :length]):
+        raise NumericalConflict(f"{stage}.{field}: changed compact history")
+  for field, value in observed.items():
+    valid = mask
+    if field.startswith("indexer_"):
+      valid = torch.arange(mask.size(1)) < mask.sum(1, keepdim=True)
+      if value[~valid].count_nonzero():
+        raise NumericalConflict(f"{stage}.{field}: nonzero unused index slots")
+    name = f"{stage}.{field}"
+    errors[name] = a.compare_tokens(name, value, expected[field], valid, dtype)
+  return errors
+
+
+@torch.no_grad()
+def sparse_precision(pinned, seed, dtype, cast):
+  model, weights, ids, grid, pos, mask = sparse_inputs(pinned, seed, 3, dtype, cast)
+  cache = a.ObservedCache(model.config)
+  history, exported, errors, decisions = {}, {}, {}, {}
+  start = 0
+  for end in (3, 5, 8, 9, 10):
+    stage = f"native.{end}"
+    prefix = mask[:, :end].contiguous()
+    tokens, positions = ids[:, start:end], pos[:, start:end]
+    with pytest.MonkeyPatch.context() as patch:
+      use_rounded_phases(patch, grid)
+      expected = a.reference(
+        weights, ids[:, :end], prefix, pos[:, :end], start, include_sdpa=end > 8
+      )
+    with observe_index(model) as (scores, columns):
+      y = model(
+        tokens,
+        position_ids=positions,
+        attention_mask=prefix,
+        cache=cache,
+        use_cache=True,
+        output_attentions=True,
+      )
+    assert y.cache is cache and len(cache.layers) == len(y.attentions) == 2
+    states = read_states(cache)
+    cache.check_chunk(stage, history, states, end - start, 2)
+    observed = {
+      **states,
+      "logits": y.logits,
+      "probabilities_0": y.attentions[0],
+      "probabilities_1": y.attentions[1],
+    }
+    errors.update(
+      precision_step(
+        stage,
+        history,
+        observed,
+        scores,
+        columns,
+        [p > 0 for p in y.attentions],
+        expected,
+        prefix,
+        dtype,
+        decisions,
+      )
+    )
+    history = {k: v.clone() for k, v in states.items()}
+    if end == 8:
+      exported = history
+    if end > 8:
+      stage = f"export.{end}"
+      trace, results = replay_indexed(
+        "mla_sparse_yarn_wide", model, stage, tokens, positions, prefix, grid, exported
+      )
+      assert len(trace.keys) == len(trace.calls) == len(trace.ranks) == 2
+      trace.check_cache(stage, exported, results)
+      present = {k: results[f"present_{k}"] for k in exported}
+      # At these last two queries each row already has at least three valid keys.
+      physical = torch.arange(end).expand_as(prefix).masked_fill(~prefix.bool(), end).sort().values
+      selected, supports = [], []
+      for i, (args, _, _) in enumerate(trace.calls):
+        # Both selector implementations promote cache keys before the dot product.
+        if trace.keys[i].dtype != torch.float32 or not torch.equal(
+          trace.keys[i], present[f"indexer_{i}"].float()
+        ):
+          raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
+        selected.append(physical[:, None].gather(-1, trace.ranks[i]).int())
+        assert args[3].shape == (2, 1, 1, end)
+        supports.append(args[3].expand(-1, 4, -1, -1))
+      measured = {**present, "logits": results["logits"]}
+      errors.update(
+        precision_step(
+          stage,
+          exported,
+          measured,
+          trace.scores,
+          selected,
+          supports,
+          expected,
+          prefix,
+          dtype,
+          decisions,
+        )
+      )
+      if all(value == "overlap" for value in decisions.values()):
+        errors.update(trace.errors(stage, expected, prefix, dtype, 2, gain=1 + 0.1 * math.log(40)))
+      exported = present
+    start = end
+  # One changed decision can alter later layers and every subsequent cache read.
+  if any(value != "overlap" for value in decisions.values()):
+    return {}, decisions
+  return errors, decisions
+
+
+def check_sparse_errors(dtype, errors):
+  # T1022. Keep the two paths separate even where their rounded limits coincide.
+  if dtype not in (torch.float16, torch.bfloat16):
+    raise ValueError("uncalibrated sparse precision")
+  half = dtype == torch.float16
+  native: dict[str, tuple[float, float]] = {"logits": (2, 4)}
+  exported: dict[str, tuple[float, float]] = {"logits": (2 if half else 1, 4)}
+  for i in (0, 1):
+    for limits in (native, exported):
+      limits[f"index_scores_{i}"] = (0.125, 8)
+      limits[f"kv_latent_{i}"] = (8, 2)
+    native[f"indexer_{i}"] = (16 if half else 8, 2)
+    native[f"k_rope_{i}"] = (2, 2)
+    native[f"probabilities_{i}"] = (0.5, 1)
+    exported[f"indexer_{i}"] = (16, 2)
+    exported[f"k_rope_{i}"] = exported[f"sdpa_{i}.key_rope"] = (1 if half else 2, 2)
+    exported[f"sdpa_{i}.query_rope"] = (1, 2 if half else 4)
+    for role in ("query_nope", "key_nope", "value"):
+      exported[f"sdpa_{i}.{role}"] = (1, 2)
+    exported[f"sdpa_{i}.context"] = (0.5, 2)
+  required = {f"native.{end}.{k}": v for end in (3, 5, 8, 9, 10) for k, v in native.items()}
+  required.update({f"export.{end}.{k}": v for end in (9, 10) for k, v in exported.items()})
+  yarn.check_measurements(dtype, errors, required)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(801, 804))
+def test_sparse_calibration(pinned_yarn, seed, dtype, cast):
+  errors, decisions = sparse_precision(pinned_yarn, seed, dtype, cast)
+  assert not any(status == "tie" for status in decisions.values())
+  changed = {key for key, status in decisions.items() if status == "changed"}
+  if seed == 803 and dtype == torch.bfloat16:
+    assert changed == {
+      ("native", 0, 0, 7),
+      ("native", 1, 0, 7),
+      ("native", 1, 0, 8),
+      ("native", 1, 0, 9),
+      ("export", 1, 0, 8),
+      ("export", 1, 0, 9),
+    }
+    assert not errors
+  else:
+    assert not changed
+    assert len(errors) == 97
+    check_sparse_errors(dtype, errors)

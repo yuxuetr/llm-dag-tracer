@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P838–P842](#p838p842-design-and-acceptance) — **0/5 tasks complete** (T1089–T1093).
+[P838–P842](#p838p842-design-and-acceptance) — **1/5 tasks complete** (T1089–T1093).
 
 
 [P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
@@ -8548,9 +8548,9 @@ Preserve public matrix grades and protocol boundaries.
 
 ## P838 — Verify V2 and Lite sparse blocks
 
-**Progress** — **0/1 engine tasks complete** (T1089). **P0**
+**Progress** — **1/1 engine tasks complete** (T1089). **P0**
 
-- [ ] **T1089** *(TODO)* T1088. Verify the two declarations, all 36 slots, repeated experts, grouped offsets and inverse order. Check packed and down operands, FP32 reduction and shared addition against independent FP64 calculations. Compare eager, batched and grouped outputs. Reject isolated dispatch and evidence faults.
+- [x] **T1089** *(DONE)* T1088. Verify the two declarations, all 36 slots, repeated experts, grouped offsets and inverse order. Check packed and down operands, FP32 reduction and shared addition against independent FP64 calculations. Compare eager, batched and grouped outputs. Reject isolated dispatch and evidence faults. — Both builds passed eight new cases and three adjacent controls. All 36 slots and both reduced-width MLPs matched their checks for each cast. [T1089](calibration/verification.md#t1089-results).
 
 ## P839 — Isolate FP16 projection rounding
 

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P780](#p780--scope-router-cutoffs-to-valid-queries) — **0/1 tasks complete** (T1031).
+
 [P775–P779](#p775p779-design-and-acceptance) — **5/5 tasks complete** (T1026–T1030).
 
 [P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
@@ -7846,3 +7848,18 @@ Preserve FP32 checks, T1022 limits and public field accounting.
 **Progress** — **1/1 engine tasks complete** (T1030). **P1**
 
 - [x] **T1030** *(DONE)* T1029. Reconcile both offline collections, numerical baselines and public matrix. Record the remaining limitations and prioritize a measured gap. — Both builds passed 7,256 Python and 93 Rust tests. Three baselines matched. Two synthetic requests were excluded by padded cutoffs. [T1030](calibration/verification.md#t1030-results).
+
+
+## P780 — Scope router cutoffs to valid queries
+
+At `f580962`, [T1030](calibration/verification.md#t1030-results)
+identified two synthetic requests rejected for padded router
+gaps. Apply the query mask to ambiguity only, for the live
+rankings and the independent FP64 reference. Keep dispatch,
+score order, ID range and uniqueness checks on all slots.
+Compare with the same mask when the current chunk is shorter
+than the prefix. Leave the public protocol and limits unchanged.
+
+**Progress** — **0/1 engine tasks complete** (T1031). **P0**
+
+- [ ] **T1031** *(TODO)* T1030. Recover the masked cases at seeds 954 and 985. Reject the valid near tie at seed 866, malformed IDs on padding and mismatched masks. Recheck the paired sample and affected paths in both environments.

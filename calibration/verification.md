@@ -33807,3 +33807,46 @@ Each split retained 938 measurements per build. All held-out rows
 passed without retuning. Removing any required field, replacing its
 dtype or raising either error to one still fails. These bounds
 exclude the released 2048-key path.
+
+### T1035 results
+
+On the [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py tests/test_indexed_numerics.py -k 'joint_released or sparse_released or sparse_routed or joint_export'`.
+All six routed cases initially failed at fixture selection. The
+[T1029 control](#t1029-results) has a dense second MLP. Merely
+reusing seed 789 for the routed model changes the initialization
+of other parameters. In that unpaired experiment even layer 0
+dropped a different column (110, then 1053 in layer 1). Copy all
+parameters outside `model.layers.1.mlp` from the dense control
+before making the FP64 and low-precision copies. Keep the same
+input IDs, positions, index dimensions and 2048-key budget.
+
+Build 2,047 tokens in 32 native chunks. Check both compact indexer
+histories in addition to the four latent and rotary states. A
+mutation of the first layer-1 index key at token 128 previously
+passed. It now fails at `history.128.indexer_1`. Continue twice
+natively, then twice through actual exports from the same saved
+prefix. The second export receives all six first-export outputs.
+
+| Token | Dropped columns in layers 0, 1 | Sorted groups | Sorted experts |
+| --- | --- | --- | --- |
+| 2048 | None | 1, 2 | 4, 5, 7 |
+| 2049 | 1712, 1586 | 1, 2 | 5, 7, 8 |
+
+For BF16 and FP16 with each [T1032 policy](#t1032-results), all
+48 layer selections and 24 routed decisions per build agreed with
+their own FP64 references at these two steps. Check actual scores,
+physical support, group and expert winners and dispatch. The second
+export rejects duplicated ranks, group and expert IDs, a damaged
+reduction, a modified compact state and removal of each output state.
+The 16 native and 27 exported measurements per step yield 516 rows
+per build. These are observations on one seed with no precision
+limits. They cover the boundary steps only.
+
+Take the maximum absolute logit error over the three policies at
+each point. Both builds agreed, rounded to seven decimal places.
+
+| Input | Native 2048 | Export 2048 | Native 2049 | Export 2049 |
+| --- | ---: | ---: | ---: | ---: |
+| BF16 | 0.0018946 | 0.0021312 | 0.0020038 | 0.0020038 |
+| FP16 | 0.0002467 | 0.0002327 | 0.0002350 | 0.0002350 |

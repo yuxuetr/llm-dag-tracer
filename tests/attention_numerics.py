@@ -23,7 +23,8 @@ from llm_dag_tracer.meta_loader import prepare_meta_model
 
 PADDED = ("qwen2_padded", "mistral_padded")
 ROUTED_MLA = ("moe", "moe_raw")
-INDEX_BUDGETS = {"mla_sparse_yarn_wide": 3, "mla_index_yarn_wide": 2048, "mla_routed_yarn_wide": 3}
+ROUTED_INDEX = {"mla_routed_yarn_wide": 3, "mla_routed_index_yarn_wide": 2048}
+INDEX_BUDGETS = {"mla_sparse_yarn_wide": 3, "mla_index_yarn_wide": 2048, **ROUTED_INDEX}
 DENSE_MLA = ("mla_complex", "mla_direct", "mla_direct_pairs", "mla_rank", "mla_rank_pairs")
 DECODER_CASES = (
   "llama",
@@ -101,7 +102,7 @@ def config(case: str):
       "index_head_dim": 128,
       "index_topk": INDEX_BUDGETS[case],
     }
-    if case == "mla_routed_yarn_wide":
+    if case in ROUTED_INDEX:
       options.update(
         mlp_layer_types=["dense", "sparse"],
         n_routed_experts=12,
@@ -1122,15 +1123,12 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
     raise NumericalConflict(f"{stage}: wrong decoder class")
   if live.config._attn_implementation != "sdpa":
     raise ValueError(f"{stage}: unavailable SDPA decoder")
-  if case == "mla_routed_yarn_wide":
+  if case in ROUTED_INDEX:
     check_routed_state(stage, live, model, meta=True)
     for cfg in (model.config, live.config):
       if cfg.mlp_layer_types != ["dense", "sparse"]:
         raise NumericalConflict(f"{stage}: wrong mlp_layer_types")
-  if (
-    case in (*ROUTED_MLA, "mla_routed_yarn_wide")
-    and live.config._experts_implementation != "batched_mm"
-  ):
+  if case in (*ROUTED_MLA, *ROUTED_INDEX) and live.config._experts_implementation != "batched_mm":
     raise ValueError(f"{stage}: unavailable batched experts")
   if case == "llama3_scaled" or "_yarn" in case:
     # A later whole-model cast can legitimately change the replay grid.
@@ -1170,7 +1168,7 @@ def prepare_export(case: str, model, stage: str, batch: int, prefix: int, past: 
       live.get_submodule(owner).register_buffer(
         attr, model.get_buffer(name).clone(), persistent=False
       )
-  if case == "mla_routed_yarn_wide":
+  if case in ROUTED_INDEX:
     check_routed_state(stage, live, model, meta=False)
   return prepared
 

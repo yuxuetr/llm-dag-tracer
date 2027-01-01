@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
+from functools import partial
 
 import attention_numerics as a
 import pytest
@@ -28,13 +29,20 @@ for cast_grid in (False, True):
   }
 
 
-def routed_inputs(pinned, seed, dtype, cast):
-  _, _, ids, grid, pos, mask = indexed.sparse_inputs(pinned, seed, 3)
-  cfg = a.config(CASE)
+@torch.no_grad()
+def routed_inputs(pinned, seed, dtype, cast, *, case=CASE):
+  cfg = a.config(case)
+  _, dense, ids, grid, pos, mask = indexed.sparse_inputs(pinned, seed, cfg.index_topk)
   with torch.random.fork_rng(devices=[]):
     torch.default_generator.manual_seed(seed)
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval()
     model.model.layers[1].mlp.gate.e_score_correction_bias.uniform_(-0.04, 0.04)
+    if cfg.index_topk == 2048:
+      # The different final MLP changes RNG consumption even in the first attention.
+      # Pair with the T1029 dense control everywhere except that final MLP.
+      for name, param in model.named_parameters():
+        if not name.startswith("model.layers.1.mlp."):
+          param.copy_(dense.get_parameter(name))
     weights = deepcopy(model).double()
     if cast:
       model.to(dtype)
@@ -51,10 +59,10 @@ def routed_inputs(pinned, seed, dtype, cast):
   return model, weights, ids, grid, pos, mask
 
 
-def prepared_inputs(pinned, seed, dtype):
+def prepared_inputs(pinned, seed, dtype, *, case=CASE):
   from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
 
-  inputs = routed_inputs(pinned, seed, dtype, False)
+  inputs = routed_inputs(pinned, seed, dtype, False, case=case)
   model = inputs[0]
   _cast_floating_params_inplace(model, dtype)
   assert all(p.dtype == dtype for p in model.parameters())
@@ -137,12 +145,12 @@ def route_errors(stage, observed, expected, mask, dtype, changes):
   return {} if changes else errors
 
 
-def native_request(inputs, ends):
+def native_request(inputs, ends, *, warm=None):
   model, weights, ids, grid, pos, mask = inputs
   block = model.model.layers[1].mlp
-  cache = a.ObservedCache(model.config)
-  history, decisions, errors, changes, handoff = {}, {}, {}, {}, {}
-  start = 0
+  cache, history = (a.ObservedCache(model.config), {}) if warm is None else warm
+  decisions, errors, changes, handoff = {}, {}, {}, {}
+  start = history["indexer_0"].size(1) if history else 0
   for end in ends:
     stage = f"native.{end}"
     tokens = ids[:, start:end]
@@ -183,6 +191,7 @@ def native_request(inputs, ends):
         prefix,
         model.dtype,
         decisions,
+        budget=model.config.index_topk,
       )
     )
     errors.update(route_errors(stage, observed, expected, prefix, model.dtype, changes))
@@ -272,10 +281,28 @@ def test_joint_export_constructor(pinned_yarn):
   assert check()["export.9.expert_ids_1"] == 0
 
 
+def joint_export_step(stage, model, trace, results, history, expected, prefix, decisions, changes):
+  errors, states = indexed.export_precision_step(
+    stage,
+    trace,
+    results,
+    history,
+    expected,
+    prefix,
+    model.dtype,
+    decisions,
+    budget=model.config.index_topk,
+  )
+  if trace.mixture is None:
+    raise ValueError(f"{stage}: missing expert dispatch")
+  observed = trace.mixture.dispatch(stage, model.model.layers[1].mlp, expected, prefix, model.dtype)
+  errors.update(route_errors(stage, observed, expected, prefix, model.dtype, changes))
+  return errors, states
+
+
 @torch.no_grad()
 def joint_request(inputs):
   model, weights, ids, grid, pos, mask = inputs
-  dtype = model.dtype
   native, errors, history = native_request(inputs, CHUNKS)
   assert len(history) == 6
   exported, decisions = {}, {}
@@ -290,14 +317,10 @@ def joint_request(inputs):
     trace, results = indexed.replay_indexed(
       CASE, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, history
     )
-    step, history = indexed.export_precision_step(
-      stage, trace, results, history, expected, prefix, dtype, decisions
+    step, history = joint_export_step(
+      stage, model, trace, results, history, expected, prefix, decisions, exported
     )
     errors.update(step)
-    if trace.mixture is None:
-      raise ValueError(f"{stage}: missing expert dispatch")
-    observed = trace.mixture.dispatch(stage, model.model.layers[1].mlp, expected, prefix, dtype)
-    errors.update(route_errors(stage, observed, expected, prefix, dtype, exported))
   exported.update({key: value for key, value in decisions.items() if value != "overlap"})
   return {} if native or exported else errors, native, exported
 
@@ -713,6 +736,84 @@ def test_joint_policy_missing_after_change(pinned_yarn, monkeypatch):
   monkeypatch.setitem(globals(), "route_errors", missing)
   with pytest.raises(ValueError, match="native.10.*routed_1"):
     native_request(inputs, CHUNKS)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("policy", ["parameters", "constructor", "whole"])
+@torch.no_grad()
+def test_joint_released(pinned_yarn, dtype, policy, monkeypatch):
+  case = "mla_routed_index_yarn_wide"
+  assert a.config(case).index_topk == pinned_yarn.index_topk == 2048
+  if policy == "parameters":
+    inputs = prepared_inputs(pinned_yarn, 789, dtype, case=case)
+  else:
+    inputs = routed_inputs(pinned_yarn, 789, dtype, policy == "whole", case=case)
+  model, weights, _, grid, _, _ = inputs
+  indexed.use_rounded_phases(monkeypatch, grid)
+  ids, pos, mask, cache, history = indexed.released_history(model)
+  assert len(history) == 6
+  changes, native, _ = native_request(
+    (model, weights, ids, grid, pos, mask), (2048, 2049), warm=(cache, history)
+  )
+  assert not changes and len(native) == 32
+  for end, experts in ((2048, [4, 5, 7]), (2049, [5, 7, 8])):
+    stage = f"export.{end}"
+    prefix = mask[:, :end]
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
+    assert expected["group_ids_1"].flatten().tolist() == [1, 2]
+    assert expected["expert_ids_1"].flatten().tolist() == experts
+    for i, dropped in enumerate((1712, 1586)):
+      missing = (~expected[f"visible_{i}"][0, 0]).nonzero().flatten().tolist()
+      assert missing == ([] if end == 2048 else [dropped])
+    previous = history
+    trace, results = indexed.replay_indexed(
+      case, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, previous
+    )
+    check = partial(joint_export_step, stage, model, trace, results, previous, expected, prefix)
+    decisions = {}
+    errors, history = check(decisions, changes)
+    assert not decisions and not changes and len(errors) == 27 and len(history) == 6
+
+  # Challenge the same second export without recomputing the 2047-token prefix.
+  mixture = trace.mixture
+  assert mixture is not None
+  for tensor, role in (
+    (trace.ranks[0], "index_scores_0.columns"),
+    (mixture.calls["topk"][1][1], "group_ids_1"),
+    (mixture.calls["topk"][2][1], "expert_ids_1"),
+    (mixture.calls["reduce"][0][1], "sum_1"),
+    (results["present_indexer_1"], "indexer_1"),
+  ):
+    original = tensor.clone()
+    tensor.zero_()
+    with pytest.raises(ValueError, match=f"export.2049.*{role}"):
+      check({}, {})
+    tensor.copy_(original)
+  for name in previous:
+    port = f"present_{name}"
+    state = results.pop(port)
+    with pytest.raises(ValueError, match=f"export.2049: missing {port}"):
+      check({}, {})
+    results[port] = state
+  assert check({}, {})[0] == errors
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_released_history_fault(pinned_yarn):
+  model = prepared_inputs(pinned_yarn, 789, torch.bfloat16, case="mla_routed_index_yarn_wide")[0]
+
+  def corrupt(_, args, result):
+    keys = result.cache.layers[1].compressed_states["indexer"]
+    if keys.size(1) == 128:
+      keys[0, 0, 0] += 1
+
+  with (
+    model.register_forward_hook(corrupt),
+    pytest.raises(ValueError, match="history.128.indexer_1"),
+  ):
+    indexed.released_history(model)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

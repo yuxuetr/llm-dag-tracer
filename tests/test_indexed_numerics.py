@@ -307,7 +307,7 @@ def replay_indexed(case, model, stage, tokens, positions, prefix, grid, history)
     "position_ids": positions,
     **{f"past_{k}": v for k, v in history.items()},
   }
-  with IndexAttention(routed=case == "mla_routed_yarn_wide") as attention:
+  with IndexAttention(routed=case in a.ROUTED_INDEX) as attention:
     outputs = a.replay_program(prepared, inputs, stage, 128)
   results = dict(zip(prepared.output_names, outputs, strict=True))
   assert len(results) == len(outputs) == 7
@@ -424,6 +424,11 @@ def test_sparse_score_suffix(pinned_yarn, budget, monkeypatch):
 def released_prefix(pinned_yarn, monkeypatch, dtype=torch.float32, cast=False):
   model, weights, _, grid, _, _ = sparse_inputs(pinned_yarn, 789, 2048, dtype, cast)
   use_rounded_phases(monkeypatch, grid)
+  ids, pos, mask, cache, history = released_history(model)
+  return model, weights, ids, pos, mask, grid, cache, history
+
+
+def released_history(model):
   ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(789))
   pos = torch.arange(163840 - 2049, 163840)[None]
   mask = torch.ones_like(ids)
@@ -442,8 +447,16 @@ def released_prefix(pinned_yarn, monkeypatch, dtype=torch.float32, cast=False):
     assert out.cache is cache
     states = read_states(cache)
     cache.check_chunk(f"history.{end}", history, states, end - start, 2)
+    # check_chunk observes the MLA K/V path. The indexer appends independently.
+    for i in (0, 1):
+      name = f"indexer_{i}"
+      keys = states[name]
+      if keys.shape != (1, end, 128) or keys.dtype != model.dtype:
+        raise NumericalConflict(f"history.{end}.{name}: wrong compact state")
+      if start and not torch.equal(keys[:, :start], history[name]):
+        raise NumericalConflict(f"history.{end}.{name}: changed compact history")
     history = {key: value.clone() for key, value in states.items()}
-  return model, weights, ids, pos, mask, grid, cache, history
+  return ids, pos, mask, cache, history
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

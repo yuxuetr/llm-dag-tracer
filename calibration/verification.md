@@ -35243,3 +35243,28 @@ all four cases. For model seed 791 the untouched paths
 differed in 73 BF16 and 51 FP16 logits out of 128. These
 are local comparisons against the same native history.
 The [warm-up exclusion](#t1051-results) still applies.
+
+### T1070 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert_channels`.
+Both builds passed. With the two eager contexts supplied to
+export at seed 791, record the unedited dispatch, including the
+shared and residual additions. In each fresh replay substitute
+one routed input to the ATen shared addition. Require the full
+MoE observation to match the control except for the predicted
+addition result, residual input and residual result. Reject a
+missing or repeated addition and a shifted channel.
+
+| Routed channel copied | Changed shared sums | Query differences vs eager | Logit differences vs eager |
+| ---: | ---: | ---: | ---: |
+| 9 | 0 | 74 | 17 |
+| 34 | 0 | 74 | 17 |
+| 46 | 1 | 0 | 0 |
+
+The first two replays retained the control's second-layer
+query, keys, values, six cache tensors, 2,049 index scores and
+128 logits. The last matched eager on all these measurements.
+Before intervention the cache differences were confined to
+the last position of the second layer, with two latent, three
+rotary and three index key coordinates affected. All selected
+token 104. These are conditional effects in one FP16 step.

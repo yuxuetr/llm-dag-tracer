@@ -1,7 +1,7 @@
 """Joint V3.2 physical key and MoE routing checks on synthetic CPU requests."""
 
 import math
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from functools import partial
 from typing import NamedTuple
@@ -2013,7 +2013,7 @@ def live_index_step(model, cache, replacement=None, *, case=ORIGINAL_PREFIX):
   return IndexRun(trace, scores[1], states, columns[1], out.attentions[1] > 0, out.logits, {})
 
 
-def export_index_step(model, cache, replacement=None, *, case=ORIGINAL_PREFIX):
+def read_export_index(model, cache, replacement, case):
   ids, pos, mask = indexed.released_tokens(case.token_seed)
   history = indexed.read_states(cache)
   with LiveIndex(model, replacement) as trace:
@@ -2041,23 +2041,30 @@ def export_index_step(model, cache, replacement=None, *, case=ORIGINAL_PREFIX):
     torch.testing.assert_close(states[name][:, :-1], history[name], rtol=0, atol=0)
     torch.testing.assert_close(read, states[name].float(), rtol=0, atol=0)
   assert attention.mixture is not None and attention.mixture.layer == 0
-  expected = {"expert_ids_0": torch.tensor([[case.experts]]), "logits": results["logits"]}
-  route = attention.mixture.dispatch(
-    "export.2049", model.model.layers[0].mlp, expected, mask, model.dtype
-  )
-  check_context_route(route, case)
   columns = attention.physical_columns("export.2049", 1, mask, budget=2048)
   support = attention.calls[1][0][3]
   assert support.shape == (1, 1, 1, 2049)
-  return IndexRun(
+  run = IndexRun(
     trace,
     attention.scores[1],
     states,
     columns,
     support.expand(-1, 4, -1, -1),
     results["logits"],
-    route,
+    {},
   )
+  return run, attention.mixture, mask
+
+
+def check_export_route(model, case, run, mixture, mask):
+  expected = {"expert_ids_0": torch.tensor([[case.experts]]), "logits": run.logits}
+  route = mixture.dispatch("export.2049", model.model.layers[0].mlp, expected, mask, model.dtype)
+  check_context_route(route, case)
+  return run._replace(route=route)
+
+
+def export_index_step(model, cache, replacement=None, *, case=ORIGINAL_PREFIX):
+  return check_export_route(model, case, *read_export_index(model, cache, replacement, case))
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -2711,6 +2718,96 @@ def test_joint_expert_seed(pinned_yarn, dtype, model_seed):
       check_context_route(run.route, other)
     with pytest.raises(a.NumericalConflict, match="mask"):
       check_context_reads(model, run, export_index_step, calls, edit, case=other)
+
+
+class RoutedChannel(TorchFunctionMode):
+  """Substitute one routed operand before the real shared addition."""
+
+  def __init__(self, base, donor, channel):
+    super().__init__()
+    self.base = base
+    self.donor = donor["routed_0"]
+    self.channel = channel
+    self.edited = None
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    if (
+      func is torch.ops.aten.add.Tensor
+      and not a.is_fake(args[0])
+      and torch.equal(args[0], self.base["routed_0"])
+      and torch.equal(args[1], self.base["shared_0"])
+    ):
+      assert len(args) == 2 and not kwargs
+      return self.add(*args)
+    return func(*args, **(kwargs or {}))
+
+  def add(self, routed, shared):
+    if self.edited is not None:
+      raise ValueError("repeated routed addition")
+    self.edited = routed.clone()
+    self.edited[..., self.channel] = self.donor[..., self.channel]
+    return torch.ops.aten.add.Tensor(self.edited, shared)
+
+  def check(self, control, mixture, channel):
+    if self.edited is None:
+      raise ValueError("missing routed addition")
+    (routed, shared, original), (residual, _, _) = control.calls["add"]
+    changed = (self.edited != routed).nonzero().tolist()
+    if changed != [[0, 0, channel]] or self.edited[0, 0, channel] != self.donor[0, 0, channel]:
+      raise a.NumericalConflict("wrong routed channel")
+    combined = self.edited + shared
+    assert (combined != original).nonzero().tolist() == ([[0, 0, 46]] if channel == 46 else [])
+    # The outer mode sees the original operands and the substituted result.
+    # Only that result and its consumer may differ from the checked dispatch.
+    additions = [(routed, shared, combined), (residual, combined, residual + combined)]
+    torch.testing.assert_close(mixture.calls, {**control.calls, "add": additions}, rtol=0, atol=0)
+
+
+def channel_export(model, cache, swap, edit=None):
+  with LiveContexts(swap) as trace, edit or nullcontext():
+    run, mixture, mask = read_export_index(model, cache, None, EXPERT_PREFIX)
+  if edit is None:
+    run = check_export_route(model, EXPERT_PREFIX, run, mixture, mask)
+  check_context_reads(model, run, export_index_step, trace.calls, swap, case=EXPERT_PREFIX)
+  check_live_eviction(run, 1437)
+  return run, trace.calls, mixture
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_expert_channels(pinned_yarn):
+  model, cache = context_prefix(pinned_yarn, torch.float16, EXPERT_PREFIX)
+  native, source = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
+  check_context_reads(model, native, live_index_step, source, case=EXPERT_PREFIX)
+  check_live_eviction(native, 1437)
+  swap = {i: call["context"] for i, call in enumerate(source)}
+  base, original, control = channel_export(model, cache, swap)
+  assert (native.route["routed_0"] != base.route["routed_0"]).nonzero()[:, -1].tolist() == [
+    9,
+    34,
+    46,
+  ]
+  assert (native.route["moe_0"] != base.route["moe_0"]).nonzero().tolist() == [[0, 0, 46]]
+  assert (source[1]["query"] != original[1]["query"]).sum() == 74
+  assert (native.logits != base.logits).sum() == 17
+  check_forced_states(native.states, base.states, 2048)
+  for channel in (9, 34, 46):
+    edit = RoutedChannel(base.route, native.route, channel)
+    run, calls, mixture = channel_export(model, cache, swap, edit)
+    edit.check(control, mixture, channel)
+    with pytest.raises(a.NumericalConflict, match="channel"):
+      edit.check(control, mixture, (channel + 1) % 48)
+    with pytest.raises(ValueError, match="missing"):
+      RoutedChannel(base.route, native.route, channel).check(control, mixture, channel)
+    with pytest.raises(ValueError, match="repeated"):
+      edit.add(*control.calls["add"][0][:2])
+    target, reads = (native, source) if channel == 46 else (base, original)
+    for role in ("query", "key", "value"):
+      torch.testing.assert_close(calls[1][role], reads[1][role], rtol=0, atol=0)
+    torch.testing.assert_close(run.states, target.states, rtol=0, atol=0)
+    torch.testing.assert_close(run.scores, target.scores, rtol=0, atol=0)
+    torch.testing.assert_close(run.logits, target.logits, rtol=0, atol=0)
+    assert run.logits.argmax() == 104
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

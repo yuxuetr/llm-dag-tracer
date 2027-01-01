@@ -1,5 +1,6 @@
 """Joint V3.2 physical key and MoE routing checks on synthetic CPU requests."""
 
+import math
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from functools import partial
@@ -620,6 +621,100 @@ def test_joint_early(pinned_yarn, seed, dtype, parameters):
       assert f"native.{end}.router_logits_0" in errors
     for end in (9, 10):
       assert f"export.{end}.selected_0" in errors
+
+
+def early_backend(inputs, backend):
+  from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+  model, _, ids, _, pos, mask = inputs
+  model.set_attn_implementation(backend)
+  first = model.model.layers[0]
+  get_interface = ALL_ATTENTION_FUNCTIONS.get_interface
+  seen = {}
+
+  def inspect(mode, default):
+    implementation = get_interface(mode, default)
+
+    def capture(module, query, key, value, attention_mask, **kwargs):
+      if module is first.self_attn:
+        assert mode == backend and kwargs["dropout"] == 0 and not seen
+        seen.update(
+          query=query.clone(),
+          key=key.clone(),
+          value=value.clone(),
+          mask=attention_mask.clone(),
+          columns=kwargs["indices"].clone(),
+          scale=kwargs["scaling"],
+        )
+      return implementation(module, query, key, value, attention_mask, **kwargs)
+
+    return capture
+
+  cache = indexed.IndexedCache(model.config)
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setattr(ALL_ATTENTION_FUNCTIONS, "get_interface", inspect)
+    model(
+      ids[:, :5],
+      position_ids=pos[:, :5],
+      attention_mask=mask[:, :5].contiguous(),
+      cache=cache,
+      use_cache=True,
+    )
+  cache.check_chunk(backend, {}, indexed.read_states(cache), 5, 2)
+  return seen
+
+
+def compare_backend_inputs(eager, sdpa, expected):
+  visible = expected["visible_0"]
+  # The two interfaces encode the same physical support differently.
+  additive = torch.zeros_like(visible, dtype=torch.bfloat16)
+  additive.masked_fill_(~visible, torch.finfo(torch.bfloat16).min)
+  for backend, seen, mask in (("eager", eager, additive), ("sdpa", sdpa, visible)):
+    for field in ("query", "key", "value", "columns", "scale", "mask"):
+      if seen.get(field) is None:
+        raise ValueError(f"{backend}.{field}: missing observation")
+    indexed.check_columns(backend, seen["columns"], visible, 3)
+    if seen["mask"].dtype != mask.dtype or not torch.equal(seen["mask"], mask[:, None]):
+      raise a.NumericalConflict(f"{backend}.mask")
+    scale = (1 + 0.1 * math.log(40)) ** 2 / math.sqrt(192)
+    if not math.isclose(seen["scale"], scale, rel_tol=1e-14):
+      raise a.NumericalConflict(f"{backend}.scale")
+    for field in ("query", "key", "value"):
+      tensor = seen[field]
+      if (
+        tensor.dtype != torch.bfloat16
+        or tensor.shape != expected[f"sdpa_0.{field}"].shape
+        or not tensor.isfinite().all()
+        or not torch.equal(tensor, eager[field])
+      ):
+        raise a.NumericalConflict(f"{backend}.{field}")
+  if sdpa["scale"] != eager["scale"]:
+    raise a.NumericalConflict("attention scale mismatch")
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("seed", [789, 854])
+@torch.no_grad()
+def test_joint_backend_inputs(pinned_yarn, seed, monkeypatch):
+  inputs = early_inputs(pinned_yarn, seed, torch.bfloat16, False)
+  _, weights, ids, grid, pos, mask = inputs
+  indexed.use_rounded_phases(monkeypatch, grid)
+  expected = a.reference(weights, ids[:, :5], mask[:, :5], pos[:, :5], 0, include_sdpa=True)
+  eager = early_backend(inputs, "eager")
+  sdpa = early_backend(inputs, "sdpa")
+  compare_backend_inputs(eager, sdpa, expected)
+  for field in ("query", "key", "value", "columns", "mask", "scale"):
+    missing = sdpa.copy()
+    del missing[field]
+    with pytest.raises(ValueError, match=f"sdpa.{field}"):
+      compare_backend_inputs(eager, missing, expected)
+    wrong = 1.0 if field == "scale" else sdpa[field].roll(1, dims=0)
+    with pytest.raises(a.NumericalConflict, match=field):
+      compare_backend_inputs(eager, {**sdpa, field: wrong}, expected)
+  with pytest.raises(a.NumericalConflict, match="eager.mask"):
+    compare_backend_inputs({**eager, "mask": eager["mask"].clamp_min(-1)}, sdpa, expected)
+  with pytest.raises(a.NumericalConflict, match="key"):
+    compare_backend_inputs(eager, {**sdpa, "key": sdpa["key"].float()}, expected)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

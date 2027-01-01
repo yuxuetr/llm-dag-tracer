@@ -34439,3 +34439,27 @@ exactly. These probes use synthetic weights and CPU kernels.
    to export. Keep the 2048-key budget, independent prefix
    and boundary verdicts, and the three ambiguous exclusions.
    Avoid applying three-key limits to these samples.
+
+### T1049 results
+
+On both offline builds from [T1047](#t1047-results), run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_backend_inputs or joint_early_short'`.
+The two new cases initially lacked the paired observation.
+All four cases passed per build after capturing layer zero at
+the V3.2 attention interface with a fresh cache for each run.
+
+For BF16 constructor seeds 789 and 854, the entire five-token
+queries and keys (2 × 4 × 5 × 192) and values (2 × 4 × 5 × 128)
+were exactly equal across backends. Both passed the YaRN scale
+check against `(1 + 0.1 log(40))² / √192` and supplied the same
+scale, 0.1352337788608801. Physical column sets and both mask
+encodings matched the independent FP64 support, including
+padding. The last query sees columns 0, 3 and 4 on row zero,
+and none on row one. A finite minimum additive mask and an
+all-false boolean mask describe the same empty set but need
+not produce equal values at padded queries.
+
+For each seed both builds rejected six missing records, five
+row shifts, a changed scale, a clipped additive mask and a key
+dtype change. These checks compare operands across backends.
+Only support and scale receive independent numerical checks here.

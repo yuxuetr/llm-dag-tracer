@@ -35750,3 +35750,27 @@ A nominal gap of 5e-7 triggered the corresponding live and
 reference errors at row zero. Raising it to 2e-6 recovered
 the expected groups and eight expert IDs. These controls are
 excluded from the table.
+
+### T1082 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py`.
+All 26 tests passed in each environment. For each stable
+measurement in T1079–T1081, export an independent copy of
+the official gate with a zero example and replay on the
+measurement input. The signature must expose one parameter
+and one buffer with the original values and dtypes. Check
+the FP32 operands of the linear projection and bias addition,
+all three top-k inputs and ID arrays, returned logits, slot
+weights and expert IDs. All matched eager exactly, including
+the two single-operand casts. The same reference comparisons
+and strict ambiguous controls held on replay.
+
+An in-place edit to the exported weight initially changed
+the eager parameter too. The mismatch surfaced only at the
+rankings. Exporting a separate copy let the test localize the
+single coefficient change to the projection and a buffer
+edit to the selection bias. Rotating a ranking input or
+a row's slot weights also failed the paired checks. Export
+here means replay of an uncompiled PyTorch graph on CPU.
+It cannot establish top-k kernel arithmetic or inference
+accuracy with released weights.

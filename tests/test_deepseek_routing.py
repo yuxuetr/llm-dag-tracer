@@ -2,6 +2,7 @@
 
 import json
 import math
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -102,11 +103,20 @@ class Rankings(TorchFunctionMode):
   def __init__(self):
     super().__init__()
     self.calls = []
+    self.projections = []
+    self.biases = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
-    if func in (torch.topk, torch.Tensor.topk):
+    if not args or not isinstance(args[0], torch.Tensor) or a.is_fake(args[0]):
+      return out
+    aten = torch.ops.aten
+    if func in (torch.topk, torch.Tensor.topk, aten.topk.default):
       self.calls.append((args[0], out[1]))
+    elif func is aten.linear.default:
+      self.projections.append(args[:2])
+    elif func is aten.add.Tensor and isinstance(args[1], torch.Tensor):
+      self.biases.append(args[1])
     return out
 
 
@@ -125,10 +135,40 @@ def check_live(cfg, gate, x, calls, output) -> Route:
   return Route(logits, groups, ids.sort(-1).values)
 
 
+def export_gate(gate, x):
+  # Export shares storage with its module. Keep the eager control independent.
+  program = torch.export.export(deepcopy(gate), (torch.zeros_like(x),), strict=False)
+  assert program.graph_signature.parameters == ("weight",)
+  assert program.graph_signature.buffers == ("e_score_correction_bias",)
+  graph = program.module()
+  torch.testing.assert_close(graph.get_parameter("weight"), gate.weight, rtol=0, atol=0)
+  torch.testing.assert_close(
+    graph.get_buffer("e_score_correction_bias"), gate.e_score_correction_bias, rtol=0, atol=0
+  )
+  return graph
+
+
+def replay(cfg, gate, graph, x, calls, eager) -> Route:
+  with Rankings() as trace:
+    output = graph(x.clone())
+  assert len(trace.projections) == len(trace.biases) == 1, "export operands"
+  activation, weight = trace.projections[0]
+  torch.testing.assert_close(activation, x.float(), rtol=0, atol=0, msg="projection input")
+  torch.testing.assert_close(weight, gate.weight.float(), rtol=0, atol=0, msg="projection weight")
+  torch.testing.assert_close(
+    trace.biases[0], gate.e_score_correction_bias, rtol=0, atol=0, msg="selection bias"
+  )
+  live = check_live(cfg, gate, x, trace.calls, output)
+  torch.testing.assert_close(trace.calls, calls, rtol=0, atol=0, msg="ranking inputs and IDs")
+  torch.testing.assert_close(output, eager, rtol=0, atol=0, msg="export outputs")
+  return live
+
+
 def measure(cfg, gate, x) -> Route:
   with Rankings() as trace:
     output = gate(x)
-  live = check_live(cfg, gate, x, trace.calls, output)
+  check_live(cfg, gate, x, trace.calls, output)
+  live = replay(cfg, gate, export_gate(gate, x), x, trace.calls, output)
   target = reference(x, gate.weight, gate.e_score_correction_bias)
   assert changed(target, live) == ([], [])
   torch.testing.assert_close(live.logits.double(), target.logits, rtol=0, atol=2e-5)
@@ -271,7 +311,35 @@ def test_full_router_ambiguous(router_config, boundary):
         reference(x, weight, bias)
       with pytest.raises(ValueError, match=rf"ambiguous deepseek_v32\.{boundary} cutoff at \[0\]"):
         measure(router_config, gate, x)
+      graph = export_gate(gate, x)
+      with Rankings() as trace:
+        eager = gate(x)
+      with pytest.raises(ValueError, match=rf"ambiguous deepseek_v32\.{boundary} cutoff at \[0\]"):
+        replay(router_config, gate, graph, x, trace.calls, eager)
     else:
       live = measure(router_config, gate, x)
       assert live.groups.tolist() == [[0, 1, 2, 3]]
       assert live.experts.tolist() == [[0, 1, 32, 33, 64, 65, 96, 97]]
+
+
+def test_full_router_export_faults(router_config):
+  x, weight, bias = operands(791)
+  x = x.half()
+  gate = make_gate(router_config, weight.half(), bias)
+  graph = export_gate(gate, x)
+  with Rankings() as trace:
+    eager = gate(x)
+  replay(router_config, gate, graph, x, trace.calls, eager)
+  with pytest.raises(AssertionError, match="ranking inputs"):
+    wrong = [(trace.calls[0][0].roll(1, 0), trace.calls[0][1]), *trace.calls[1:]]
+    replay(router_config, gate, graph, x, wrong, eager)
+  with pytest.raises(AssertionError, match="export outputs"):
+    replay(router_config, gate, graph, x, trace.calls, (eager[0], eager[1].roll(1, 1), eager[2]))
+  parameter = graph.get_parameter("weight")
+  parameter[0, 0] += 0.1
+  with pytest.raises(AssertionError, match="projection weight"):
+    replay(router_config, gate, graph, x, trace.calls, eager)
+  parameter.copy_(gate.weight)
+  graph.get_buffer("e_score_correction_bias")[0] += 0.01
+  with pytest.raises(AssertionError, match="selection bias"):
+    replay(router_config, gate, graph, x, trace.calls, eager)

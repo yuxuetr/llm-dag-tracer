@@ -2084,6 +2084,17 @@ context stayed fixed after rounding. These are synthetic
 sensitivity checks with a 12-expert router. They do not
 establish the precision of a released checkpoint.
 
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py`
+for the [full-size V3, R1 and V3.2 gates](calibration/verification.md#t1079-results).
+These tests use the published dimensions and synthetic inputs
+and parameters. They compare native and exported rankings and
+slot weights with an independent FP64 calculation. On the
+[six V3.2 seeds](calibration/verification.md#t1081-results),
+joint FP16 rounding changed expert sets on 3 of 1,536 rows
+and BF16 on 33. One BF16 row changed only the group mask.
+These counts describe the sampled CPU gates. They exclude
+the expert networks and give no checkpoint accuracy estimate.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

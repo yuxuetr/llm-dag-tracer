@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P775–P779](#p775p779-design-and-acceptance) — **2/5 tasks complete** (T1026–T1030).
+[P775–P779](#p775p779-design-and-acceptance) — **3/5 tasks complete** (T1026–T1030).
 
 [P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
 
@@ -7831,9 +7831,9 @@ Preserve FP32 checks, T1022 limits and public field accounting.
 
 ## P777 — Calibrate and challenge the joint path
 
-**Progress** — **0/1 engine tasks complete** (T1028). **P1**
+**Progress** — **1/1 engine tasks complete** (T1028). **P1**
 
-- [ ] **T1028** *(TODO)* T1027. Freeze separate joint limits by T946 on seeds 807–809 before running 810–812. Require matching keys, groups and experts across the request. Report excluded requests and missing or excessive measurements. Keep dense limits unchanged.
+- [x] **T1028** *(DONE)* T1027. Freeze separate joint limits by T946 on seeds 807–809 before running 810–812. Require matching keys, groups and experts across the request. Report excluded requests and missing or excessive measurements. Keep dense limits unchanged. — Eight requests per split qualified on both builds. All 1,072 held-out measurements passed without retuning. [T1028](calibration/verification.md#t1028-results).
 
 ## P778 — Verify the two released-budget exports
 

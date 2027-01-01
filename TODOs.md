@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P770–P774](#p770p774-design-and-acceptance) — **0/5 tasks complete** (T1021–T1025).
+[P770–P774](#p770p774-design-and-acceptance) — **1/5 tasks complete** (T1021–T1025).
 
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
@@ -7770,9 +7770,9 @@ interfaces and public field counts independent of this work.
 
 ## P770 — Diagnose physical selection at low precision
 
-**Progress** — **0/1 engine tasks complete** (T1021). **P0**
+**Progress** — **1/1 engine tasks complete** (T1021). **P0**
 
-- [ ] **T1021** *(TODO)* T1019. For seeds 789–800 compare full and chunked native selection, physical IDs, masked ranks and all heads. Separate ties, overlapping score intervals and set changes. Check seed 794 with a conditional first-layer replay excluded from verification. Reject missing, duplicate and misplaced IDs.
+- [x] **T1021** *(DONE)* T1019. For seeds 789–800 compare full and chunked native selection, physical IDs, masked ranks and all heads. Separate ties, overlapping score intervals and set changes. Check seed 794 with a conditional first-layer replay excluded from verification. Reject missing, duplicate and misplaced IDs. — 49 checks passed per build. Nine of 1,440 decisions changed and 11 more had overlapping intervals. [T1021](calibration/verification.md#t1021-results).
 
 ## P771 — Calibrate sparse native and exported measurements
 

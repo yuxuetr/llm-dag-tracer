@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P858–P862](#p858p862-design-and-acceptance) — **1/5 tasks complete** (T1109–T1113).
+[P858–P862](#p858p862-design-and-acceptance) — **2/5 tasks complete** (T1109–T1113).
 
 
 [P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
@@ -8782,9 +8782,9 @@ No protocol, runtime or public field changes are planned.
 
 ## P859 — Separate selection and normalization
 
-**Progress** — **0/1 engine tasks complete** (T1110). **P0**
+**Progress** — **1/1 engine tasks complete** (T1110). **P0**
 
-- [ ] **T1110** *(TODO)* T1109. Isolate V3.2 bias rounding over six seeds in BF16 and FP16. Compare groups, sets, permutations, denominators and aligned multipliers. Check both FP16 input-only cutoff cases against live and independent evidence.
+- [x] **T1110** *(DONE)* T1109. Isolate V3.2 bias rounding over six seeds in BF16 and FP16. Compare groups, sets, permutations, denominators and aligned multipliers. Check both FP16 input-only cutoff cases against live and independent evidence. — Both builds passed 15 tests. Only three BF16 sets changed. The two input-only controls failed the live cutoff on this CPU. [T1110](calibration/verification.md#t1110-results).
 
 ## P860 — Trace V3.2 slot contributions
 

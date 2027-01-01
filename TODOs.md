@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P813–P817](#p813p817-design-and-acceptance) — **0/5 tasks complete** (T1064–T1068).
+[P813–P817](#p813p817-design-and-acceptance) — **1/5 tasks complete** (T1064–T1068).
 
 
 [P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
@@ -8261,9 +8261,9 @@ changes the observed operators or control outcomes.
 
 ## P813 — Check live attention inputs and outputs
 
-**Progress** — **0/1 engine tasks complete** (T1064). **P0**
+**Progress** — **1/1 engine tasks complete** (T1064). **P0**
 
-- [ ] **T1064** *(TODO)* T1063. Check the actual Q/K/V, scale, physical mask and projected context at both layers. Reject missing reads, wrong layers and isolated changes.
+- [x] **T1064** *(DONE)* T1063. Check the actual Q/K/V, scale, physical mask and projected context at both layers. Reject missing reads, wrong layers and isolated changes. — Both builds checked eight layer calls, including the masked keys and every projection input. [T1064](calibration/verification.md#t1064-results).
 
 ## P814 — Isolate context propagation
 

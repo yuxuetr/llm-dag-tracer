@@ -36603,3 +36603,22 @@ Both rejected a missing slot column and an ID shift. Copying
 another expert's down matrix into the first slot of the bank
 failed the projection check even though the live eager trace
 still matched the altered matrix. Restoring it passed.
+
+### T1100 results
+
+Use the same `-k active_bank` cases as T1099. Replace each
+local ID i with 10 − i and reverse its original ID lookup.
+Both builds first failed all four cases at the slot projection
+check when the matrices remained in the original order. The
+lookup alone still recovered the right original IDs.
+
+Reverse both sets of matrices in place, swapping one pair at
+a time. Keep the gate, token rows, FP32 multipliers and FP64
+targets fixed. Each implementation reproduced its own twelve
+down vectors exactly. Batched and grouped also reproduced
+their respective sums exactly. Eager passed every T1095 update
+in both runs. Applying T1096 to the original vectors in each
+local order gave the corresponding eager result exactly.
+This permits the order-dependent differences measured in
+[T1098](#twelve-routed-slots-at-published-width) without
+requiring a particular CPU to exhibit them.

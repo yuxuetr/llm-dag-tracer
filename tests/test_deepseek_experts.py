@@ -842,9 +842,10 @@ def test_v2_expert_active_bank(router_config, dtype):
   active, local = original.unique(sorted=True, return_inverse=True)
   assert active.numel() == 11
   block.experts, cfg, target = active_bank(router_config, rows, original, active)
+  baselines = {}
   for mode in ("batched_mm", "grouped_mm", "eager"):
     cfg._experts_implementation = mode
-    check_active(block, rows, original, weights, active, local, target)
+    baselines[mode] = check_active(block, rows, original, weights, active, local, target)
 
   with pytest.raises(ValueError, match="missing slot"):
     check_active(block, rows, original, weights, active, local[:, :-1], target)
@@ -857,3 +858,28 @@ def test_v2_expert_active_bank(router_config, dtype):
     check_active(block, rows, original, weights, active, local, target)
   left.copy_(saved)
   check_active(block, rows, original, weights, active, local, target)
+
+  # Renumber without changing token, slot, original expert or multiplier.
+  other = active.numel() - 1 - local
+  reverse = partial(check_active, block, rows, original, weights, active.flip(0), other, target)
+  with pytest.raises(AssertionError, match="slot projection"):
+    reverse()
+
+  # Swap one pair at a time to avoid a second full bank.
+  for matrix in block.experts.parameters():
+    for i in range(matrix.size(0) // 2):
+      tmp = matrix[i].clone()
+      matrix[i].copy_(matrix[-1 - i])
+      matrix[-1 - i].copy_(tmp)
+
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  for mode, (fixed, before) in baselines.items():
+    cfg._experts_implementation = mode
+    down, after = reverse()
+    exact(down, fixed, msg=f"{mode} renumbered projections")
+    if mode == "eager":
+      terms = fixed * weights.unsqueeze(-1)
+      exact(before, reductions(terms, local, dtype)[-1], msg="original order")
+      exact(after, reductions(terms, other, dtype)[-1], msg="reversed order")
+    else:
+      exact(after, before, msg=f"{mode} slot order")

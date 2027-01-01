@@ -2116,8 +2116,17 @@ with fixed routing and [replay exported blocks](calibration/verification.md#t109
 on two sequences of three tokens. In the [BF16 example](calibration/verification.md#t1091-results),
 changing one down projection by a single representable step
 changes the FP32 sum while the final output stays identical.
-These checks cover the sampled operations and give no
-accuracy estimate for released weights.
+The [eager checks](calibration/verification.md#t1095-results)
+verify each accumulator update and [separate product casting,
+sum precision and order](calibration/verification.md#t1096-results).
+
+At published projection widths, the same tests check [one
+repeated expert](calibration/verification.md#t1094-results) and
+[both halves of the shared MLP](calibration/verification.md#t1097-results)
+on two token rows per model. They check live FP32 routing
+multipliers even when a weight swap fits the output tolerance.
+These isolated checks exclude the rest of the full-width bank
+and give no accuracy estimate for released weights.
 
 
 For [routed exports](calibration/verification.md#t939-results), the tests

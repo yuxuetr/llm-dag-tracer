@@ -36443,3 +36443,29 @@ slots to follow expert IDs puts the small addition before
 cancellation. Each transition therefore changes one distinct
 channel from h to zero in both FP16 and BF16. These controls
 avoid depending on the [host counts](#eager-accumulation-on-the-reduced-blocks).
+
+### T1097 results
+
+Run the T1094 command with `-k shared_width`. Build the
+official sparse block on meta with the original configuration,
+then allocate only its shared MLP on CPU. Initialize its three
+matrices in parameter order with seed 809, using the T1089
+normal distribution and casting afterward. For hidden size H
+and expert width W the shared width is 2W. Two input matrices
+and one output matrix contain 6HW parameters in total.
+V2 uses width 3,072 and 47,185,920 parameters. Lite uses
+width 2,816 and 17,301,504 parameters.
+
+For each pair of rows from T1094, evaluate the two W-wide
+gate, up and down slices independently in FP64. Check each
+contribution from the observed activation and down slice
+against its own reference. Compare the native result to the
+sum of both references, with absolute bounds of 0.005 in
+FP16 and 0.04 in BF16. Require the actual full down operation
+and output to match exactly in the input dtype. The slices
+decompose a single observed MLP call.
+
+Both builds rejected an absent contribution, a zeroed first
+down slice and swapped down slices. Restoring the matrix
+restored the pass. The routed bank remained on meta throughout
+this shared calculation.

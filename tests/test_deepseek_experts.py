@@ -703,3 +703,77 @@ def test_v2_expert_rounding_paths(router_config, dtype):
   bound = 8 * torch.finfo(dtype).eps * terms.double().abs().sum(1)
   for value in (once, cast, sequential, ordered):
     assert ((value.double() - target).abs() <= bound).all()
+
+
+def published_shared(config, dtype):
+  # Let the official block choose the shared width without allocating the routed bank.
+  with torch.device("meta"):
+    block = DeepseekV2Moe(deepcopy(config)).eval()
+  shared = block.shared_experts.to_empty(device="cpu")
+  h, w = config.hidden_size, 2 * config.moe_intermediate_size
+  assert shared.gate_proj.weight.shape == shared.up_proj.weight.shape == (w, h)
+  assert shared.down_proj.weight.shape == (h, w)
+  assert sum(p.numel() for p in shared.parameters()) == 3 * h * w
+  g = torch.Generator().manual_seed(809)
+  for p in shared.parameters():
+    p.normal_(0, 1 / math.sqrt(p.size(-1)), generator=g)
+  return shared.to(dtype)
+
+
+def shared_reference(shared, rows, width):
+  halves = []
+  for columns in (slice(0, width), slice(width, 2 * width)):
+    gate = rows.double() @ shared.gate_proj.weight[columns].double().T
+    up = rows.double() @ shared.up_proj.weight[columns].double().T
+    halves.append((gate * gate.sigmoid() * up) @ shared.down_proj.weight[:, columns].double().T)
+  return halves
+
+
+def check_shared(shared, rows, expected):
+  if len(expected) != 2:
+    raise ValueError("missing shared contribution")
+  with ExpertTerms() as trace:
+    actual = shared(rows)
+  (gate_x, gate_w, gate), (up_x, up_w, up), (active, weight, down) = trace.linears
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact((gate_x, gate_w), (rows, shared.gate_proj.weight))
+  exact((up_x, up_w), (rows, shared.up_proj.weight))
+  exact(active, torch.nn.functional.silu(gate) * up)
+  exact(weight, shared.down_proj.weight)
+  assert actual.dtype == rows.dtype
+  exact(down, torch.nn.functional.linear(active, weight))
+  exact(actual, down)
+  atol = 0.005 if rows.dtype == torch.float16 else 0.04
+  for i, (part, projection) in enumerate(zip(active.chunk(2, -1), weight.chunk(2, 1), strict=True)):
+    contribution = part.double() @ projection.double().T
+    torch.testing.assert_close(contribution, expected[i], rtol=0, atol=atol, msg=f"shared half {i}")
+  torch.testing.assert_close(
+    actual.double(), expected[0] + expected[1], rtol=0, atol=atol, msg="shared sum"
+  )
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_shared_width(router_config, dtype):
+  _, x, ids, scales = sparse_case(router_config, dtype)
+  _, rows, _ = repeated_inputs(x, ids, scales)
+  shared = published_shared(router_config, dtype)
+  expected = shared_reference(shared, rows, router_config.moe_intermediate_size)
+  check_shared(shared, rows, expected)
+  with pytest.raises(ValueError, match="missing shared"):
+    check_shared(shared, rows, expected[:1])
+
+  # Keep the reference fixed while changing only the live down projection.
+  left, right = shared.down_proj.weight.chunk(2, dim=1)
+  saved = left.clone()
+  left.zero_()
+  with pytest.raises(AssertionError, match="shared half 0"):
+    check_shared(shared, rows, expected)
+  left.copy_(right)
+  right.copy_(saved)
+  with pytest.raises(AssertionError, match="shared half 0"):
+    check_shared(shared, rows, expected)
+  right.copy_(left)
+  left.copy_(saved)
+  check_shared(shared, rows, expected)

@@ -883,3 +883,59 @@ def test_v2_expert_active_bank(router_config, dtype):
       exact(after, reductions(terms, other, dtype)[-1], msg="reversed order")
     else:
       exact(after, before, msg=f"{mode} slot order")
+
+
+def shared_rounding(active, weight, slices):
+  if len(slices) != 2:
+    raise ValueError("missing down slice")
+  dtype = active.dtype
+  full = active.double() @ weight.double().T
+  pairs = list(zip(active.chunk(2, -1), slices, strict=True))
+  left, right = (x.double() @ w.double().T for x, w in pairs)
+  torch.testing.assert_close(left + right, full, rtol=0, atol=1e-13, msg="FP64 slice sum")
+
+  # Compare separate casts to separate kernels on exactly the same activation.
+  first, second = (torch.nn.functional.linear(x, w) for x, w in pairs)
+  for i, (part, reference) in enumerate(((first, left), (second, right))):
+    torch.testing.assert_close(
+      part.double(), reference, rtol=torch.finfo(dtype).eps, atol=1e-5, msg=f"down slice {i}"
+    )
+  rounded = left.to(dtype) + right.to(dtype)
+  return full, rounded, first + second
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_v2_expert_shared_rounding_controls(dtype):
+  half = torch.finfo(dtype).eps / 2
+  active = torch.ones((1, 4), dtype=dtype)
+  # The first channel loses the tie before cancellation. The second loses it at the sum.
+  weight = torch.tensor([[1, half, -1, 0], [1, 0, half, 0]], dtype=dtype)
+  slices = weight.chunk(2, 1)
+  full, rounded, split = shared_rounding(active, weight, slices)
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(full, torch.tensor([[half, 1 + half]], dtype=torch.float64))
+  exact(full.to(dtype), active.new_tensor([[half, 1]]))
+  exact(rounded, active.new_tensor([[0, 1]]))
+  exact(split, rounded)
+  with pytest.raises(ValueError, match="missing down slice"):
+    shared_rounding(active, weight, slices[:1])
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_shared_rounding(router_config, dtype):
+  _, x, ids, scales = sparse_case(router_config, dtype)
+  _, rows, _ = repeated_inputs(x, ids, scales)
+  shared = published_shared(router_config, dtype)
+  with ExpertTerms() as trace:
+    actual = shared(rows)
+  active, weight, down = trace.linears[-1]
+  slices = weight.chunk(2, 1)
+  full, rounded, split = shared_rounding(active, weight, slices)
+  torch.testing.assert_close(down, actual, rtol=0, atol=0)
+  torch.testing.assert_close(actual.double(), full, rtol=torch.finfo(dtype).eps, atol=1e-5)
+  for result in (rounded, split):
+    torch.testing.assert_close(result.double(), full, rtol=0, atol=4 * torch.finfo(dtype).eps)
+  with pytest.raises(AssertionError, match="FP64 slice sum"):
+    shared_rounding(active, weight, slices[::-1])

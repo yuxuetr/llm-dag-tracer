@@ -36622,3 +36622,41 @@ local order gave the corresponding eager result exactly.
 This permits the order-dependent differences measured in
 [T1098](#twelve-routed-slots-at-published-width) without
 requiring a particular CPU to exhibit them.
+
+### T1101 results
+
+Run the T1099 command with `-k shared_rounding`. Capture
+the input of the single shared down projection on the T1097
+rows. Keep that activation and the matrix fixed. In both
+builds the full FP64 product and the sum of two FP64 products
+agreed exactly here. The test allows absolute error up to
+1e-13. Swapping the column slices failed that comparison.
+Dropping a slice failed the count check.
+
+For the rounding control, set h to half the input dtype's
+epsilon. The FP64 partials (1 + h, −1) sum to h. Casting
+each first gives zero after cancellation. The pair (1, h)
+keeps both terms exact until the final addition rounds to one.
+Both FP16 and BF16 reproduced both outcomes.
+
+The following counts refer to the shared output alone.
+"Partial casts" compares one cast of the full FP64 product
+with casting each FP64 partial before adding in the input
+dtype. "Full kernel" compares the actual full projection
+with the single cast. "Split kernels" compares the native
+split sum with the separately cast partial sum. The last
+column compares the two native outputs directly.
+
+| Model | Elements | Partial casts | Full kernel | Split kernels | Full vs split |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| V2 FP16 | 10,240 | 3,756 | 15 | 2 | 3,757 |
+| V2 BF16 | 10,240 | 3,818 | 0 | 0 | 3,818 |
+| Lite FP16 | 4,096 | 1,526 | 6 | 0 | 1,526 |
+| Lite BF16 | 4,096 | 1,525 | 0 | 0 | 1,525 |
+
+The counts agree across both builds on this CPU and can
+overlap. In each BF16 case one native partial differed from
+its separately cast reference at one element, yet the split
+sum hid that difference. Each half is checked before adding.
+The split linears are diagnostic. The official shared MLP
+continues to use a single down projection.

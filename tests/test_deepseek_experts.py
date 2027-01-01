@@ -486,11 +486,17 @@ class ExpertTerms(TorchFunctionMode):
   def __init__(self):
     super().__init__()
     self.terms = []
+    self.linears = []
+    self.updates = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
     if func is torch.Tensor.mul and isinstance(args[1], torch.Tensor) and args[1].size(-1) == 1:
       self.terms.append((args[0], args[1], out))
+    elif func is torch.nn.functional.linear:
+      self.linears.append((args[0], args[1], out))
+    elif func is torch.Tensor.index_add_:
+      self.updates.append((args[1], args[2], args[3], out.clone()))
     return out
 
 
@@ -537,3 +543,93 @@ def test_v2_expert_wide(router_config, dtype):
   with pytest.raises(ValueError, match="occurrences"):
     repeated_inputs(x, incomplete, scales)
   assert router_config.num_experts_per_tok == 6 and router_config.num_experts in (64, 160)
+
+
+def check_eager(block, x, ids, scales, trace, actual):
+  active = ids.unique(sorted=True)
+  n = active.numel()
+  if len(trace.updates) != n or len(trace.linears) != 2 * n or len(trace.terms) != n:
+    raise ValueError("expert projection, term or update count")
+  down = x.new_full((*ids.shape, x.size(1)), torch.nan)
+  total = torch.zeros_like(x)
+  for i, expert in enumerate(active.tolist()):
+    # One eager call per expert visits slots first, then tokens within that slot.
+    slots, rows = (ids.T == expert).nonzero(as_tuple=True)
+    assert rows.unique().numel() == rows.numel(), "duplicate expert within a token"
+    dim, tokens, delta, after = trace.updates[i]
+    assert dim == 0
+    exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+    exact(tokens, rows, msg=f"expert {expert} destinations")
+    inputs = x[rows]
+    for name, bank, observed in (
+      ("packed", block.experts.gate_up_proj, trace.linears[2 * i]),
+      ("down", block.experts.down_proj, trace.linears[2 * i + 1]),
+    ):
+      weight = bank[expert]
+      result = torch.nn.functional.linear(inputs, weight)
+      exact(observed, (inputs, weight, result), msg=f"expert {expert} {name}")
+      if name == "packed":
+        gate, up = result.chunk(2, dim=-1)
+        inputs = torch.nn.functional.silu(gate) * up
+    down[rows, slots] = result
+    weights = scales[rows, slots, None]
+    term = result * weights
+    exact(trace.terms[i], (result, weights, term), msg=f"expert {expert} multiplier")
+    exact(delta, term.to(x.dtype), msg=f"expert {expert} delta")
+    total[rows] += term.to(x.dtype)
+    exact(after, total, msg=f"expert {expert} accumulator")
+  assert torch.isfinite(down).all(), "unvisited slot"
+  torch.testing.assert_close(actual, total, rtol=0, atol=0, msg="routed result")
+  return down
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_eager_updates(router_config, dtype):
+  block, x, ids, scales = sparse_case(router_config, dtype)
+  block.config._experts_implementation = "eager"
+  with ExpertTerms() as trace:
+    actual = block.experts(x, ids, scales)
+  down = check_eager(block, x, ids, scales, trace, actual)
+  assert down.shape == (6, 6, x.size(1))
+  output = block(x.view(2, 3, -1))
+  check_block(output, actual, block.shared_experts(x), reference(block, x, ids, scales))
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_eager_faults(router_config):
+  block, x, ids, scales = sparse_case(router_config, torch.bfloat16)
+  block.config._experts_implementation = "eager"
+  with ExpertTerms() as trace:
+    actual = block.experts(x, ids, scales)
+  check = partial(check_eager, block, x, ids, scales, trace, actual)
+  check()
+  i = next(i for i, (_, tokens, _, _) in enumerate(trace.updates) if tokens.numel() == 2)
+  update = trace.updates.pop(i)
+  with pytest.raises(ValueError, match="update count"):
+    check()
+  trace.updates[i:i] = [update, update]
+  with pytest.raises(ValueError, match="update count"):
+    check()
+  trace.updates.pop(i)
+  dim, tokens, delta, after = update
+  for bad, reason in (
+    ((dim, tokens.flip(0), delta, after), "destinations"),
+    ((dim, tokens[:1].expand_as(tokens), delta, after), "destinations"),
+    ((dim, tokens, delta.flip(0), after), "delta"),
+    ((dim, tokens, delta, after + 1), "accumulator"),
+  ):
+    trace.updates[i] = bad
+    with pytest.raises(AssertionError, match=reason):
+      check()
+  trace.updates[i] = update
+  with pytest.raises(AssertionError, match="multiplier"):
+    check_eager(block, x, ids, scales.roll(1, 1), trace, actual)
+  packed = trace.linears[2 * i]
+  trace.linears[2 * i] = (packed[0], packed[1].roll(1, 0), packed[2])
+  with pytest.raises(AssertionError, match="packed"):
+    check()
+  trace.linears[2 * i] = packed
+  check()

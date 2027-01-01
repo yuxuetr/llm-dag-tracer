@@ -36394,3 +36394,25 @@ bound. Inspecting the FP32 multiplier caught this swap as well
 as a unit multiplier. Reversing the two inputs failed the
 weighted output check. Removing one route failed the occurrence
 check. This covers two inputs to one synthetic expert per model.
+
+### T1095 results
+
+Use `-k eager` with the T1094 command. Record only the
+official eager experts on the T1089 width-eight fixture.
+For each ascending active ID, read the matching slots and
+tokens from the transposed live ID table. This avoids the
+implementation's one-hot mask. Check both linear inputs,
+matrices and results, SiLU times up, the FP32 multiplier
+and product, then the cast update. Clone the accumulator
+after every in-place add. Reconstruct it by direct row
+assignment after excluding duplicate tokens for one ID.
+Require every position of the 6 by 6 down table to be
+finite. Check the complete block against the independent
+FP64 calculation from T1089.
+
+V2 visits 34 experts for 36 slots. Lite visits 31 in FP32
+and FP16 and 30 in BF16. The repeated-ID controls remove
+or duplicate a whole update, change either destination,
+reverse the deltas, corrupt only an intermediate accumulator,
+shift slot multipliers or change the packed matrix. The
+original routed output is retained in every control.

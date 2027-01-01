@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P818–P822](#p818p822-design-and-acceptance) — **2/5 tasks complete** (T1069–T1073).
+[P818–P822](#p818p822-design-and-acceptance) — **3/5 tasks complete** (T1069–T1073).
 
 
 [P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
@@ -8328,9 +8328,9 @@ the conclusions if operators, ordering or cast behavior change.
 
 ## P820 — Bind expert operations
 
-**Progress** — **0/1 engine tasks complete** (T1071). **P0**
+**Progress** — **1/1 engine tasks complete** (T1071). **P0**
 
-- [ ] **T1071** *(TODO)* T1070. Match actual gate/up, activation, down and weighted contributions by expert ID and validate inputs, dispatch order and reduction operands on both paths.
+- [x] **T1071** *(DONE)* T1070. Match actual gate/up, activation, down and weighted contributions by expert ID and validate inputs, dispatch order and reduction operands on both paths. — Both builds located the first difference at expert 3 up feature 10. Down and weighted outputs differed at channels 5, 9, 34 and 46. [T1071](calibration/verification.md#t1071-results).
 
 ## P821 — Attribute expert rounding
 

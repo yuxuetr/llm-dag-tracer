@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P833–P837](#p833p837-design-and-acceptance) — **4/5 tasks complete** (T1084–T1088).
+[P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
 
 
 [P828–P832](#p828p832-design-and-acceptance) — **5/5 tasks complete** (T1079–T1083).
@@ -8511,6 +8511,6 @@ Keep public grades, schemas and downstream consumers unchanged.
 
 ## P837 — Recheck the matrix and prioritize follow-ups
 
-**Progress** — **0/1 engine tasks complete** (T1088). **P1**
+**Progress** — **1/1 engine tasks complete** (T1088). **P1**
 
-- [ ] **T1088** *(TODO)* T1087. Reconcile both Python collections, Rust, numerical archives and public fields. Document limits and select further checks from reproducible discrepancies.
+- [x] **T1088** *(DONE)* T1087. Reconcile both Python collections, Rust, numerical archives and public fields. Document limits and select further checks from reproducible discrepancies. — Each environment passed 7,502 Python and 93 Rust tests. Archives matched. A BF16 down projection differed even though both reduced outputs matched. [T1088](calibration/verification.md#t1088-results).

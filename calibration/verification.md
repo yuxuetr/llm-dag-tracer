@@ -35292,3 +35292,43 @@ and separately changed at one coordinate. Both paths rejected
 every fault, including rotated IDs and shifted down inputs.
 These checks bind the operands. The local rounding comparison
 requires independent arithmetic.
+
+### T1072 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_expert_rounding or joint_expert_up_replay'`.
+Both tests passed in both environments. Start each local
+reference with the observed rounded inputs. Multiply the bank
+rows elementwise and sum in FP64. Evaluate SiLU as
+`x / (1 + exp(-x))` in FP64 and multiply the rounded result by
+the observed up feature. Check the down projection, individual
+FP32 weights applied to FP16 outputs, reduction, cast and
+shared addition separately. Reject missing and changed outputs
+at each stage and the other path's rounding at the first dot.
+
+The first discrepancy was expert 3, up feature 10, at row 1
+of the exported batch. Its 48-term FP64 dot product was
+−0.03843688691267744. Native gave −0.038421630859375, the
+nearest FP16 value. Export gave −0.0384521484375, its lower
+neighbor. The FP64 value was less than 0.0001 FP16 steps above
+the midpoint. All other 143 packed outputs agreed with a
+single rounding. Each path's 72 SiLU outputs, 72 gated features,
+144 down outputs and 144 weighted contributions matched their
+respective rounded local references.
+
+Both FP32 sums matched two additions rounded separately in
+dispatch order 8, 3, 6. Compared with rounding the three-term
+FP64 sum once to FP32, each differed in nine of 48 channels.
+All nine differences disappeared at FP16 storage. This
+agreement with a particular order cannot identify kernel
+internals. Between paths the observed differences narrowed
+from channels 5, 9, 34 and 46 at the FP32 sum to 9, 34 and 46
+after storage and to 46 after the shared addition.
+
+In a fresh export with both eager contexts, require identical
+first batched operands and original product. Recompute only
+slot `[1,34,0]` from the actual matrix row and token in FP64
+and round directly to FP16. Confirm one changed coordinate.
+All native route observations, the second query, six cache
+states, 2,049 scores and 128 logits matched. This intervention
+does not change production execution or resolve the warm-up
+cutoff.

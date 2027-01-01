@@ -2064,6 +2064,16 @@ uses identical rounded operands per head. Two FP16 second-layer
 comparisons required matching the first context by intervention.
 The results apply only to this CPU fixture.
 
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert`
+for the [independent seed checks](calibration/verification.md#t1069-results).
+With seed 791 and both eager contexts supplied, 17 of 128 FP16
+logits still differed. The [expert checks](calibration/verification.md#t1071-results)
+align grouped and batched products by expert ID. Recomputing
+[one up projection coordinate](calibration/verification.md#t1072-results)
+in FP64 from the exported operands and rounding once to FP16
+aligned all logits. This intervention applies to a single CPU
+decode step. The ambiguous warm-up at query 1113 remains excluded.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

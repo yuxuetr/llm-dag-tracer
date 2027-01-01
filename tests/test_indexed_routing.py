@@ -2962,6 +2962,126 @@ def test_joint_expert_operations(pinned_yarn):
     assert (left[name] != right[name]).nonzero().tolist() == slots
 
 
+def check_expert_rounding(block, grouped, terms):
+  """Compare each operation with FP64 on its own rounded inputs."""
+  references = {}
+
+  def compare(name, reference, dtype=torch.float16):
+    if name not in terms:
+      raise ValueError(f"missing {name}")
+    references[name] = reference
+    expected = reference.to(dtype)
+    if name == "packed" and not grouped:
+      # Only this up coordinate, next to the FP16 midpoint, rounded the other way.
+      near = expected[0, 34]
+      lower = torch.nextafter(near, near.new_tensor(-math.inf))
+      offset = (reference[0, 34] - (near.double() + lower.double()) / 2) / (near - lower).double()
+      if not 0 < offset < 0.0001:
+        raise a.NumericalConflict("packed midpoint")
+      expected[0, 34] = lower
+    actual = terms[name]
+    if actual.dtype != dtype or not torch.equal(actual, expected) or not actual.isfinite().all():
+      raise a.NumericalConflict(f"wrong {name} rounding")
+    return actual.double()
+
+  def project(rows, bank):
+    weights = bank[list(EXPERT_PREFIX.experts)].double()
+    return (rows[:, None] * weights).sum(-1)
+
+  packed = compare("packed", project(terms["input"].double(), block.experts.gate_up_proj))
+  gate, up = packed.chunk(2, -1)
+  factor = compare("silu", gate / (1 + (-gate).exp()))
+  features = compare("activated", factor * up)
+  down = compare("down", project(features, block.experts.down_proj))
+  weighted = compare("weighted", down * terms["scales"].double(), torch.float32)
+  # Sorted rows are 3, 6, 8. Reproduce two FP32 additions in dispatch order 8, 3, 6.
+  first = (weighted[2] + weighted[0]).float()
+  reduced = compare("reduced", first.double() + weighted[1], torch.float32)
+  routed = compare("routed", reduced)
+  compare("combined", routed + terms["shared"].double())
+  return references
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_expert_rounding(pinned_yarn):
+  block, observed = expert_operations(pinned_yarn)
+  paired = []
+  for grouped, (route, calls) in zip((True, False), observed, strict=True):
+    terms = check_expert_operations(block, route, grouped, calls)
+    check = partial(check_expert_rounding, block, grouped)
+    terms.update(
+      routed=route["routed_0"][0, 0], shared=route["shared_0"][0, 0], combined=route["moe_0"][0, 0]
+    )
+    reference = check(terms)
+    single = terms["weighted"].double().sum(0)
+    changed = (single.float() != terms["reduced"]).nonzero().flatten().tolist()
+    assert changed == sorted([7, 11, 19, 26, 33, 42, 45, 47, 34 if grouped else 9])
+    assert torch.equal(single.half(), terms["routed"])
+    paired.append(terms)
+    for name in reference:
+      broken = terms.copy()
+      value = broken.pop(name)
+      with pytest.raises(ValueError, match=name):
+        check(broken)
+      broken[name] = value.clone()
+      broken[name][(0,) * value.ndim] += 1
+      with pytest.raises(a.NumericalConflict, match=name):
+        check(broken)
+    with pytest.raises(a.NumericalConflict, match="packed"):
+      check_expert_rounding(block, not grouped, terms)
+  left, right = paired
+  for name, slots in (("reduced", [5, 9, 34, 46]), ("routed", [9, 34, 46]), ("combined", [46])):
+    assert (left[name] != right[name]).nonzero().flatten().tolist() == slots
+
+
+class RoundUpProjection(TorchFunctionMode):
+  """Round just the expert 3 up projection from its own FP64 dot product."""
+
+  def __init__(self, control):
+    super().__init__()
+    self.weight, self.rows, self.original = control.calls["bmm"][0]
+    assert control.calls["index"][0][0].tolist() == [8, 3, 6]
+    self.edits = 0
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    out = func(*args, **(kwargs or {}))
+    if (
+      func is torch.ops.aten.bmm.default
+      and not a.is_fake(out)
+      and torch.equal(args[0], self.weight)
+    ):
+      torch.testing.assert_close(args[1], self.rows, rtol=0, atol=0)
+      torch.testing.assert_close(out, self.original, rtol=0, atol=0)
+      dot = (args[0][1, 34].double() * args[1][1, :, 0].double()).sum()
+      out = out.clone()
+      out[1, 34, 0] = dot.half()
+      self.edits += 1
+    return out
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_expert_up_replay(pinned_yarn):
+  model, cache = context_prefix(pinned_yarn, torch.float16, EXPERT_PREFIX)
+  native, source = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
+  swap = {i: call["context"] for i, call in enumerate(source)}
+  base, _, control = channel_export(model, cache, swap)
+  assert (base.logits != native.logits).sum() == 17
+  with RoundUpProjection(control) as trace:
+    run, calls, observed = channel_export(model, cache, swap)
+  assert trace.edits == 1
+  before = control.calls["bmm"][0][2]
+  after = observed.calls["bmm"][0][2]
+  assert (before != after).nonzero().tolist() == [[1, 34, 0]]
+  for key in native.route:
+    torch.testing.assert_close(run.route[key], native.route[key], rtol=0, atol=0)
+  torch.testing.assert_close(calls[1]["query"], source[1]["query"], rtol=0, atol=0)
+  torch.testing.assert_close(run.states, native.states, rtol=0, atol=0)
+  torch.testing.assert_close(run.scores, native.scores, rtol=0, atol=0)
+  torch.testing.assert_close(run.logits, native.logits, rtol=0, atol=0)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

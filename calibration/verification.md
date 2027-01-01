@@ -33182,3 +33182,32 @@ inputs or exported programs.
 3. Extend the V3.2 routed case to exported execution. Check
    index and expert selections at their own operators before
    checking expert reductions and six-state handoff.
+
+### T1021 results
+
+On both [T946 builds](#t946-results), run
+`python tests/check_warnings.py -q tests/test_indexed_numerics.py -k ranking`.
+The fault control and the four seed 794 cases failed before the
+new checks. All 49 now pass. Reproduce [T1019](#t1019-results)
+with the full prefix and 3+2+3+1+1 requests. Compare each set
+to the recorded physical substitutions in `CHANGES`, independently
+for both executions.
+
+Validate the FP32 score domain against the independent causal
+compact prefix. Exclude padding from the physical IDs, require
+exact cardinality and check each of the four heads. The minimum
+selected score must be at least the maximum rejected score.
+Equality marks an observed tie. For each finite score s in FP64
+and measured value m, use the interval s ± |m − s|. Compare
+the smallest lower endpoint of any FP64 winner with the largest
+upper endpoint of any rejected candidate. These empirical
+intervals describe this replay only.
+
+Among 1,440 valid layer queries per build (48 full requests,
+15 valid tokens and two layers), 20 intervals overlapped at
+the cutoff. Eleven kept the same set and nine changed it across
+eight requests. No observed cutoff tied. Both native layouts
+reproduced every substitution. The isolated reversal for 794
+again reproduced the layer 1 decision and reduced the final
+two-token maximum logit error from above 0.18 to below 0.003164.
+This conditional replay contributes no independent measurements.

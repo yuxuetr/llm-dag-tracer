@@ -14,9 +14,9 @@ from torch.overrides import TorchFunctionMode
 pinned_yarn = yarn.pinned_yarn
 
 
-def sparse_inputs(pinned, seed, budget):
+def sparse_inputs(pinned, seed, budget, dtype=torch.float32, cast=False):
   assert (pinned.index_n_heads, pinned.index_head_dim, pinned.index_topk) == (64, 128, 2048)
-  model, weights, ids, grid = yarn.wide_decoder(pinned, seed, index_topk=budget)
+  model, weights, ids, grid = yarn.wide_decoder(pinned, seed, dtype, cast, index_topk=budget)
   positions = torch.tensor([tuple(range(163830, 163840)), YARN_SPARSE])
   mask = torch.tensor([[1, 0, 0, 1, 1, 1, 1, 1, 1, 1], [0, 1, 1, 0, 0, 1, 1, 1, 1, 1]])
   return model, weights, ids, grid, positions, mask
@@ -487,3 +487,196 @@ def test_sparse_mlp_schedule(pinned_yarn, second, first_dense, monkeypatch):
       with pytest.raises(ValueError, match="mlp_layer_types"):
         a.reference(weights, ids, mask, pos, 9)
   a.reference(weights, ids, mask, pos, 9)
+
+
+def ranking(name, actual, columns, support, scores, visible, mask, budget):
+  """Validate the observed selection before comparing it with the FP64 decision."""
+  if actual is None or columns is None or support is None:
+    raise ValueError(f"{name}: missing selection")
+  valid = mask[:, -scores.size(1) :].bool()
+  finite = scores.isfinite()
+  if (
+    actual.dtype != torch.float32
+    or actual.shape != scores.shape
+    or not actual[finite].isfinite().all()
+    or not actual[~finite].isneginf().all()
+  ):
+    raise NumericalConflict(f"{name}.scores")
+  if (
+    columns.dtype != torch.int32
+    or columns.shape != (*valid.shape, budget)
+    or (columns < -1).any()
+    or (columns >= mask.size(1)).any()
+  ):
+    raise NumericalConflict(f"{name}.columns")
+  hits = torch.zeros_like(visible, dtype=torch.int32)
+  hits.scatter_add_(-1, columns.clamp_min(0).long(), (columns != -1).int())
+  chosen = hits.bool()
+  if (
+    (hits > 1).any()
+    or (chosen & ~mask[:, None].bool()).any()
+    or not torch.equal(hits.sum(-1), finite.sum(-1).clamp_max(budget))
+  ):
+    raise NumericalConflict(f"{name}.columns")
+  if (
+    support.dtype != torch.bool
+    or support.shape != (mask.size(0), 4, *visible.shape[1:])
+    or not torch.equal(support.transpose(1, 2)[valid], chosen[valid][:, None].expand(-1, 4, -1))
+  ):
+    raise NumericalConflict(f"{name}.support")
+
+  # Compare every retained score with every rejected one, including contenders
+  # outside the original boundary pair. Empty or unfilled rows have no cutoff.
+  tied = torch.zeros_like(valid)
+  overlap = torch.zeros_like(valid)
+  for row, keep in enumerate(mask.bool()):
+    n = int(keep.sum())
+    measured, target = actual[row, :, :n], scores[row, :, :n]
+    picked = chosen[row, :, keep]
+    if (picked & ~measured.isfinite()).any():
+      raise NumericalConflict(f"{name}.columns")
+    if n <= budget:
+      continue
+    last = measured.masked_fill(~picked, math.inf).amin(-1)
+    first = measured.masked_fill(picked, -math.inf).amax(-1)
+    if (first > last).any():
+      raise NumericalConflict(f"{name}: wrong winner")
+    tied[row] = last == first
+    preferred = visible[row, :, keep]
+    error = (measured - target).abs().masked_fill(~target.isfinite(), 0)
+    lower = (target - error).masked_fill(~preferred, math.inf).amin(-1)
+    upper = (target + error).masked_fill(preferred, -math.inf).amax(-1)
+    overlap[row] = lower <= upper
+  return tied, overlap, (chosen != visible).any(-1)
+
+
+def test_sparse_ranking_faults():
+  mask = torch.tensor([[1, 0, 1, 1, 1]])
+  scores = torch.tensor([[[8, 5, 4, 1, -math.inf]]], dtype=torch.float64)
+  visible = torch.tensor([[[True, False, True, False, False]]])
+  ids = torch.tensor([[[0, 2]]], dtype=torch.int32)
+
+  original = scores.float()
+
+  def check(values=original, columns: torch.Tensor | None = ids, support=visible):
+    return ranking(
+      "index", values, columns, support[:, None].expand(-1, 4, -1, -1), scores, visible, mask, 2
+    )
+
+  assert check() == (False, False, False)
+  # Moving the lowest candidate down can still make its upper bound overlap.
+  moved = scores.float()
+  moved[..., 3] = -4
+  assert check(moved) == (False, True, False)
+  tied = scores.float()
+  tied[..., 2] = 5
+  other = torch.tensor([[[0, 3]]], dtype=torch.int32)
+  swap = visible.clone()
+  swap[..., [2, 3]] = torch.tensor([False, True])
+  assert check(tied) == (True, True, False)
+  assert check(tied, other, swap) == (True, True, True)
+  with pytest.raises(NumericalConflict, match="winner"):
+    check(scores.float(), other, swap)
+  with pytest.raises(NumericalConflict, match="support"):
+    check(support=swap)
+  for wrong in (0, -1, -2, 1, 5):
+    with pytest.raises(NumericalConflict, match="columns"):
+      check(columns=ids.masked_fill(ids == 2, wrong))
+  for bad in (math.nan, math.inf, -math.inf):
+    with pytest.raises(NumericalConflict, match="scores"):
+      check(scores.float().masked_fill(scores == 4, bad))
+  with pytest.raises(NumericalConflict, match="scores"):
+    check(scores.float().clamp_min(0))
+  with pytest.raises(ValueError, match="missing"):
+    check(columns=None)
+  assert check() == (False, False, False)
+
+
+# Zero-based (layer, row, query, removed physical column, added physical column).
+CHANGES = {
+  (791, torch.bfloat16, True): [(1, 1, 9, 7, 5)],
+  (793, torch.bfloat16, True): [(1, 1, 7, 7, 2)],
+  (794, torch.bfloat16, False): [(0, 1, 8, 7, 5), (1, 1, 8, 7, 6)],
+  (795, torch.bfloat16, True): [(1, 1, 6, 1, 5)],
+  (797, torch.bfloat16, True): [(1, 1, 9, 9, 5)],
+  (799, torch.bfloat16, False): [(1, 0, 7, 6, 5)],
+  (799, torch.bfloat16, True): [(1, 0, 7, 6, 5)],
+  (799, torch.float16, False): [(1, 1, 7, 6, 1)],
+}
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(789, 801))
+@torch.no_grad()
+def test_sparse_ranking(pinned_yarn, seed, dtype, cast, monkeypatch):
+  model, weights, ids, grid, pos, mask = sparse_inputs(pinned_yarn, seed, 3, dtype, cast)
+  use_rounded_phases(monkeypatch, grid)
+  ref = a.reference(weights, ids, mask, pos, 0)
+  changes = []
+  logits = None
+  for ends in ((10,), (3, 5, 8, 9, 10)):
+    cache = None
+    start = 0
+    found = []
+    for end in ends:
+      prefix = mask[:, :end].contiguous()
+      with observe_index(model) as (scores, columns):
+        y = model(
+          ids[:, start:end],
+          position_ids=pos[:, start:end],
+          attention_mask=prefix,
+          cache=cache,
+          use_cache=True,
+          output_attentions=True,
+        )
+      cache = y.cache
+      assert len(scores) == len(columns) == len(y.attentions) == 2
+      for i in (0, 1):
+        target = ref[f"visible_{i}"][:, start:end, :end]
+        tied, overlap, changed = ranking(
+          f"layer.{i}",
+          scores[i],
+          columns[i],
+          y.attentions[i] > 0,
+          ref[f"index_scores_{i}"][:, start:end, :end],
+          target,
+          prefix,
+          3,
+        )
+        assert not tied.any()
+        assert not (changed & ~overlap).any()
+        for row, query in changed.nonzero().tolist():
+          before = target[row, query]
+          after = y.attentions[i][row, 0, query] > 0
+          found.append(
+            (
+              i,
+              row,
+              query + start,
+              (before & ~after).nonzero().item(),
+              (after & ~before).nonzero().item(),
+            )
+          )
+      if len(ends) == 1:
+        logits = y.logits[:, -2:]
+      start = end
+    changes.append(sorted(found))
+  assert changes[0] == changes[1] == CHANGES.get((seed, dtype, cast), [])
+
+  if seed == 794 and dtype == torch.bfloat16 and not cast:
+    # Diagnostic only. Condition the second layer on a single observed reversal.
+    select = a.indexed_selection
+
+    def intervene(attn, *args, **kwargs):
+      keys, score, visible = select(attn, *args, **kwargs)
+      if attn is weights.model.layers[0].self_attn:
+        visible[1, 8, [5, 7]] = torch.tensor([True, False])
+      return keys, score, visible
+
+    monkeypatch.setattr(a, "indexed_selection", intervene)
+    conditioned = a.reference(weights, ids, mask, pos, 0)
+    assert conditioned["visible_1"][1, 8].nonzero().flatten().tolist() == [1, 2, 6]
+    assert logits is not None
+    assert (logits - ref["logits"][:, -2:]).abs().max() > 0.18
+    assert (logits - conditioned["logits"][:, -2:]).abs().max() < 0.003164

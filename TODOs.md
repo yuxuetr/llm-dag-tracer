@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P803–P807](#p803p807-design-and-acceptance) — **3/5 tasks complete** (T1054–T1058).
+[P803–P807](#p803p807-design-and-acceptance) — **4/5 tasks complete** (T1054–T1058).
 
 
 [P798–P802](#p798p802-design-and-acceptance) — **5/5 tasks complete** (T1049–T1053).
@@ -8166,9 +8166,9 @@ forced decisions separately from observed ones on both builds.
 
 ## P806 — Verify the head contributions
 
-**Progress** — **0/1 engine tasks complete** (T1057). **P0**
+**Progress** — **1/1 engine tasks complete** (T1057). **P0**
 
-- [ ] **T1057** *(TODO)* T1056. Split the query projection from the head weights. Cross-check score arithmetic, cutoffs and selected columns with targeted negative controls.
+- [x] **T1057** *(DONE)* T1056. Split the query projection from the head weights. Cross-check score arithmetic, cutoffs and selected columns with targeted negative controls. — Both builds checked 16,392 FP64 scores. The largest difference was below 1.562e-17. Five fault controls failed as intended. [T1057](calibration/verification.md#t1057-results).
 
 ## P807 — Reconcile offline evidence
 

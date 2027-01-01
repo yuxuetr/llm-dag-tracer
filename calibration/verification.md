@@ -33556,3 +33556,102 @@ the two builds, rounded below to seven decimal places.
 Each step yields 11 native and 21 exported measurements.
 These 256 observations per build are a single-seed control.
 No three-key limits are applied here.
+
+### T1030 results
+
+Repeat [T1025](#t1025-results) on both offline [T946 builds](#t946-results).
+The source checkout remained clean at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Include `tests/test_indexed_routing.py` in the YaRN group.
+Match the set and count of passed IDs with a fresh full collection
+including generation. Rerun the sandbox skip on two local Gloo ranks.
+
+| Check | Locked | Source |
+| --- | ---: | ---: |
+| Unique Python tests passed | 7256 | 7256 |
+| Rust tests passed with CLI | 93 | 93 |
+| Reviewed Python warnings | 18 | 18 |
+| Pyright errors and warnings | 0 | 0 |
+
+The new file contributed 93 tests and the released-budget checks
+added five. The 2,070 attention cases ran during development.
+Rerun the 226 routing cases after changing the shared observer
+and all 535 YaRN and indexed cases after the final budget change.
+Ruff checked and verified formatting on 125 files. The 17 export
+tensor assignments, one legacy weight normalization and Cargo
+xcrun SDK diagnostics remain.
+
+All 16 saved digests passed. The T919 FP32 and T957 SDPA reports
+matched byte for byte on both builds, covering 74 and 336 requests
+respectively. These exclude the new V3.2 cases. T914 offline native
+rebuilds with saved graphs matched as well. All 75 config digests
+matched, 69 resolved natively, three header sets remain unavailable
+and five position limits remain absent. No checkpoint weights were
+downloaded or remote code run.
+
+| Public scope | Verified fields | Applicable fields | Fully verified models |
+| --- | ---: | ---: | ---: |
+| 69 native | 5197 | 5673 | 0 |
+| All 75 | 5300 | 6296 | 0 |
+
+The 476 native gaps include 414 partial, 56 unknown, three size
+conflicts, two RWKV logits mismatches and a SmolLM dtype mismatch.
+All 36 opaque cost fields still include top-k. Neither numerical
+agreement nor recording assignments measures those internal costs.
+
+#### Gate precision before replay
+
+Load the pinned V3.2 config as in T1016. Compare
+`AutoModelForCausalLM.from_config` under `torch.device("meta")`
+with `prepare_meta_model` in decode with folding off, then on.
+Of 61 layers, 58 use a gate with 256 × 7168 elements.
+The official constructor stores 106,430,464 gate parameters
+in FP32 (425,721,856 bytes). The trace casts the weights to
+BF16 (212,860,928 bytes) and retains FP32 correction buffers
+and frequencies. The folded representative follows the same
+rule. This is the [T397](#t397-results) distinction between
+model and graph bytes. Neither establishes checkpoint storage.
+
+The [T1027](#t1027-results) replay assigns the supplied state
+after preparation. Its constructor and whole-model cast fixtures
+therefore cover two policies. The prepared graph has a third
+combination. To isolate it, run `routed_inputs` with `cast=False`
+for seeds 789–1028 and each low dtype. Compare all named
+parameter and buffer shapes and dtypes to the unfolded synthetic
+decode wrapper before assigning any state. Only
+`model.layers.1.mlp.gate.weight` differs. Repeat the full
+eager ten-token call without cache after applying
+`_cast_floating_params_inplace` to the synthetic model. Its
+inventory now matches. Use `native_route` in both passes.
+
+| Input | Paired requests | Valid tokens | Changed group sets | Changed expert sets | Changed output vectors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 238/240 | 3570 | 2 | 7 | 202 |
+| FP16 | 239/240 | 3585 | 1 | 1 | 210 |
+
+Both builds agreed. All compared router logit vectors changed.
+BF16 expert changes occurred at seeds 840, 868, 967, 973, 1001,
+1004 and 1017. Seed 837 changed in FP16. At seed 1017 the
+first exported step retained experts 0, 1, 3 on both paths,
+although eager query 8, row 1 changed to 0, 3, 5.
+These paired comparisons use synthetic data and no FP64
+admission rule.
+
+The live cutoff guard excluded three requests. At seed 866 the
+BF16 parameter cast put valid row 0, query 6 within 7.153e-7
+of an expert cutoff. Two other exclusions affected only padding.
+BF16 seed 954 at row 0, query 2 had a group gap of 3.576e-7.
+FP16 seed 985 at row 1, query 3 had an expert gap of 5.364e-7.
+Both positions are masked. The table keeps these requests excluded
+to reproduce the pre-fix observation.
+
+#### Priorities after T1030
+
+1. Limit cutoff ambiguity to valid tokens while retaining checks
+   for malformed ranks and dispatch. Repeat the three exclusions.
+2. Check the parameter-only cast as a separate replay policy from
+   preparation through both exported steps. Start with the eight
+   changed synthetic seeds and stable controls. Preserve the
+   separate native, graph and checkpoint byte counts.
+3. Check a routed second layer at the 2048-key boundary. T1029
+   measured only the two dense MLPs on one seed. Do not extend
+   short-request precision bounds to that path.

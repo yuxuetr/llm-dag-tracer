@@ -1985,6 +1985,18 @@ Five BF16 requests changed keys and were excluded from the
 error comparison. These CPU checks cover selected synthetic paths.
 Checkpoint values and internal top-k costs remain unverified.
 
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py`
+to [check V3.2 routing](calibration/verification.md#t1027-results)
+with native chunks and two exported steps. The checks use the
+actual router weight and correction bias precision. In the
+[three-key holdout](calibration/verification.md#t1028-results),
+eight of 12 requests matched FP64 key sets, groups and experts
+throughout. Their 1,072 measurements passed the frozen limits.
+Four BF16 requests changed selections. A separate
+[2048-key check](calibration/verification.md#t1029-results)
+uses dense MLPs and one seed. It checks the first eviction
+without applying the three-key limits.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

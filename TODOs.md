@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P792–P796](#p792p796-design-and-acceptance) — **3/5 tasks complete** (T1043–T1047).
+[P792–P796](#p792p796-design-and-acceptance) — **4/5 tasks complete** (T1043–T1047).
 
 
 [P787–P791](#p787p791-design-and-acceptance) — **5/5 tasks complete** (T1038–T1042).
@@ -8032,9 +8032,9 @@ production casts, public evidence grades or protocol changes.
 
 ## P795 — Separate gate input and weight effects
 
-**Progress** — **0/1 engine tasks complete** (T1046). **P1**
+**Progress** — **1/1 engine tasks complete** (T1046). **P1**
 
-- [ ] **T1046** *(TODO)* T1045. Check all four substitutions against the long-prefix controls at group and expert granularity. Lock disagreement positions and counts, including overlap, cancellation, joint-only differences and the ambiguous query. Reject damaged observations.
+- [x] **T1046** *(DONE)* T1045. Check all four substitutions against the long-prefix controls at group and expert granularity. Lock disagreement positions and counts, including overlap, cancellation, joint-only differences and the ambiguous query. Reject damaged observations. — 19 cases passed per build. Joint substitutions matched live sets at all 8,188 positions. Weight-only attribution excluded queries 698 and 1443. [T1046](calibration/verification.md#t1046-results).
 
 ## P796 — Reconcile the evidence
 

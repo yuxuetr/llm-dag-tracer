@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P838–P842](#p838p842-design-and-acceptance) — **0/5 tasks complete** (T1089–T1093).
+
+
 [P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
 
 
@@ -8514,3 +8517,61 @@ Keep public grades, schemas and downstream consumers unchanged.
 **Progress** — **1/1 engine tasks complete** (T1088). **P1**
 
 - [x] **T1088** *(DONE)* T1087. Reconcile both Python collections, Rust, numerical archives and public fields. Document limits and select further checks from reproducible discrepancies. — Each environment passed 7,502 Python and 93 Rust tests. Archives matched. A BF16 down projection differed even though both reduced outputs matched. [T1088](calibration/verification.md#t1088-results).
+
+
+## P838–P842 design and acceptance
+
+The [T1088 experiment](calibration/verification.md#priorities-after-t1088)
+found a V2 BF16 down projection difference hidden by the
+output cast. V2 and Lite also showed FP16 changes before
+and after the down projection. Gate-only tests miss both.
+Use the existing CPU product recorder with both dispatch
+shapes. Keep the V3.2 checks intact. No new production API
+or backend is needed to replay these observed operations.
+
+Use the pinned V2 and Lite declarations, gate seed 793,
+expert seed 797 and two three-token sequences from T1088.
+Keep the published hidden size, routing and expert counts.
+Reduce the intermediate width to eight per expert after
+checking the declarations. Test FP32, FP16 and BF16 on
+rounded inputs and synthetic weights. Check offsets with
+integer counts, gather each slot independently in FP64
+and follow the actual precision of the weighted sum.
+Use exact checks within each implementation and tolerance
+bounds for FP64 comparisons. Separate CPU observations from
+portable controlled perturbations. Reject missing evidence
+and isolated faults before relying on final output equality.
+
+Run offline on the lock and the local Transformers source.
+These are reduced-width block checks with no released weights.
+Preserve public matrix grades and protocol boundaries.
+
+## P838 — Verify V2 and Lite sparse blocks
+
+**Progress** — **0/1 engine tasks complete** (T1089). **P0**
+
+- [ ] **T1089** *(TODO)* T1088. Verify the two declarations, all 36 slots, repeated experts, grouped offsets and inverse order. Check packed and down operands, FP32 reduction and shared addition against independent FP64 calculations. Compare eager, batched and grouped outputs. Reject isolated dispatch and evidence faults.
+
+## P839 — Isolate FP16 projection rounding
+
+**Progress** — **0/1 engine tasks complete** (T1090). **P0**
+
+- [ ] **T1090** *(TODO)* T1089. Hold IDs and weights fixed. Cross the two activated inputs with both down products. Check the cast and shared output at each substitution, including controlled gate and up changes. Distinguish overlapping effects.
+
+## P840 — Expose the BF16 midpoint before reduction
+
+**Progress** — **0/1 engine tasks complete** (T1091). **P0**
+
+- [ ] **T1091** *(TODO)* T1090. Reproduce the eight-term V2 dot product and its adjacent values. Check both FP32 sums, the BF16 cast and shared addition. Reject a wrong channel, missing evidence and a visible perturbation without inferring kernel order.
+
+## P841 — Replay exported V2 expert operations
+
+**Progress** — **0/1 engine tasks complete** (T1092). **P1**
+
+- [ ] **T1092** *(TODO)* T1091. Export private batched copies on zeros. Replay both blocks at all three precisions and compare the live rankings, products, reduction and shared result. Reject modified parameters or intermediate operations.
+
+## P842 — Reconcile verification coverage
+
+**Progress** — **0/1 engine tasks complete** (T1093). **P1**
+
+- [ ] **T1093** *(TODO)* T1092. Reconcile both complete Python collections, Rust, numerical archives, pinned configurations and native fields. Record remaining evidence gaps and prioritize the next reproducible discrepancies.

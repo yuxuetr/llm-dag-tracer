@@ -35332,3 +35332,129 @@ All native route observations, the second query, six cache
 states, 2,049 scores and 128 logits matched. This intervention
 does not change production execution or resolve the warm-up
 cutoff.
+
+### T1073 results
+
+Repeat the [offline checks](#t1068-results) with Python
+3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and Transformers
+5.26.0 or 5.28.0.dev0 from the clean checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Run the eight new tests with
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert`.
+Each build passed 7,421 unique Python tests matching the
+fresh `--with-generation --collect-only -q` collection. This
+includes the two-rank Gloo test rerun on loopback after one
+sandbox skip. The 18 reviewed warnings were 17 torch.export
+tensor assignments and one legacy weight normalization warning.
+Both offline Rust CLI runs passed 93 tests with existing xcrun
+SDK diagnostics. Pyright passed on src and tests in both
+environments. Ruff format and lint passed on 125 files.
+
+All 16 archive digests matched. The T919 FP32 reports (74
+cases), T957 SDPA reports (168 calibration and 168 holdout
+cases) and T914 native rebuilds from the saved graphs were
+byte-identical to their respective archives. Verified all
+75 pinned configuration digests. The 69 native passes still
+have 5,197 verified fields out of 5,673 applicable, with
+414 partial, 56 unknown, three conflicting and three mismatched.
+The unknowns include 36 opaque cost fields with top-k, five
+absent position limits and 15 fields across three missing
+header sets. Across all 75 releases 5,300 of 6,296 applicable
+fields are verified. None passes every applicable field.
+The synthetic results change no public grade or protocol.
+
+#### Sensitivity of the excluded FP16 warm-up
+
+A separate diagnostic preserved the [T1051 exclusion](#t1051-results).
+Start with the same FP16 fixture as T1072. During
+`indexed.released_history` capture the first gate's input and
+FP32 logits in all 32 chunks via a forward hook and
+`observe_mixture`. Compute sigmoid scores plus the unchanged
+FP32 correction bias. In each of four groups sum the largest
+two scores. Mask out all but the two winning groups, then
+sort the remaining experts by score.
+
+Of the 2,047 tokens only query 1113 (slot 25 in chunk 18)
+had a live third-to-fourth gap at or below 1e-6. Groups 3
+and 2 won. The leading four experts were 10, 7, 8 and 6.
+Fix the observed token and compare the same projection
+with two sets of weights on both builds.
+
+| Router calculation at 1113 | Score gap, expert 8 minus 6 |
+| --- | ---: |
+| Live FP32, FP16 parameters | 8.34465027e-7 |
+| FP64 with the same rounded operands | 8.27170290e-7 |
+| FP64 with the original pre-cast weights | 4.75125877e-6 |
+
+The order held throughout. Restoring the router weights
+alone moved the gap above the threshold for this token.
+The original live comparison remains ambiguous. This
+experiment fixes the observed input. It cannot determine
+the decision of an independent full-precision prefix.
+
+For a sensitivity check use `forced_prefix` on the recorded
+chunks with the sorted alternative 6, 7, 10. Reweight from
+the original logits. Check the native cache writes through
+length 2047 and after appending token 2048. As separate
+controls run `live_index_prefix` with a gate hook only at
+query 1113. Apply `force_experts` to the same slots 10, 7, 8,
+to sorted slots 7, 8, 10 and to each alternative 10, 7, 6
+and 6, 7, 10. Reordering either set left all six cache
+states equal within the pair. Changing the set affected
+only second-layer position 1113, with 12 latent, 64 rotary
+and 127 index-key coordinates changed.
+
+At length 2048, 69 native logits changed and both runs
+chose token 80. From those caches run `live_index_step` and
+`export_index_step` at 2049 with `case=EXPERT_PREFIX`.
+Only score 1113 changed. Both paths omitted 1437 in the
+second layer and chose token 104. Of 128 logits, 77 changed
+on native and 71 on export. The replacement tests sensitivity to a
+hypothetical ranking change. The live gate chose expert 8.
+
+At length 2049 repeat the comparison using deep copies of
+the two 2048-token histories with slots 10, 7, 8 and 10, 7, 6.
+In the first cache replace only the indicated states at query
+1113 of layer 1, then use `context_step`, `check_context_reads`
+and `check_live_eviction` on each backend. Counts are changes
+relative to the same backend's untouched cache.
+
+| States replaced | Changed expanded K / V | Changed contexts, native / export | Changed logits, native / export |
+| --- | ---: | ---: | ---: |
+| None | 0 / 0 | 0 / 0 | 0 / 0 |
+| Rotary | 256 / 0 | 0 / 1 | 0 / 13 |
+| Latent | 511 / 508 | 158 / 166 | 75 / 71 |
+| Latent and rotary | 767 / 508 | 158 / 167 | 77 / 71 |
+
+Repeat all four with the compact index key also replaced.
+Only this key changed score 1113. Its replacement preserved
+the selected support and all logits for each paired run.
+The query never changed. Equal counts between two rows do
+not imply equal tensors.
+
+For the rotary-only replay compute masked, scaled attention
+in FP64 from each backend's own rounded Q/K/V. On export the
+only FP16 change after single rounding was head 0 channel 89.
+The observed context changed at exactly that coordinate. The
+local FP64 values 0.0016865719718318387 and 0.0016865754249492705
+straddled the FP16 midpoint. Supplying either second context
+to the other exported run reproduced its donor's logits exactly
+in both directions. On native the local references changed at
+head 0 channels 25 and 89 and head 3 channel 46 after rounding,
+while the actual context did not change. The two backends had
+different inputs, so these counts cannot rank kernel accuracy.
+
+#### Priorities after T1073
+
+1. Retain the strict rejection at 1113 and separately check
+   the actual three rankings, candidate mask, correction bias
+   and dispatch before rejection. Reproduce the three gaps
+   above with negative controls for the token and weight source.
+2. Make the same-set and replacement controls permanent.
+   Verify the changed cache coordinates and score against
+   each backend's own unmodified control, including the eight
+   combinations of past latent, rotary and index-key states.
+3. Check the rotary-only effect at head 0 channel 89 in both
+   directions. Isolate the eager score, probability and output
+   rounding effects behind the three missing local changes.
+   Keep these interventions outside precision grades.

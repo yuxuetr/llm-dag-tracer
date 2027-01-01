@@ -35482,3 +35482,29 @@ FP16 activation. They do not establish an independent prefix.
 Removing a top-k call, shifting the input, mask or dispatch,
 and passing rounded weights as the original each failed at
 the corresponding check. The strict cutoff remains unchanged.
+
+### T1075 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_cutoff or joint_forced_prefix'`.
+Both [environments](#t1073-results) passed the two FP16 checks
+and both earlier BF16 controls. Start from the checked T1074
+history. At query 1113 replay slots 10, 7, 8 and 7, 8, 10,
+then substitute 6 for 8 in slots 10, 7, 6 and 6, 7, 10. Each
+run checks the actual dispatch order at that token, aligns
+weights by ID and compares every chunk against the unchanged
+gate logits. All five runs append the same native token at
+length 2048.
+
+Replaying the live slots or changing only their order left
+all six states and 128 boundary logits identical. The two
+alternative orders also agreed exactly. Switching sets
+changed only layer 1 position 1113, with 12 latent, 64 rotary
+and 127 compact index coordinates different. A check expecting
+position 1114 failed. Of 128 logits, 69 changed at length
+2048 and token 80 remained first.
+
+At length 2049 only index score 1113 changed. Both paths
+kept that column, omitted 1437 and picked token 104. Native
+changed 77 logits and export changed 71 relative to their
+own controls. This intervention measures the effect of a
+hypothetical substitution. The live gate chose 8.

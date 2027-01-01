@@ -1559,7 +1559,7 @@ def warmup_reference(weights, grid, ids, pos, mask):
 
 def forced_prefix(model, chunks, query, replacement):
   block = model.model.layers[0].mlp
-  visited = []
+  visited, dispatched = [], []
 
   @contextmanager
   def observe(end, tokens, valid):
@@ -1573,18 +1573,24 @@ def forced_prefix(model, chunks, query, replacement):
 
     def substitute(module, args, out):
       assert torch.equal(out[2][slot].sort().values, ids[0, slot])
-      ids[0, slot] = replacement
+      # Observations are aligned by expert ID, regardless of the actual dispatch order.
+      ids[0, slot], order = replacement.sort()
       scores = logits[0, slot, replacement].double().sigmoid()
       expected = scores / scores.sum() * module.routed_scaling_factor
       result = force_experts(module, out, slot, replacement)
       torch.testing.assert_close(result[1][slot].double(), expected, rtol=5e-7, atol=0)
-      weights[0, slot] = result[1][slot]
+      weights[0, slot] = result[1][slot, order]
       return result
+
+    def check_order(module, args):
+      torch.testing.assert_close(args[1][slot], replacement, atol=0, rtol=0)
+      dispatched.append(start + slot)
 
     observed = {}
     with ExitStack() as stack:
       if start <= query < end:
         stack.enter_context(block.gate.register_forward_hook(substitute))
+        stack.enter_context(block.experts.register_forward_pre_hook(check_order))
       # Register after substitution to check what the expert kernels actually received.
       a.observe_mixture(stack, block, tokens, observed, layer=0)
       yield
@@ -1595,6 +1601,7 @@ def forced_prefix(model, chunks, query, replacement):
 
   request = indexed.released_history(model, seed=791, observe=observe)
   assert len(visited) == len(chunks) and visited[-1] == 2047
+  assert dispatched == [query]
   return request
 
 
@@ -1977,9 +1984,9 @@ TOKEN_PREFIX = ContextCase(789, 791, (783, 372), (1, 3), (3, 4, 9))
 EXPERT_PREFIX = ContextCase(791, 791, (33, 1437), (1, 2), (3, 6, 8))
 
 
-def live_index_prefix(model, *, seed=789):
-  ids, pos, mask, cache, history = indexed.released_history(model, seed=seed)
-  model(
+def append_boundary(model, request):
+  ids, pos, mask, cache, history = request
+  result = model(
     ids[:, 2047:2048],
     cache=cache,
     attention_mask=mask[:, :2048],
@@ -1987,6 +1994,14 @@ def live_index_prefix(model, *, seed=789):
     use_cache=True,
   )
   cache.check_chunk("prefix.2048", history, indexed.read_states(cache), 1, 2)
+  assert (
+    result.cache is cache and result.logits.shape == (1, 1, 128) and result.logits.isfinite().all()
+  )
+  return cache, result.logits
+
+
+def live_index_prefix(model, *, seed=789):
+  cache, _ = append_boundary(model, indexed.released_history(model, seed=seed))
   return cache
 
 
@@ -3120,6 +3135,7 @@ def check_cutoff_rank(block, source, x, observed, calls):
   torch.testing.assert_close(
     weights.gather(1, slots), observed["expert_weights_0"][0], atol=0, rtol=0
   )
+  assert chosen[25].tolist() == [10, 7, 8]
   assert order[25, :4].tolist() == [10, 7, 8, 6]
   assert gaps[25].item() == pytest.approx(8.34465027e-7, abs=1e-14)
 
@@ -3138,14 +3154,12 @@ def check_cutoff_rank(block, source, x, observed, calls):
       raise a.NumericalConflict(f"wrong {name} expert gap")
 
 
-@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
-@torch.no_grad()
-def test_joint_cutoff_rank(pinned_yarn):
-  _, model, weights, _ = released_decoder(pinned_yarn, torch.float16, "parameters", seed=791)
+def cutoff_history(pinned):
+  _, model, weights, _ = released_decoder(pinned, torch.float16, "parameters", seed=791)
   move_mixture_first(model, weights)
   block = model.model.layers[0].mlp
   source = weights.model.layers[0].mlp.gate
-  captured = []
+  captured, chunks = [], []
 
   @contextmanager
   def observe(end, tokens, valid):
@@ -3154,14 +3168,24 @@ def test_joint_cutoff_rank(pinned_yarn):
     if end == 1152:
       with capture_route(stage, block, tokens, layer=0) as (observed, calls, inputs):
         yield
-      captured.append((inputs[0].flatten(0, 1), observed, calls))
+      captured.append((inputs[0].flatten(0, 1), calls))
     else:
-      with native_route(stage, block, tokens, valid, layer=0):
+      with native_route(stage, block, tokens, valid, layer=0) as observed:
         yield
+    chunks.append(observed)
 
-  indexed.released_history(model, seed=791, observe=observe)
-  ((x, observed, calls),) = captured
-  check_cutoff_rank(block, source, x, observed, calls)
+  request = indexed.released_history(model, seed=791, observe=observe)
+  ((x, calls),) = captured
+  assert len(chunks) == 32
+  check_cutoff_rank(block, source, x, chunks[17], calls)
+  return model, request, chunks, source, x, calls
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_cutoff_rank(pinned_yarn):
+  model, _, chunks, source, x, calls = cutoff_history(pinned_yarn)
+  block, observed = model.model.layers[0].mlp, chunks[17]
   with pytest.raises(ValueError, match="missing MoE topk"):
     check_cutoff_rank(block, source, x, observed, calls[:-1])
   with pytest.raises(a.NumericalConflict, match="router_logits"):
@@ -3176,6 +3200,47 @@ def test_joint_cutoff_rank(pinned_yarn):
   source.weight.copy_(block.gate.weight)
   with pytest.raises(a.NumericalConflict, match="pre-cast"):
     check_cutoff_rank(block, source, x, observed, calls)
+
+
+def cutoff_prefixes(pinned, *choices):
+  model, original, chunks, *_ = cutoff_history(pinned)
+  runs = [append_boundary(model, original)]
+  for choice in choices:
+    replay = forced_prefix(model, chunks, 1113, torch.tensor(choice))
+    runs.append(append_boundary(model, replay))
+  return model, runs
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_cutoff_dispatch(pinned_yarn):
+  model, runs = cutoff_prefixes(pinned_yarn, [10, 7, 8], [7, 8, 10], [10, 7, 6], [6, 7, 10])
+  (base, old), same, reordered, (alt, new), permuted = runs
+  for (cache, logits), control, expected in (
+    (same, base, old),
+    (reordered, base, old),
+    (permuted, alt, new),
+  ):
+    torch.testing.assert_close(
+      indexed.read_states(cache), indexed.read_states(control), rtol=0, atol=0
+    )
+    torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+  original, changed = indexed.read_states(base), indexed.read_states(alt)
+  check_forced_states(original, changed, 1113)
+  for name, count in (("kv_latent_1", 12), ("k_rope_1", 64), ("indexer_1", 127)):
+    assert (original[name] != changed[name]).sum() == count
+  assert old.argmax() == new.argmax() == 80 and (old != new).sum() == 69
+  with pytest.raises(a.NumericalConflict, match="changed slots"):
+    check_forced_states(original, changed, 1114)
+  for step, count in ((live_index_step, 77), (export_index_step, 71)):
+    left, right = [step(model, cache, case=EXPERT_PREFIX) for cache in (base, alt)]
+    for run in (left, right):
+      check_live_eviction(run, 1437)
+      assert run.logits.shape == (1, 1, 128) and run.logits.isfinite().all()
+      assert run.logits.argmax() == 104
+    check_forced_states(left.states, right.states, 1113)
+    assert (left.scores != right.scores).nonzero().tolist() == [[0, 0, 1113]]
+    assert (left.logits != right.logits).sum() == count
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

@@ -1,4 +1,4 @@
-"""DeepSeek V2 gates and experts on synthetic operands at reduced and published widths."""
+"""DeepSeek gates and experts on synthetic operands at reduced and published widths."""
 
 import math
 from copy import deepcopy
@@ -11,6 +11,7 @@ import torch
 from test_indexed_routing import ExpertProducts
 from torch.overrides import TorchFunctionMode
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Experts, DeepseekV2Moe
+from transformers.models.deepseek_v32.modeling_deepseek_v32 import DeepseekV32MoE
 
 router_config = routing.router_config
 single_thread = routing.single_thread
@@ -105,7 +106,7 @@ def check_products(block, x, ids, scales, calls, grouped):
 
 def check_reduction(calls, down, scales):
   exact = partial(require, calls)
-  selected = exact("selected", down.view(6, 6, -1))
+  selected = exact("selected", down.view(*scales.shape, -1))
   exact("scales", scales.unsqueeze(-1))
   weighted = exact("weighted", selected * scales.unsqueeze(-1))
   exact("terms", weighted)
@@ -1266,3 +1267,102 @@ def test_v2_expert_hidden_multiplier(active_parent, mode, monkeypatch):
   torch.testing.assert_close(outputs, [output, output], rtol=0, atol=0)
   restored = capture_parent(parent, row, active)
   torch.testing.assert_close(restored, (dispatch, baseline), rtol=0, atol=0)
+
+
+@pytest.fixture(scope="module", params=[torch.bfloat16, torch.float16])
+@torch.no_grad()
+def v3_block(router_config, request):
+  cfg = deepcopy(router_config)
+  assert cfg.model_type == "deepseek_v32" and cfg.n_shared_experts == 1
+  assert cfg.moe_intermediate_size == 2048 and cfg.hidden_act == "silu"
+  cfg.moe_intermediate_size = 8
+  cfg._experts_implementation = "batched_mm"
+  with torch.random.fork_rng(devices=[]):
+    block = DeepseekV32MoE(cfg).eval()
+  g = torch.Generator().manual_seed(797)
+  for p in (*block.experts.parameters(), *block.shared_experts.parameters()):
+    p.normal_(0, 1 / math.sqrt(p.size(-1)), generator=g)
+  return block.to(request.param)
+
+
+def batched_slots(block, row, ids, factors):
+  block.config._experts_implementation = "batched_mm"
+  with ExpertProducts(tokens=1, slots=8, width=8, hidden=7168) as trace:
+    actual = block.experts(row, ids, factors)
+  routed = check_products(block, row, ids, factors, trace.calls, False)
+  torch.testing.assert_close(actual, routed, rtol=0, atol=0, msg="batched sum")
+  return trace.calls["selected"], actual
+
+
+def align_slots(ids, picks, factors, down):
+  # Match by expert ID. Both permutations must use each original slot exactly once.
+  if ids.shape != picks.shape or ids.shape != factors.shape or ids.shape != down.shape[:2]:
+    raise ValueError("incomplete slot alignment")
+  matches = picks.unsqueeze(-1) == ids.unsqueeze(1)
+  if not (matches.sum(1) == 1).all() or not (matches.sum(2) == 1).all():
+    raise ValueError("invalid slot alignment")
+  order = matches.nonzero()[:, 2].view_as(ids)
+  return factors.gather(1, order), down.gather(1, order.unsqueeze(-1).expand_as(down))
+
+
+@pytest.mark.parametrize("seed", range(791, 797))
+@torch.no_grad()
+def test_v3_expert_bias_replay(v3_block, seed):
+  dtype = v3_block.experts.down_proj.dtype
+  x, (_, before), (_, after) = routing.bias_pair(v3_block.config, seed, dtype)
+  stable, reordered, different = routing.check_normalization(before, after)
+  rows = set((~stable | reordered).nonzero().flatten().tolist())
+  # Always replay the observed cancellation row, even with a different top-k order.
+  if seed == 793:
+    rows.add(169)
+  for i in sorted(rows):
+    token = x[i : i + 1]
+    factors, ids = (v[i : i + 1] for v in before[1:])
+    scales, picks = (v[i : i + 1] for v in after[1:])
+    left, original = batched_slots(v3_block, token, ids, factors)
+    right, result = batched_slots(v3_block, token, picks, scales)
+    if not stable[i]:
+      # Seven shared experts must keep their projections despite renormalization.
+      a, b = (ids[0, :, None] == picks[0, None, :]).nonzero(as_tuple=True)
+      assert a.numel() == 7 and not torch.equal(result, original)
+      torch.testing.assert_close(left[:, a], right[:, b], rtol=0, atol=0)
+      continue
+    aligned, fixed = align_slots(ids, picks, factors, left)
+    replayed, middle = batched_slots(v3_block, token, picks, aligned)
+    exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+    exact(right, fixed, msg="permuted projections")
+    exact(replayed, fixed, msg="fixed projections")
+    if not different[i]:
+      exact(middle, result)
+    # Reorder complete terms, without multiplying again in the new slot order.
+    terms = left * factors.unsqueeze(-1)
+    _, permuted = align_slots(ids, picks, factors, terms)
+    exact(middle, permuted.sum(1).to(dtype), msg="order alone")
+
+
+def test_v3_expert_cancellation():
+  # Freeze one channel from BF16 seed 793, row 169, channel 7085 as exact dyadics.
+  ids = torch.tensor([[188, 171, 166, 4, 35, 137, 139, 190]])
+  picks = torch.tensor([[166, 171, 35, 137, 4, 188, 139, 190]])
+  down = torch.tensor([[-624, -568, -1704, 6464, -720, -1512, 3856, -35]]) / 4096
+  weights = (
+    torch.tensor([[10893292, 10729115, 10763541, 11014132, 10088263, 10316106, 10238719, 9842904]])
+    / 2**25
+  )
+  aligned, fixed = align_slots(ids, picks, weights, down.unsqueeze(-1))
+  changed = aligned + torch.tensor([[1, 1, 1, 1, 2, 2, 0, 0]]) / 2**25
+
+  # Make the accumulator order explicit independently of the host reduction kernel.
+  def accumulate(terms):
+    total = torch.zeros(1)
+    for term in terms.unbind(1):
+      total += term
+    return total.bfloat16().item()
+
+  assert accumulate(down * weights) == 0.41015625
+  assert accumulate(fixed.squeeze(-1) * aligned) == 0.408203125
+  assert accumulate(fixed.squeeze(-1) * changed) == 0.41015625
+  with pytest.raises(ValueError, match="slot alignment"):
+    align_slots(ids, picks, weights, fixed[:, :-1])
+  with pytest.raises(ValueError, match="slot alignment"):
+    align_slots(ids, picks.clamp(max=189), weights, fixed)

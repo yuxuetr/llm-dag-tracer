@@ -37079,3 +37079,33 @@ IDs reversed. At 794 only the live margin fell below the
 threshold. Check the actual margin on each host because
 the dot product can accumulate differently. Neither case
 contributes to the bias-only counts above.
+
+### T1111 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k 'v3_expert_bias_replay or v3_expert_cancellation'`.
+The 13 tests use the full V3.2 gate and all 256 synthetic
+experts at hidden size 7,168. Only the intermediate width
+is reduced, from 2,048 to eight. Initialize the packed and
+down matrices as in T1108. Run one affected row at a time
+with the slots from the 256-row gate. Verify both batched
+products against FP64 products on their own inputs, the
+gate split, SiLU, multipliers, FP32 terms, sum and cast.
+
+On each of the three BF16 substitutions, seven common IDs
+kept their exact down vectors. On stable sets, align each
+slot by the unique matching expert ID. Reordering the old
+terms before reduction reproduced the expert output with
+the old multipliers in new order. Replacing those multipliers
+then tests the normalization effect at fixed projections.
+Repeat row 169 of seed 793 even on hosts that keep its order.
+
+A separate scalar control preserves channel 7,085 from the
+T1108 BF16 cancellation. Its original down vectors are exact
+multiples of 2⁻¹² and its FP32 multipliers of 2⁻²⁵. Summing
+in explicit slot order reached the BF16 midpoint 0.4091796875.
+The permutation moved it down one FP32 step. Updating six
+multipliers restored the midpoint. Casting after each of
+these sums gave 0.41015625, 0.408203125 and 0.41015625.
+The control rejects a missing projection or a foreign ID.
+Both builds passed, including the eight adjacent V2 dispatch
+tests. These checks stop before shared addition.

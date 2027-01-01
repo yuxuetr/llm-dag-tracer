@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P808–P812](#p808p812-design-and-acceptance) — **0/5 tasks complete** (T1059–T1063).
+[P808–P812](#p808p812-design-and-acceptance) — **1/5 tasks complete** (T1059–T1063).
 
 
 [P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
@@ -8205,9 +8205,9 @@ archive comparisons disagree.
 
 ## P808 — Validate live per-head arithmetic
 
-**Progress** — **0/1 engine tasks complete** (T1059). **P0**
+**Progress** — **1/1 engine tasks complete** (T1059). **P0**
 
-- [ ] **T1059** *(TODO)* T1058. Capture both score operators. Recompute the per-head terms and weighted sum from rounded operands. Reject damaged or missing evidence away from the cutoff.
+- [x] **T1059** *(DONE)* T1058. Capture both score operators. Recompute the per-head terms and weighted sum from rounded operands. Reject damaged or missing evidence away from the cutoff. — Both builds checked 131,136 head terms per request and rejected five faults in each dtype. [T1059](calibration/verification.md#t1059-results).
 
 ## P809 — Separate live projection inputs
 

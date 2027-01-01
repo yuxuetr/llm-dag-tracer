@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P823–P827](#p823p827-design-and-acceptance) — **0/5 tasks complete** (T1074–T1078).
+
+
 [P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
 
 
@@ -8343,3 +8346,58 @@ the conclusions if operators, ordering or cast behavior change.
 **Progress** — **1/1 engine tasks complete** (T1073). **P1**
 
 - [x] **T1073** *(DONE)* T1072. Reconcile both test collections, archive replays and public field counts. Record remaining limits and prioritize the next reproducible checks. — Each build passed 7,421 Python and 93 Rust tests. Archives matched. The excluded FP16 gate at 1113 remained sensitive to weight precision. [T1073](calibration/verification.md#t1073-results).
+
+
+## P823–P827 design and acceptance
+
+In the current synthetic DeepSeek V3.2 decoder, the
+[T1073 probe](calibration/verification.md#priorities-after-t1073)
+found one ambiguous FP16 routing decision among 2,047 warm-up
+tokens. The normal strict run stops in chunk 18. Keep that
+failure. With seed 791 and only parameters cast, observe the
+three native top-k calls and dispatch separately, then hold
+the gate input fixed while comparing rounded and pre-cast
+weights. A diagnostic replay cannot certify an ambiguous rank.
+
+At zero-based query 1113, compare the original dispatch with
+a replay, a permutation, a single expert replacement and its
+permutation. Check all six cache tensors and the next two
+outputs. Compare each backend to its own control with all
+eight subsets of the changed latent, rotary and index keys.
+Check reads, attention support and actual logits. Follow
+the rotary-only change through eager rounding and swap the
+exported context both ways. Reject missing observations,
+shifted interventions and incorrect operands. Keep evidence
+local to these synthetic CPU inputs and preserve the public
+grades, protocol, production code and strict cutoff. Revisit
+the attribution if any of the paired controls diverge.
+
+## P823 — Observe the ambiguous gate
+
+**Progress** — **0/1 engine tasks complete** (T1074). **P0**
+
+- [ ] **T1074** *(TODO)* T1073. Check the live rankings, mask, bias, dispatch and strict rejection. Reproduce the three cutoff gaps with token and weight controls.
+
+## P824 — Isolate one warm-up assignment
+
+**Progress** — **0/1 engine tasks complete** (T1075). **P0**
+
+- [ ] **T1075** *(TODO)* T1074. Replay both expert sets in two orders. Check the write locations and compare the native boundary and both first evictions against untouched runs.
+
+## P825 — Separate the past cache states
+
+**Progress** — **0/1 engine tasks complete** (T1076). **P0**
+
+- [ ] **T1076** *(TODO)* T1075. Intervene on every subset at position 1113. Verify expanded keys and values, scores, support, contexts and logits per backend.
+
+## P826 — Trace the rotary-only change
+
+**Progress** — **0/1 engine tasks complete** (T1077). **P0**
+
+- [ ] **T1077** *(TODO)* T1076. Compare rounded FP64 references with the actual eager stages and swap exported contexts in both directions. Test isolated faults.
+
+## P827 — Reconcile offline evidence
+
+**Progress** — **0/1 engine tasks complete** (T1078). **P1**
+
+- [ ] **T1078** *(TODO)* T1077. Reconcile the full collections, Rust tests, numerical replays and public matrix in both environments. Record limits and prioritize reproducible next steps.

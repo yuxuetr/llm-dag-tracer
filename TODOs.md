@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P803–P807](#p803p807-design-and-acceptance) — **2/5 tasks complete** (T1054–T1058).
+[P803–P807](#p803p807-design-and-acceptance) — **3/5 tasks complete** (T1054–T1058).
 
 
 [P798–P802](#p798p802-design-and-acceptance) — **5/5 tasks complete** (T1049–T1053).
@@ -8160,9 +8160,9 @@ forced decisions separately from observed ones on both builds.
 
 ## P805 — Isolate the current query and key
 
-**Progress** — **0/1 engine tasks complete** (T1056). **P0**
+**Progress** — **1/1 engine tasks complete** (T1056). **P0**
 
-- [ ] **T1056** *(TODO)* T1055. Separate the last query from its key in both directions and verify the past-key controls and all physical scores.
+- [x] **T1056** *(DONE)* T1055. Separate the last query from its key in both directions and verify the past-key controls and all physical scores. — Both builds passed 32 selector comparisons. The current key changed only its own score. The query side changed all 2,049 scores. [T1056](calibration/verification.md#t1056-results).
 
 ## P806 — Verify the head contributions
 

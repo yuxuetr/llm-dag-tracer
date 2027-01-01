@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P787–P791](#p787p791-design-and-acceptance) — **1/5 tasks complete** (T1038–T1042).
+[P787–P791](#p787p791-design-and-acceptance) — **2/5 tasks complete** (T1038–T1042).
 
 
 [P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
@@ -7964,9 +7964,9 @@ out of any matched set. Do not transfer three-key precision limits.
 
 ## P788 — Trace the effect of one decision
 
-**Progress** — **0/1 engine tasks complete** (T1039). **P0**
+**Progress** — **1/1 engine tasks complete** (T1039). **P0**
 
-- [ ] **T1039** *(TODO)* T1038. Isolate an early assignment change. Verify its residual, compact key slot, latent and rotary states and later logits with matched neighbors and a causal control. Reject broken state evidence.
+- [x] **T1039** *(DONE)* T1038. Isolate an early assignment change. Verify its residual, compact key slot, latent and rotary states and later logits with matched neighbors and a causal control. Reject broken state evidence. — Both builds rejected a damaged fresh write and read. A single intervention changed four valid logit positions for 854 and one for 1020. [T1039](calibration/verification.md#t1039-results).
 
 ## P789 — Expand prefix coverage
 

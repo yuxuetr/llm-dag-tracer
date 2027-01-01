@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P808–P812](#p808p812-design-and-acceptance) — **3/5 tasks complete** (T1059–T1063).
+[P808–P812](#p808p812-design-and-acceptance) — **4/5 tasks complete** (T1059–T1063).
 
 
 [P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
@@ -8223,9 +8223,9 @@ archive comparisons disagree.
 
 ## P811 — Replay the same intervention through export
 
-**Progress** — **0/1 engine tasks complete** (T1062). **P0**
+**Progress** — **1/1 engine tasks complete** (T1062). **P0**
 
-- [ ] **T1062** *(TODO)* T1061. Use the actual exported projection operators and past_indexer_1 port. Check untouched and forced executions, retained state, selection and SDPA support.
+- [x] **T1062** *(DONE)* T1061. Use the actual exported projection operators and past_indexer_1 port. Check untouched and forced executions, retained state, selection and SDPA support. — Both builds reproduced all 12 exported edits. Six changed the selected set and logits. Six preserved both. [T1062](calibration/verification.md#t1062-results).
 
 ## P812 — Reconcile offline evidence
 

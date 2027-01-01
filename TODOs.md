@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P787–P791](#p787p791-design-and-acceptance) — **0/5 tasks complete** (T1038–T1042).
+
+
 [P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
 
 [P781–P785](#p781p785-design-and-acceptance) — **5/5 tasks complete** (T1032–T1036).
@@ -7931,3 +7934,54 @@ Keep this check separate from the two token boundary result.
 **Progress** — **1/1 engine tasks complete** (T1037). **P0**
 
 - [x] **T1037** *(DONE)* T1036. Lock all 2,047 valid positions across 32 chunks for five settings and the FP16 constructor exclusion at query 819. Check exact change locations and reject missing evidence. — Five complete prefixes yielded 47 expert and 10 group differences across 10,235 positions. Query 819 remained excluded. Both suites covered 7,329 unique tests. [T1037](calibration/verification.md#t1037-results).
+
+
+## P787–P791 design and acceptance
+
+Follow the [T1037 priorities](calibration/verification.md#priorities-after-t1037).
+At `94426bd` the last MoE runs after both caches have been
+written. Swap the two existing MLPs and their schedule in both
+the CPU model and independent reference. Retain identical weights,
+input, mask and FP32 buffers across the constructor and parameter
+cast. A BF16 screen over seeds 789–1028 found nine seeds with a
+different early expert set. Start with row 1, query 8 of seed 819
+and the adjacent valid tokens. Keep exact live rankings separate
+from FP64 disagreement. Measure a single intervention separately
+from normal replay. No change to production casting or public fields.
+
+For the original final MoE, vary both initialization and input seed
+together across 790 and 791, retaining 789 as a control. Check
+both low precisions and all three policies. Account separately for
+the 2,047-token warm-up, native boundary and exported boundary.
+Keep ambiguous decisions, changed assignments and missing observations
+out of any matched set. Do not transfer three-key precision limits.
+
+## P787 — Check early routing
+
+**Progress** — **0/1 engine tasks complete** (T1038). **P0**
+
+- [ ] **T1038** *(TODO)* T1037. Check live layer-zero gate inputs, decisions and dispatch in full and chunked requests against the independent reference. Include changed and stable controls, reject a missing or corrupted observation and retain final-layer diagnostics.
+
+## P788 — Trace the effect of one decision
+
+**Progress** — **0/1 engine tasks complete** (T1039). **P0**
+
+- [ ] **T1039** *(TODO)* T1038. Isolate an early assignment change. Verify its residual, compact key slot, latent and rotary states and later logits with matched neighbors and a causal control. Reject broken state evidence.
+
+## P789 — Expand prefix coverage
+
+**Progress** — **0/1 engine tasks complete** (T1040). **P1**
+
+- [ ] **T1040** *(TODO)* T1039. Replay independent seeds through 32 native chunks. Check causal support, router decisions and all six carried states. Record strict eligibility and exact disagreements with the unsliced reference. Challenge missing or invalid observations.
+
+## P790 — Sample eviction and handoff
+
+**Progress** — **0/1 engine tasks complete** (T1041). **P1**
+
+- [ ] **T1041** *(TODO)* T1040. Verify native and exported tokens 2048 and 2049 on the same new prefixes. Check physical key choices, experts, groups and state handoff independently of warm-up agreement. Preserve exclusions and report denominators.
+
+## P791 — Reconcile the evidence
+
+**Progress** — **0/1 engine tasks complete** (T1042). **P1**
+
+- [ ] **T1042** *(TODO)* T1041. Reconcile both offline suites, public fields and numerical baselines. Document the observed scope, any unresolved decisions and the next reproducible priorities.

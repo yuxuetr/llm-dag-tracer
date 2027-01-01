@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P843–P847](#p843p847-design-and-acceptance) — **0/5 tasks complete** (T1094–T1098).
+
+
 [P838–P842](#p838p842-design-and-acceptance) — **5/5 tasks complete** (T1089–T1093).
 
 
@@ -8575,3 +8578,57 @@ Preserve public matrix grades and protocol boundaries.
 **Progress** — **1/1 engine tasks complete** (T1093). **P1**
 
 - [x] **T1093** *(DONE)* T1092. Reconcile both complete Python collections, Rust, numerical archives, pinned configurations and native fields. Record remaining evidence gaps and prioritize the next reproducible discrepancies. — Each build passed 7,522 Python and 93 Rust tests. All replays matched. Full-width single-expert probes and eager updates exposed separate rounding effects. [T1093](calibration/verification.md#t1093-results).
+
+
+## P843–P847 design and acceptance
+
+The [T1093 probes](calibration/verification.md#priorities-after-t1093)
+showed two gaps in the current V2 and Lite checks. Width eight
+misses the published projection dimensions. A final FP64
+tolerance also accepts multiple reductions, even with identical
+down products on Lite BF16. Keep the probes in the existing
+expert tests. No new backend, protocol or checkpoint access is
+needed to observe the official CPU operations.
+
+Use the pinned configurations and T1089 inputs. Bind each
+occurrence by expert and token before looking up its live slot.
+At published widths, test two repeated inputs per model with
+synthetic FP16 and BF16 operands. Compare to an independent
+FP64 calculation on those rounded operands. For all 36 slots
+of each narrow block, compare FP32, FP16 and BF16 eager updates
+exactly, then use fixed products and controlled rounding cases
+to test each reduction choice separately. Keep CPU-specific
+counts in the calibration record. Require independent positive,
+missing and corrupted evidence checks on both environments.
+An isolated expert excludes the rest of the bank. A shared MLP
+alone excludes the sparse sum. Preserve public field grades.
+
+## P843 — Check a repeated expert at published width
+
+**Progress** — **0/1 engine tasks complete** (T1094). **P0**
+
+- [ ] **T1094** *(TODO)* T1093. Bind V2 expert 43 and Lite expert 4 to both rows, slots and FP32 weights. Verify shapes, parameter count and the three native paths against FP64. Reject reordered inputs, missing occurrences and unit weights.
+
+## P844 — Verify every eager update
+
+**Progress** — **0/1 engine tasks complete** (T1095). **P0**
+
+- [ ] **T1095** *(TODO)* T1094. Match both linear operands, activation, multipliers and every index_add_ accumulator to the active expert and live destinations. Reject missing or duplicated updates, wrong slots and a changed intermediate accumulator.
+
+## P845 — Separate three rounding decisions
+
+**Progress** — **0/1 engine tasks complete** (T1096). **P0**
+
+- [ ] **T1096** *(TODO)* T1095. Hold eager products fixed and isolate casting each term, adding in the input dtype and switching to expert order. Compare both native endpoints including the shared addition. Exercise each transition with a controlled example.
+
+## P846 — Check both shared widths
+
+**Progress** — **0/1 engine tasks complete** (T1097). **P1**
+
+- [ ] **T1097** *(TODO)* T1096. Confirm the official shared MLP uses twice the published width. Check each half against an independent FP64 contribution on the repeated inputs, including a missing half and a swapped down slice.
+
+## P847 — Reconcile verification coverage
+
+**Progress** — **0/1 engine tasks complete** (T1098). **P1**
+
+- [ ] **T1098** *(TODO)* T1097. Reconcile complete test collections, Rust, pinned configurations, numerical archives and native fields. Measure remaining limitations and prioritize the next reproducible checks.

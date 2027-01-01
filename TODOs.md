@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P853–P857](#p853p857-design-and-acceptance) — **0/5 tasks complete** (T1104–T1108).
+[P853–P857](#p853p857-design-and-acceptance) — **1/5 tasks complete** (T1104–T1108).
 
 
 [P848–P852](#p848p852-design-and-acceptance) — **5/5 tasks complete** (T1099–T1103).
@@ -8719,9 +8719,9 @@ Avoid new runtime options, protocol changes and field promotions.
 
 ## P853 — Separate expert selection and score effects
 
-**Progress** — **0/1 engine tasks complete** (T1104). **P0**
+**Progress** — **1/1 engine tasks complete** (T1104). **P0**
 
-- [ ] **T1104** *(TODO)* T1103. Replay the two V2 cutoff rows alone and in pairs. Check routed contributions against independent slot sums, separate selection from score effects and reject missing or misweighted experts. Preserve strict exclusions.
+- [x] **T1104** *(DONE)* T1103. Replay the two V2 cutoff rows alone and in pairs. Check routed contributions against independent slot sums, separate selection from score effects and reject missing or misweighted experts. Preserve strict exclusions. — Both builds passed three cutoff cases. The forced replacement moved the sum from 1.5 to 2.1. Both measured rows stayed excluded. [T1104](calibration/verification.md#t1104-results).
 
 ## P854 — Check parent outputs across row counts
 

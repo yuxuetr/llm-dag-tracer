@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P781–P785](#p781p785-design-and-acceptance) — **0/5 tasks complete** (T1032–T1036).
+
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
 [P775–P779](#p775p779-design-and-acceptance) — **5/5 tasks complete** (T1026–T1030).
@@ -7863,3 +7865,52 @@ than the prefix. Leave the public protocol and limits unchanged.
 **Progress** — **1/1 engine tasks complete** (T1031). **P0**
 
 - [x] **T1031** *(DONE)* T1030. Recover the masked cases at seeds 954 and 985. Reject the valid near tie at seed 866, malformed IDs on padding and mismatched masks. Recheck the paired sample and affected paths in both environments. — Both masked cases recovered. One valid ambiguity remains in 480 paired requests. Passed IDs cover all 7,260 cases per build. [T1031](calibration/verification.md#t1031-results).
+
+
+## P781–P785 design and acceptance
+
+Follow the [T1031 priorities](calibration/verification.md#priorities-after-t1031).
+At `7f97afc` both offline builds reproduce the 58 FP32 gates of
+the pinned V3.2 constructor. Graph preparation casts their weights
+to BF16 and preserves FP32 correction and rotary buffers. Loading
+a synthetic state with `assign=True` can replace those dtypes.
+Check the actual named parameters and buffers on each side of
+that assignment. Keep the original FP64 reference, constructor,
+whole-model cast and prepared parameter cast distinct.
+
+Use the two-layer synthetic CPU fixture. Check live winners and
+six carried states even when an earlier decision changed. Exclude
+requests with ambiguous or changed valid selections from joint
+calibration. Freeze separate bounds before opening the holdout.
+Keep the 2048-key boundary observational. Leave production casting,
+public fields and checkpoint byte accounting unchanged.
+
+## P781 — Verify prepared gate precision
+
+**Progress** — **0/1 engine tasks complete** (T1032). **P0**
+
+- [ ] **T1032** *(TODO)* T1031. Check all 58 gates, folded representatives and three precision policies against the pinned meta model. Verify the synthetic state before and after assignment. Reject missing, retyped or mis-shaped gate and buffer evidence.
+
+## P782 — Isolate changed assignments
+
+**Progress** — **0/1 engine tasks complete** (T1033). **P0**
+
+- [ ] **T1033** *(TODO)* T1032. Replay the eight T1031 changes, valid ambiguity 866 and stable controls in full, chunks and two exports. Distinguish policy differences from FP64 disagreements on keys, groups and experts. Reject state and dispatch faults.
+
+## P783 — Calibrate the parameter cast
+
+**Progress** — **0/1 engine tasks complete** (T1034). **P1**
+
+- [ ] **T1034** *(TODO)* T1033. Use T946 on seeds 1029–1032 for the parameter-only three-key path. Freeze both build maxima by dtype, path and role before testing 1033–1036. Record exclusions, missing evidence and bound failures independently of T1028.
+
+## P784 — Check routed eviction and handoff
+
+**Progress** — **0/1 engine tasks complete** (T1035). **P1**
+
+- [ ] **T1035** *(TODO)* T1034. Match the T1029 dense control with a routed second layer. Exercise actual native and exported tokens 2048 and 2049 from the same native prefix. Check physical ranks, group and expert assignments, dispatch, six states and isolated faults. Report coverage separately from short paths.
+
+## P785 — Reconcile and prioritize
+
+**Progress** — **0/1 engine tasks complete** (T1036). **P1**
+
+- [ ] **T1036** *(TODO)* T1035. Reconcile both offline collections and public and numerical baselines. Document the measured scope, unresolved gaps and next reproducible priorities.

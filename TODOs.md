@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P863–P867](#p863p867-design-and-acceptance) — **1/5 tasks complete** (T1114–T1118).
+[P863–P867](#p863p867-design-and-acceptance) — **2/5 tasks complete** (T1114–T1118).
 
 
 [P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
@@ -8838,9 +8838,9 @@ weights or opaque kernel costs. Preserve the public protocols.
 
 ## P864 — Verify the compact V3.2 parent
 
-**Progress** — **0/1 engine tasks complete** (T1115). **P0**
+**Progress** — **1/1 engine tasks complete** (T1115). **P0**
 
-- [ ] **T1115** *(TODO)* T1114. Check both correction buffers and all three kernels on each nine-expert bank. Verify ID remapping, slot factors, shared addition and replayed batch factors. Detect missing experts and corrupted dispatch.
+- [x] **T1115** *(DONE)* T1114. Check both correction buffers and all three kernels on each nine-expert bank. Verify ID remapping, slot factors, shared addition and replayed batch factors. Detect missing experts and corrupted dispatch. — Each build passed 12 checks. All 1,032,192 down elements in the 18 dispatches matched their isolated projections. Duplicate idle IDs now fail. [T1115](calibration/verification.md#t1115-results).
 
 ## P865 — Isolate projection rounding
 

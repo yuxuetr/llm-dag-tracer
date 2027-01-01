@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P838–P842](#p838p842-design-and-acceptance) — **4/5 tasks complete** (T1089–T1093).
+[P838–P842](#p838p842-design-and-acceptance) — **5/5 tasks complete** (T1089–T1093).
 
 
 [P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
@@ -8572,6 +8572,6 @@ Preserve public matrix grades and protocol boundaries.
 
 ## P842 — Reconcile verification coverage
 
-**Progress** — **0/1 engine tasks complete** (T1093). **P1**
+**Progress** — **1/1 engine tasks complete** (T1093). **P1**
 
-- [ ] **T1093** *(TODO)* T1092. Reconcile both complete Python collections, Rust, numerical archives, pinned configurations and native fields. Record remaining evidence gaps and prioritize the next reproducible discrepancies.
+- [x] **T1093** *(DONE)* T1092. Reconcile both complete Python collections, Rust, numerical archives, pinned configurations and native fields. Record remaining evidence gaps and prioritize the next reproducible discrepancies. — Each build passed 7,522 Python and 93 Rust tests. All replays matched. Full-width single-expert probes and eager updates exposed separate rounding effects. [T1093](calibration/verification.md#t1093-results).

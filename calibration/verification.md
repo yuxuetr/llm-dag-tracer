@@ -36265,3 +36265,110 @@ value from T1091 in the exported V2 down product preserved the
 complete output tensor. Exact comparison at the down product
 rejected the substitution. The grouped and eager paths were
 tested natively only.
+
+### T1093 results
+
+Repeat the [T1088 offline checks](#t1088-results) on Python
+3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and Transformers
+5.26.0 or 5.28.0.dev0 at clean source revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each run matched
+all 7,522 distinct passing Python IDs to the collection with
+generation enabled. This includes 75 gate and 20 new block
+tests. The two-rank Gloo case skipped inside the sandbox
+passed on loopback. Both builds passed Pyright on src and
+tests and all 93 offline Rust CLI tests. Ruff checked 127
+files. The 17 export assignment warnings, one legacy weight
+normalization warning and macOS SDK diagnostics remain.
+
+All 16 archived digests and 75 pinned configuration digests
+matched. The 74 T919 FP32 profiles, 336 T957 SDPA profiles
+and the T914 native reconstruction from saved graphs matched
+their archives byte for byte. The 69 native passes retain
+5,197 of 5,673 applicable fields. The open 476 include 414
+partial compute fields, 36 unknown opaque costs, 15 missing
+header checks, five unknown position limits, three index
+conflicts and three mismatches. V2 and Lite each have 83 of 91
+verified, six partial and two unknown. Across all 75 public
+releases 5,300 of 6,296 applicable fields are verified.
+No release is fully verified.
+
+#### Eager accumulation on the reduced blocks
+
+The eager reference in T1089 checks the result against FP64.
+To isolate how it gets there, use `sparse_case` under
+`torch.no_grad()` on one CPU thread and switch only the expert
+implementation to `eager`. Record each width-eight down
+linear result and the indices, update and cloned accumulator
+at each `index_add_`. Match the matrix to the ascending active
+expert ID and look up that ID in each destination token's six
+slots. Both builds visited every slot exactly once. Every
+accumulator agreed with adding the expert result times the
+FP32 slot weight after casting that product to the input dtype.
+
+Hold these eager down results fixed and compare four reductions.
+First sum the weighted products in FP32 and cast once. Next
+cast each product before summing in FP32. Then add the cast
+products sequentially in the input dtype in slot order.
+Finally use ascending expert order as in the observed eager
+updates. In these runs the second calculation also matched
+sequential FP32 addition of the cast products. The last
+calculation matched eager exactly.
+
+Each of the first three columns below counts changed routed
+elements between consecutive reductions. The last compares
+the full native blocks including the shared path and different
+down kernels. The denominators are 30,720 elements for V2
+and 12,288 for Lite. Counts can overlap.
+
+| Model | Cast terms | Add in input dtype | Change order | Eager vs batched final |
+| --- | ---: | ---: | ---: | ---: |
+| V2 FP16 | 11,773 | 14,306 | 13,704 | 11,487 |
+| V2 BF16 | 11,675 | 14,281 | 13,674 | 11,387 |
+| Lite FP16 | 4,802 | 5,827 | 5,754 | 1,498 |
+| Lite BF16 | 4,726 | 5,748 | 5,339 | 1,527 |
+
+Lite BF16 had identical down results before weighting.
+On V2 BF16 the maximum absolute routed error against summing
+the same FP32 products in FP64 went from 0.01161 with one
+cast to 0.03826 in eager order. These observations do not
+imply a different expert selection or a defect in the kernels.
+
+#### Original projection widths on one repeated expert
+
+The width-eight tests cannot exercise the published reduction
+dimensions. In a separate probe take the lowest expert ID
+selected twice by T1089. V2 selected expert 43 on rows 0 and 5,
+Lite expert 4 on rows 1 and 4. Keep those inputs and FP32
+multipliers. Instantiate `DeepseekV2Experts` on a fresh copy
+of the original configuration with `n_routed_experts` and
+`num_experts_per_tok` set to one. Map just the selected ID
+to zero for the two rows and retain its original weight per
+row. Initialize the two matrices in parameter order as in
+T1088 with seed 797 plus the original ID, then cast. Repeat
+in FP16 and BF16. Compute the two-row MLP independently in
+FP64 on rounded operands, including the routing multiplier.
+
+| Model | Expert width | Parameters | FP16 differences | BF16 differences |
+| --- | ---: | ---: | ---: | ---: |
+| V2 | 1,536 | 23,592,960 | 598 / 10,240 | 12 / 10,240 |
+| Lite | 1,408 | 8,650,752 | 178 / 4,096 | 0 / 4,096 |
+
+The parameter count is three times hidden size times expert
+width. Differences compare grouped with batched outputs.
+Both builds gave these counts. Maximum absolute error over
+the three implementations against FP64 was below 0.00050
+in FP16 and 0.00487 in BF16. This probe covers one synthetic
+expert per model. It excludes the rest of the bank, cross-slot
+reduction and shared MLP.
+
+#### Priorities after T1093
+
+1. Turn the published-width probe into a regression. Bind the
+   original IDs, rows and multipliers before remapping. Reject
+   a swapped row, a missing occurrence or a unit weight.
+2. Check every native eager update and the accumulator on the
+   reduced blocks. Use the repeated experts to catch omission,
+   duplication and slot transposition.
+3. Isolate product casting, accumulation precision and order
+   with fixed products, including Lite BF16 as the control.
+   Keep CPU-specific difference counts in the calibration record.

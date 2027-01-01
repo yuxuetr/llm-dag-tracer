@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P853–P857](#p853p857-design-and-acceptance) — **4/5 tasks complete** (T1104–T1108).
+[P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
 
 
 [P848–P852](#p848p852-design-and-acceptance) — **5/5 tasks complete** (T1099–T1103).
@@ -8743,6 +8743,6 @@ Avoid new runtime options, protocol changes and field promotions.
 
 ## P857 — Reconcile verification results
 
-**Progress** — **0/1 engine tasks complete** (T1108). **P1**
+**Progress** — **1/1 engine tasks complete** (T1108). **P1**
 
-- [ ] **T1108** *(TODO)* T1107. Reconcile both complete test collections, native fields, pinned configuration digests and numerical archives. Identify the next checks using measured gaps.
+- [x] **T1108** *(DONE)* T1107. Reconcile both complete test collections, native fields, pinned configuration digests and numerical archives. Identify the next checks using measured gaps. — Each build passed 7,582 Python and 93 Rust tests. The native rebuild and 410 profiles matched. Rounding the V3.2 bias changed three BF16 expert sets in 1,536 synthetic rows. [T1108](calibration/verification.md#t1108-results).

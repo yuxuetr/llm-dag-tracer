@@ -37446,3 +37446,130 @@ channels per kernel.
 For these inputs all parent differences were accounted for
 by the changed gate factors. The regression does not require
 the same count of rounded differences on another CPU.
+
+### T1118 results
+
+Reconcile the offline test IDs as in [T1113](#t1113-results).
+Use Python 3.12.9, PyTorch 2.15.0, diffusers 0.43.0 and
+Transformers 5.26.0 or 5.28.0.dev0 at clean commit
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+In each environment 7,655 distinct Python passes matched
+the 7,655 collected IDs, including the Gloo test repeated
+on loopback after the sandbox skip. The increase of 21 is
+entirely in expert tests (131). The full gate suite still
+has 97 tests. Each build passed 93 Rust tests with the CLI
+and Pyright on src and tests. Ruff checked 127 files. The
+17 reviewed tensor assignment warnings, one legacy weight
+normalization warning and xcrun SDK diagnostics remain.
+
+All 75 pinned configuration digests and 16 archive digests
+matched. Rebuilding from the saved graphs reproduced T914
+byte for byte. Replaying the 74 FP32 and 336 SDPA profiles
+reproduced T919 and T957 in each environment. Across 69
+native passes, 5,197 of 5,673 applicable fields are verified.
+The remaining 476 include 414 partial compute fields, 36
+unknown kernel costs, 15 fields without headers, five absent
+position limits, three conflicting index totals and three
+mismatches. V3, R1 and V3.2 each retain 82 of 91 verified
+fields. Across the 75 public releases, 5,300 of 6,296
+applicable fields are verified. Six lack a native pass and
+none has every applicable field verified.
+
+#### Expert scale ownership
+
+[T809](#t809-results) checks a two-dimensional FP8 conversion.
+A routed bank also has a leading expert axis. On both builds,
+the official reverse converter accepted a single expert's
+scale grid for two experts. It also accepted a single column
+of scales for two tile columns. Both outputs retained the
+expected shape. The converter can infer a different tile
+width from the grid, so downstream checks need to compare
+against the declared block size independently.
+
+Use the pinned V3.2 `quantization_config` as `raw` and the
+imports from [T805](#t805-results). Repeat the conversion
+with each grid shown below. These are synthetic calls to
+the CPU conversion operations, with no checkpoint tensors,
+dynamic activation quantization or accelerated FP8 execution.
+
+```python
+cfg = FineGrainedFP8Config.from_dict(raw)
+ops = FineGrainedFP8HfQuantizer(cfg, pre_quantized=False).get_quantize_ops()
+tiles = torch.tensor([[[3.0, -9.0], [7.0, 7.5]], [[12.0, -9.0], [3.5, 0.0]]])
+x = tiles.repeat_interleave(128, 1).repeat_interleave(128, 2)
+out = ops.convert({"down_proj": x})
+s = out["down_proj_scale_inv"]
+swapped = s.view(torch.uint8).flip(0).view(s.dtype)
+for grid in (s, s.float(), s.view(torch.uint8), s[:1], s[..., :1], swapped):
+  inputs = dict(out, down_proj_scale_inv=grid)
+  y = ops.reverse_op.convert(inputs)["down_proj"][0]
+  print(y.dtype, y.shape, int((x != y.float()).sum()))
+```
+
+| Scale grid | Restored dtype | Different elements / 131,072 |
+| --- | --- | ---: |
+| Original UE8M0 | BF16 | 0 |
+| Same values as FP32 | FP32 | 0 |
+| Same exponent bytes as uint8 | BF16 | 0 |
+| First expert only | BF16 | 32,768 |
+| First column only | BF16 | 32,768 |
+| Exchanged experts | BF16 | 81,920 |
+
+Removing the scale entry entirely left the E4M3 tensor
+unchanged. A successful return alone therefore cannot
+establish that dequantization occurred. Equal reconstructed
+values on these constant tiles cannot establish which
+values the published FP32 scale tensors contain.
+
+#### Original-width conversion trial
+
+Repeat with T1114 expert 208 and the original seed 792
+row 83, local ID zero and unit FP32 multiplier. For each
+BF16 parameter, pass its original name and tensor to
+`ops.convert`. Independently check each 128 × 128 block's
+inverse scale against the smallest power of two at least
+as large as its absolute maximum divided by 448. All
+blocks here were nonzero. Multiply each E4M3 element
+by that block's scale in FP32. Both the UE8M0 and FP32
+scale paths matched this reconstruction exactly.
+
+| Parameter | Scale grid | Changed from BF16 | Changed by rotating scale columns | Changed by keeping only column zero |
+| --- | --- | ---: | ---: | ---: |
+| gate_up_proj | 1 × 32 × 56 | 27,521,248 | 2,621,423 | 2,146,288 |
+| down_proj | 1 × 56 × 16 | 13,762,429 | 294,906 | 147,452 |
+
+The final two columns compare against normal reconstruction.
+Rotate the FP32 scale grid by one column on its last axis.
+Replacing only the packed matrix by the reconstructed BF16
+matrix changed 6,839 of 7,168 batched output channels.
+Replacing both matrices changed 6,872. The maximum absolute
+difference from the original BF16 result was 0.12109375
+after both changes. Against FP64 on the reconstructed
+operands the maximum error was 0.011735.
+
+Both builds matched. With both reconstructed matrices,
+batched, grouped and eager had identical packed and activated
+inputs. Down channel 2,053 was 0.006988525390625 for batched
+and 0.00701904296875 for grouped and eager. All other channels
+matched. The FP64 dot on the observed BF16 inputs was
+0.007003832724876702. Its BF16 midpoint was 0.0070037841796875.
+Summing the 2,048 products in FP32 in index order reached
+0.007003813982009888. Summing even and odd terms separately
+and adding those sums reached 0.007003754377365112. These
+orders reproduce the two sides of the boundary without
+inferring either implementation's internal order.
+
+#### Priorities after T1118
+
+1. Require complete expert axes and the declared 128 × 128
+   scale grid before comparing synthetic E4M3 reconstructions.
+   Exercise missing scales, broadcast, column loss and swapped
+   grids. Distinguish stored FP32 values from UE8M0 exponents.
+2. Regress packed and down conversion separately for expert
+   208. Check the observed channel 2,053 boundary and replay
+   both endpoints through the parent with fixed gate factors.
+3. Compare separately converted experts with the same experts
+   stacked before conversion. Check the packed gate/up split,
+   original IDs and idle slots before extending to the full
+   compact bank. Keep released weights and unmeasured kernel
+   costs outside all three synthetic checks.

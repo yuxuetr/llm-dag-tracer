@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P792–P796](#p792p796-design-and-acceptance) — **1/5 tasks complete** (T1043–T1047).
+[P792–P796](#p792p796-design-and-acceptance) — **2/5 tasks complete** (T1043–T1047).
 
 
 [P787–P791](#p787p791-design-and-acceptance) — **5/5 tasks complete** (T1038–T1042).
@@ -8020,9 +8020,9 @@ production casts, public evidence grades or protocol changes.
 
 ## P793 — Inspect early dispatch
 
-**Progress** — **0/1 engine tasks complete** (T1044). **P0**
+**Progress** — **1/1 engine tasks complete** (T1044). **P0**
 
-- [ ] **T1044** *(TODO)* T1043. Separate layer-zero dispatch from the second index selection and attention. Verify projection, rankings, both batched products, reduction, shared branch and residual. Inject missing, repeated and incorrect observations.
+- [x] **T1044** *(DONE)* T1043. Separate layer-zero dispatch from the second index selection and attention. Verify projection, rankings, both batched products, reduction, shared branch and residual. Inject missing, repeated and incorrect observations. — Five cases passed per build. All 25 early observation faults failed at the expected checks. [T1044](calibration/verification.md#t1044-results).
 
 ## P794 — Follow early routing through decode
 

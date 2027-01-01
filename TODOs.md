@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P808–P812](#p808p812-design-and-acceptance) — **2/5 tasks complete** (T1059–T1063).
+[P808–P812](#p808p812-design-and-acceptance) — **3/5 tasks complete** (T1059–T1063).
 
 
 [P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
@@ -8217,9 +8217,9 @@ archive comparisons disagree.
 
 ## P810 — Isolate a stored index key
 
-**Progress** — **0/1 engine tasks complete** (T1061). **P0**
+**Progress** — **1/1 engine tasks complete** (T1061). **P0**
 
-- [ ] **T1061** *(TODO)* T1060. Edit one of three early-MoE prefix slots per run. Check the six states, one changed score and the resulting native attention support.
+- [x] **T1061** *(DONE)* T1060. Edit one of three early-MoE prefix slots per run. Check the six states, one changed score and the resulting native attention support. — Both builds matched the expected evictions for 12 edits. Each altered only one score and one stored key. [T1061](calibration/verification.md#t1061-results).
 
 ## P811 — Replay the same intervention through export
 

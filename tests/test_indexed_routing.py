@@ -925,14 +925,14 @@ def test_joint_policy_missing_after_change(pinned_yarn, monkeypatch):
     native_request(inputs, CHUNKS)
 
 
-def released_decoder(pinned, dtype, policy):
+def released_decoder(pinned, dtype, policy, *, seed=789):
   case = "mla_routed_index_yarn_wide"
   assert a.config(case).index_topk == pinned.index_topk == 2048
   if policy == "parameters":
-    inputs = prepared_inputs(pinned, 789, dtype, case=case)
+    inputs = prepared_inputs(pinned, seed, dtype, case=case)
   else:
     assert policy in ("whole", "constructor")
-    inputs = routed_inputs(pinned, 789, dtype, policy == "whole", case=case)
+    inputs = routed_inputs(pinned, seed, dtype, policy == "whole", case=case)
   model, weights, _, grid, _, _ = inputs
   return case, model, weights, grid
 
@@ -1010,35 +1010,156 @@ def test_joint_released_history_fault(pinned_yarn):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_warmup_faults(pinned_yarn, monkeypatch):
+  _, model, _, _ = released_decoder(pinned_yarn, torch.bfloat16, "parameters")
+  observe = indexed.observe_index
+
+  @contextmanager
+  def broken(model):
+    with observe(model) as (scores, columns):
+      yield scores, columns
+    if scores[0].size(-1) == 128:
+      if fault == "columns":
+        columns[1][0, 0, -1] = columns[1][0, 0, 0]
+      elif fault == "scores":
+        scores[1][0, 0, -1] = 1.0
+      else:
+        columns.pop()
+
+  with monkeypatch.context() as patch:
+    patch.setattr(indexed, "observe_index", broken)
+    for fault in ("columns", "scores", "missing"):
+      with pytest.raises(ValueError, match=f"history.128.*{fault}"):
+        indexed.released_history(model)
+
+  def corrupt(_, args, out):
+    out.attentions[1][0, 0, 0, -1] = torch.nan
+
+  with model.register_forward_hook(corrupt), pytest.raises(ValueError, match="history.64.*support"):
+    indexed.released_history(model)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize(
-  "dtype,policy,groups,experts",
+  "seed,dtype,policy,groups,experts",
   [
     (
+      789,
       torch.bfloat16,
       "constructor",
       [278, 713, 1694, 2036],
       [87, 229, 278, 399, 486, 713, 819, 1257, 1260, 1274, 1694, 2036],
     ),
     (
+      789,
       torch.bfloat16,
       "parameters",
       [713, 1694],
       [87, 229, 399, 486, 713, 819, 1257, 1260, 1274, 1465, 1694],
     ),
     (
+      789,
       torch.bfloat16,
       "whole",
       [186, 278, 713],
       [87, 186, 229, 278, 399, 486, 540, 713, 793, 819, 908, 1257, 1260, 1274, 1292, 1378, 1465],
     ),
-    (torch.float16, "constructor", None, None),
-    (torch.float16, "parameters", [513], [513, 908, 937, 1274]),
-    (torch.float16, "whole", [], [908, 937, 1274]),
+    (789, torch.float16, "constructor", None, None),
+    (789, torch.float16, "parameters", [513], [513, 908, 937, 1274]),
+    (789, torch.float16, "whole", [], [908, 937, 1274]),
+    (
+      790,
+      torch.bfloat16,
+      "constructor",
+      [212, 929, 1090, 1152, 1862, 2017],
+      [197, 212, 273, 306, 371, 698, 929, 1080, 1090, 1115, 1152, 1764, 1862, 2017],
+    ),
+    (
+      790,
+      torch.bfloat16,
+      "parameters",
+      [444, 929, 1090, 1152, 1862, 2017],
+      [
+        102,
+        197,
+        273,
+        306,
+        371,
+        444,
+        698,
+        895,
+        929,
+        1048,
+        1080,
+        1090,
+        1115,
+        1152,
+        1764,
+        1773,
+        1862,
+        2017,
+      ],
+    ),
+    (
+      790,
+      torch.bfloat16,
+      "whole",
+      [36, 929, 1152, 1862, 2017],
+      [
+        36,
+        102,
+        197,
+        230,
+        273,
+        371,
+        698,
+        929,
+        982,
+        1048,
+        1080,
+        1115,
+        1152,
+        1281,
+        1761,
+        1764,
+        1773,
+        1862,
+        2017,
+      ],
+    ),
+    (790, torch.float16, "constructor", [1361], [1361]),
+    (790, torch.float16, "parameters", [1361], [1361]),
+    (790, torch.float16, "whole", [1361, 1862], [1361, 1773, 1862]),
+    (
+      791,
+      torch.bfloat16,
+      "constructor",
+      [90, 780, 962, 1620],
+      [90, 780, 962, 1179, 1229, 1383, 1620, 1756],
+    ),
+    (
+      791,
+      torch.bfloat16,
+      "parameters",
+      [90, 230, 780, 962, 1620],
+      [90, 215, 230, 780, 962, 1154, 1179, 1369, 1383, 1620, 1756],
+    ),
+    (
+      791,
+      torch.bfloat16,
+      "whole",
+      [90, 230, 825, 1620],
+      [90, 215, 230, 825, 1154, 1179, 1369, 1383, 1440, 1620, 1756],
+    ),
+    (791, torch.float16, "constructor", [], [1383, 1756]),
+    (791, torch.float16, "parameters", [], [1383, 1756]),
+    (791, torch.float16, "whole", [], [1383, 1756]),
   ],
 )
 @torch.no_grad()
-def test_joint_warmup(pinned_yarn, dtype, policy, groups, experts, monkeypatch):
-  _, model, weights, grid = released_decoder(pinned_yarn, dtype, policy)
+def test_joint_warmup(pinned_yarn, seed, dtype, policy, groups, experts, monkeypatch):
+  _, model, weights, grid = released_decoder(pinned_yarn, dtype, policy, seed=seed)
   chunks = []
 
   @contextmanager
@@ -1051,11 +1172,11 @@ def test_joint_warmup(pinned_yarn, dtype, policy, groups, experts, monkeypatch):
   if experts is None:
     # The chunk starts at 768. Its first ambiguous expert is query 768 + 51.
     with pytest.raises(ValueError, match=r"ambiguous warm\.832\.expert cutoff at \[51\]"):
-      indexed.released_history(model, observe=observe)
+      indexed.released_history(model, observe=observe, seed=seed)
     assert len(chunks) == 12
     return
 
-  ids, pos, mask, _, _ = indexed.released_history(model, observe=observe)
+  ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
   assert len(chunks) == 32 and mask.all()
   # Capture the independent full-prefix terms before reference slices the last query.
   mixture = a.mixture

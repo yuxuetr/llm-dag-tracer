@@ -34017,3 +34017,37 @@ physical slot changed logits. In particular the next token in
 1020 did not select column 8. Padded queries are excluded. These
 are full native synthetic diagnostics, separate from live ranking
 checks and ineligible for numerical calibration.
+
+### T1040 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_warmup or joint_released_history_fault'`
+with the same [T946 builds](#t946-results). All 20 cases pass.
+The previous warm-up accepted an invalid column at end 128.
+Now each chunk requires two FP32 score arrays, causal finite
+entries, negative infinity outside the prefix, exact physical
+columns with unused slots set to -1, and finite nonnegative
+probabilities of the expected dtype. All four heads must attend
+to precisely the causal prefix. Duplicated columns, a finite
+future score, a missing array and a masked NaN all fail. This
+checks support before eviction, without a bound on score error.
+
+Use each seed for initialization and a separate token generator.
+Compare the live router over 32 native chunks against the original
+unsliced FP64 terms as in [T1037](#t1037-results). Lock the exact
+zero-based positions. Each cell below reports group differences
+followed by expert differences over 2,047 positions per build.
+
+| Seed | Input | Constructor | Parameter cast | Whole cast |
+| --- | --- | --- | --- | --- |
+| 790 | BF16 | 6 / 14 | 6 / 18 | 5 / 19 |
+| 790 | FP16 | 1 / 1 | 1 / 1 | 2 / 3 |
+| 791 | BF16 | 4 / 8 | 5 / 11 | 4 / 11 |
+| 791 | FP16 | 0 / 2 | 0 / 2 | 0 / 2 |
+
+The 12 added prefixes completed with 34 group and 92 expert
+differences over 24,564 positions. Including 789 gives 17 complete
+prefixes out of 18, with 44 group and 139 expert differences over
+34,799 positions. A position can count in both columns. The 789
+FP16 constructor remains excluded at query 819. Every completed
+prefix differed from FP64 at least once. No whole request qualifies
+for a matched-path precision bound.

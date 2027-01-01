@@ -64,6 +64,10 @@ def check_selection(name, actual, selected, scores, visible, budget):
   if actual is None or selected is None:
     raise ValueError(f"{name}: missing selection")
   check_scores(name, actual, scores)
+  check_columns(name, selected, visible, budget)
+
+
+def check_columns(name, selected, visible, budget):
   expected = torch.arange(visible.size(-1)).expand_as(visible).masked_fill(~visible, -1)
   expected = expected.sort(descending=True).values
   expected = torch.nn.functional.pad(expected, (0, budget - expected.size(-1)), value=-1)
@@ -467,8 +471,8 @@ def released_prefix(pinned_yarn, monkeypatch, dtype=torch.float32, cast=False):
   return model, weights, ids, pos, mask, grid, cache, history
 
 
-def released_history(model, *, observe=None):
-  ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(789))
+def released_history(model, *, observe=None, seed=789):
+  ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(seed))
   pos = torch.arange(163840 - 2049, 163840)[None]
   mask = torch.ones_like(ids)
   cache = IndexedCache(model.config)
@@ -477,19 +481,46 @@ def released_history(model, *, observe=None):
   for start in range(0, 2047, 64):
     end = min(start + 64, 2047)
     tokens = ids[:, start:end]
-    with observe(end, tokens, mask[:, start:end].bool()) if observe else nullcontext():
+    with (
+      observe_index(model) as (scores, columns),
+      observe(end, tokens, mask[:, start:end].bool()) if observe else nullcontext(),
+    ):
       out = model(
         tokens,
         cache=cache,
         attention_mask=mask[:, :end],
         position_ids=pos[:, start:end],
         use_cache=True,
+        output_attentions=True,
       )
     assert out.cache is cache
     states = read_states(cache)
-    cache.check_chunk(f"history.{end}", history, states, end - start, 2)
-    # check_chunk observes the MLA K/V path. The indexer appends independently.
+    stage = f"history.{end}"
+    cache.check_chunk(stage, history, states, end - start, 2)
+    # Before eviction all physical columns through the current query must be visible.
+    if len(scores) != 2 or len(columns) != 2 or out.attentions is None or len(out.attentions) != 2:
+      raise ValueError(f"{stage}: missing index observations")
+    visible = torch.arange(end) <= torch.arange(start, end)[None, :, None]
     for i in (0, 1):
+      field = f"{stage}.indexer_{i}"
+      actual, probability = scores[i], out.attentions[i]
+      if actual is None or columns[i] is None or probability is None:
+        raise ValueError(f"{field}: missing index observations")
+      if (
+        actual.dtype != torch.float32
+        or actual.shape != visible.shape
+        or not actual[visible].isfinite().all()
+        or not actual[~visible].isneginf().all()
+      ):
+        raise NumericalConflict(f"{field}.scores")
+      check_columns(field, columns[i], visible, model.config.index_topk)
+      if (
+        probability.dtype != model.dtype
+        or not probability.isfinite().all()
+        or (probability < 0).any()
+        or not torch.equal(probability > 0, visible[:, None].expand(-1, 4, -1, -1))
+      ):
+        raise NumericalConflict(f"{field}.support")
       name = f"indexer_{i}"
       keys = states[name]
       if keys.shape != (1, end, 128) or keys.dtype != model.dtype:

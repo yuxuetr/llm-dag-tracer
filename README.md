@@ -1992,10 +1992,24 @@ actual router weight and correction bias precision. In the
 [three-key holdout](calibration/verification.md#t1028-results),
 eight of 12 requests matched FP64 key sets, groups and experts
 throughout. Their 1,072 measurements passed the frozen limits.
-Four BF16 requests changed selections. A separate
-[2048-key check](calibration/verification.md#t1029-results)
-uses dense MLPs and one seed. It checks the first eviction
-without applying the three-key limits.
+Four BF16 requests changed selections.
+
+The [prepared parameter cast](calibration/verification.md#t1032-results)
+rounds the gate weights while keeping the FP32 correction and
+rotary buffers. This differs from the native constructor and the
+whole-model cast. In its [separate three-key holdout](calibration/verification.md#t1034-results),
+seven of eight requests matched throughout. Their 938 measurements
+passed the frozen limits. The other request changed experts.
+
+The [dense](calibration/verification.md#t1029-results) and
+[routed](calibration/verification.md#t1035-results) controls share
+all parameters outside the second MLP. With 2048 keys, both
+layers retained every key at token 2048 and dropped columns 1712
+and 1586 respectively at token 2049. The routed checks matched
+FP64 groups and experts at both steps across six precision settings.
+The [2047-token warm-up](calibration/verification.md#t1036-results)
+had earlier expert differences. These single-seed observations
+carry no three-key limits.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

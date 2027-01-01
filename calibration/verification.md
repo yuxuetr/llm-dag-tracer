@@ -33850,3 +33850,69 @@ each point. Both builds agreed, rounded to seven decimal places.
 | --- | ---: | ---: | ---: | ---: |
 | BF16 | 0.0018946 | 0.0021312 | 0.0020038 | 0.0020038 |
 | FP16 | 0.0002467 | 0.0002327 | 0.0002350 | 0.0002350 |
+
+### T1036 results
+
+Repeat [T1030](#t1030-results) on both offline
+[T946 builds](#t946-results). The source checkout remained clean
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Both suites
+matched all 7,323 unique collected Python IDs including generation.
+Rerun the sandbox skip on two local Gloo ranks. The 2,070 attention
+tests ran during development, with the 226 adjacent routing cases
+repeated after the shared changes. All 602 YaRN and indexed tests
+ran after the history fix. Both builds passed 93 Rust tests with
+CLI enabled and full Pyright. Ruff checked formatting and lint on
+125 files. The reviewed warnings remain 17 export assignments and
+one legacy weight normalization. Cargo still reports xcrun SDK
+diagnostics.
+
+All 16 saved digests matched. Replays of the T919 FP32 and T957
+SDPA baselines matched byte for byte on 74 and 336 requests
+respectively. They exclude the new routed fixtures. Both offline
+T914 native rebuilds using archived graphs also matched. All 75
+configuration digests matched, 69 resolved natively and six lack a
+passing native case. The 69 retain 5,197 verified fields out of
+5,673 applicable. The 75 retain 5,300 out of 6,296. No model passes
+every applicable field.
+
+The 476 native gaps still include 414 partial arithmetic fields,
+36 opaque costs with top-k, 15 unknowns from three unavailable
+header sets, five missing position limits, three index-size
+conflicts, two RWKV logits mismatches and one SmolLM dtype mismatch.
+No checkpoint download or remote model code was needed.
+
+#### Earlier decisions on the T1035 prefix
+
+In the 32 chunks of `released_history` capture the final gate's
+third output sorted by expert ID. Concatenate along time and
+compare to the first 2,047 sorted expert sets computed by
+`mixture` inside the token-2048 FP64 reference before slicing.
+All four boundary references agreed on those sets. Repeat with
+`native_route` per chunk to check the live ranks and dispatch.
+
+| Input | Policy | Different expert sets emitted | Different groups in strict replay |
+| --- | --- | ---: | ---: |
+| BF16 | Constructor | 12 | 4 |
+| BF16 | Parameter cast | 11 | 2 |
+| BF16 | Whole cast | 17 | 3 |
+| FP16 | Constructor | 5 | Ambiguous |
+| FP16 | Parameter cast | 4 | 1 |
+| FP16 | Whole cast | 3 | 0 |
+
+The denominator is 2,047 tokens per setting. Only five settings
+completed strict dispatch checks. Sorting the corrected candidate
+scores exposed a single valid expert gap below 1e-6 at zero-based
+query 819. The FP16 constructor gap was 4.76837158203125e-7.
+The FP16 parameter cast measured 1.4901161193847656e-6 there.
+Keep emitted IDs separate from admitted decisions. The last MLP
+runs after both attention cache writes in this two-layer fixture.
+Its earlier assignments can change without changing those caches.
+
+#### Priorities after T1036
+
+1. Lock the five strict prefix comparisons and the valid ambiguity
+   at query 819. Require complete chunk coverage and identify the
+   affected token. Preserve the two boundary checks independently.
+2. Test how an earlier routed layer changes downstream attention
+   states before considering a full-request precision limit.
+   A final routed layer alone cannot establish this.

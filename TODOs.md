@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P833–P837](#p833p837-design-and-acceptance) — **0/5 tasks complete** (T1084–T1088).
+[P833–P837](#p833p837-design-and-acceptance) — **1/5 tasks complete** (T1084–T1088).
 
 
 [P828–P832](#p828p832-design-and-acceptance) — **5/5 tasks complete** (T1079–T1083).
@@ -8487,9 +8487,9 @@ Keep public grades, schemas and downstream consumers unchanged.
 
 ## P833 — Verify full V2 and V2-Lite routing
 
-**Progress** — **0/1 engine tasks complete** (T1084). **P0**
+**Progress** — **1/1 engine tasks complete** (T1084). **P0**
 
-- [ ] **T1084** *(TODO)* T1083. Bind both pinned declarations to the effective configuration and official router. Check stable seed 793 at three precisions against FP64. Reject missing rankings, incorrect scores, masks, IDs and renormalized weights.
+- [x] **T1084** *(DONE)* T1083. Bind both pinned declarations to the effective configuration and official router. Check stable seed 793 at three precisions against FP64. Reject missing rankings, incorrect scores, masks, IDs and renormalized weights. — Both builds passed all 34 gate tests. Seed 793 had no ambiguous rows. BF16 changed four V2 and two Lite expert sets. [T1084](calibration/verification.md#t1084-results).
 
 ## P834 — Replay both exported gates
 

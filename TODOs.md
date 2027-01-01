@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P808–P812](#p808p812-design-and-acceptance) — **0/5 tasks complete** (T1059–T1063).
+
+
 [P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
 
 
@@ -8175,3 +8178,57 @@ forced decisions separately from observed ones on both builds.
 **Progress** — **1/1 engine tasks complete** (T1058). **P1**
 
 - [x] **T1058** *(DONE)* T1057. Run both suites and archive comparisons. Recount public fields, distinguish synthetic findings and record reproducible next checks. — Both builds passed 7,397 Python and 93 Rust tests. The archived results matched. Native substitutions exposed a past-key interaction in both dtypes. [T1058](calibration/verification.md#t1058-results).
+
+
+## P808–P812 design and acceptance
+
+The [T1058 probes](calibration/verification.md#priorities-after-t1058)
+show that the second V3.2 indexer can change all 2,049 scores
+without changing the excluded column. The FP64 tests do not
+observe the actual rounded operands. Extend the existing CPU
+routing checks at seed 789 with the 2,048-key budget, casting
+parameters to BF16 or FP16. Observe both the locked matmul and
+the source einsum. Independently check 64 heads of width 128
+and the FP32 reduction. Require negative controls for missing
+observations, a non-boundary fault and incorrect cache reads.
+
+Keep the two MLP orders and unmodified controls separate. Compare
+each intervention against its own path. On the early receiver
+replace the final-order query alone or with the head weights,
+then replace one stored key. Expect 1423 alone to move the first
+cutoff to 1586. With both projections, 1586 also suffices.
+Use 1963 as a negative control. Check that only the intended
+slot and score change, including cases with identical support.
+Preserve the BF16 overlap, thresholds, public evidence grades,
+protocol and production code. Reassess if untouched runs or
+archive comparisons disagree.
+
+## P808 — Validate live per-head arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T1059). **P0**
+
+- [ ] **T1059** *(TODO)* T1058. Capture both score operators. Recompute the per-head terms and weighted sum from rounded operands. Reject damaged or missing evidence away from the cutoff.
+
+## P809 — Separate live projection inputs
+
+**Progress** — **0/1 engine tasks complete** (T1060). **P0**
+
+- [ ] **T1060** *(TODO)* T1059. Swap the query, head weights and current key in both directions. Verify the receiver, score deltas, selected columns and actual reads.
+
+## P810 — Isolate a stored index key
+
+**Progress** — **0/1 engine tasks complete** (T1061). **P0**
+
+- [ ] **T1061** *(TODO)* T1060. Edit one of three early-MoE prefix slots per run. Check the six states, one changed score and the resulting native attention support.
+
+## P811 — Replay the same intervention through export
+
+**Progress** — **0/1 engine tasks complete** (T1062). **P0**
+
+- [ ] **T1062** *(TODO)* T1061. Use the actual exported projection operators and past_indexer_1 port. Check untouched and forced executions, retained state, selection and SDPA support.
+
+## P812 — Reconcile offline evidence
+
+**Progress** — **0/1 engine tasks complete** (T1063). **P1**
+
+- [ ] **T1063** *(TODO)* T1062. Run both suites and archive comparisons. Recount release fields, document the limits of synthetic findings and prioritize reproducible gaps.

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P775–P779](#p775p779-design-and-acceptance) — **0/5 tasks complete** (T1026–T1030).
+
 [P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
 
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
@@ -7797,3 +7799,50 @@ interfaces and public field counts independent of this work.
 **Progress** — **1/1 engine tasks complete** (T1025). **P1**
 
 - [x] **T1025** *(DONE)* T1024. Reconcile both offline test collections and numerical and public baselines. Record the measured scope, unresolved limits and next reproducible gap. — Both builds passed 7,158 Python and 93 Rust tests. The three baselines matched. Five exploratory requests changed expert assignments. [T1025](calibration/verification.md#t1025-results).
+
+
+## P775–P779 design and acceptance
+
+Follow the [T1025 priorities](calibration/verification.md#priorities-after-t1025).
+On both T946 builds at `c327d53`, seed 795 reproduces an
+`export.9.group_inputs_1` conflict on both low-precision constructors,
+even where BF16 exported and FP64 expert IDs agree. The observer
+rounds a preserved FP32 correction bias. The full-model cast really
+does round this buffer. Check actual gate weight, bias and grid
+separately. Use the two-layer synthetic V3.2 decoder offline.
+
+Check physical key support and live dispatch before comparing with
+the original parameters in FP64. An invalid rank is an error even
+on a request whose selections changed. Keep ambiguous and changed
+requests out of joint calibration, including changes before export.
+Preserve FP32 checks, T1022 limits and public field accounting.
+
+## P775 — Locate native routing changes
+
+**Progress** — **0/1 engine tasks complete** (T1026). **P0**
+
+- [ ] **T1026** *(TODO)* T1025. Replay seeds 789–800 in full and five chunks for both low dtypes and grid paths. Verify actual group and expert rankings, normalized weights and dispatch. Locate changes against FP64 per valid query. Reject missing or inconsistent observations.
+
+## P776 — Check exported low-precision dispatch
+
+**Progress** — **0/1 engine tasks complete** (T1027). **P0**
+
+- [ ] **T1027** *(TODO)* T1026. Fix the correction bias check and validate two exported decode steps with six carried states. Include all five changed native requests and stable controls. Detect isolated rank, precision, dispatch and handoff faults even after a changed decision.
+
+## P777 — Calibrate and challenge the joint path
+
+**Progress** — **0/1 engine tasks complete** (T1028). **P1**
+
+- [ ] **T1028** *(TODO)* T1027. Freeze separate joint limits by T946 on seeds 807–809 before running 810–812. Require matching keys, groups and experts across the request. Report excluded requests and missing or excessive measurements. Keep dense limits unchanged.
+
+## P778 — Verify the two released-budget exports
+
+**Progress** — **0/1 engine tasks complete** (T1029). **P1**
+
+- [ ] **T1029** *(TODO)* T1028. Carry 2047 native tokens into exported tokens 2048 and 2049 on seed 789. Check BF16 and FP16 on both grid paths against native and FP64, including compact ranks, layer-specific exclusions, overlap and negative controls. Report observations separately from three-key limits.
+
+## P779 — Reconcile evidence and next priorities
+
+**Progress** — **0/1 engine tasks complete** (T1030). **P1**
+
+- [ ] **T1030** *(TODO)* T1029. Reconcile both offline collections, numerical baselines and public matrix. Record the remaining limitations and prioritize a measured gap.

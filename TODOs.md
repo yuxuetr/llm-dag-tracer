@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P781–P785](#p781p785-design-and-acceptance) — **4/5 tasks complete** (T1032–T1036).
+[P781–P785](#p781p785-design-and-acceptance) — **5/5 tasks complete** (T1032–T1036).
 
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
@@ -7911,6 +7911,6 @@ public fields and checkpoint byte accounting unchanged.
 
 ## P785 — Reconcile and prioritize
 
-**Progress** — **0/1 engine tasks complete** (T1036). **P1**
+**Progress** — **1/1 engine tasks complete** (T1036). **P1**
 
-- [ ] **T1036** *(TODO)* T1035. Reconcile both offline collections and public and numerical baselines. Document the measured scope, unresolved gaps and next reproducible priorities.
+- [x] **T1036** *(DONE)* T1035. Reconcile both offline collections and public and numerical baselines. Document the measured scope, unresolved gaps and next reproducible priorities. — Both builds passed 7,323 Python and 93 Rust tests. All three baselines matched. The warm-up exposed an ambiguous FP16 decision at query 819. [T1036](calibration/verification.md#t1036-results).

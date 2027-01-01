@@ -1,0 +1,177 @@
+"""Published DeepSeek gate dimensions with synthetic weights and activations."""
+
+import json
+import math
+from types import SimpleNamespace
+from typing import NamedTuple
+
+import attention_numerics as a
+import pytest
+import torch
+from checkpoint_cohort import unpack_pair
+from torch.overrides import TorchFunctionMode
+from transformers.models.deepseek_v3 import modeling_deepseek_v3 as v3
+from transformers.models.deepseek_v32 import modeling_deepseek_v32 as v32
+
+from llm_dag_tracer.meta_loader import load_config_json
+
+
+@pytest.fixture(scope="module", autouse=True)
+def single_thread():
+  previous = torch.get_num_threads()
+  torch.set_num_threads(1)
+  try:
+    yield
+  finally:
+    torch.set_num_threads(previous)
+
+
+def check_declaration(name: str, raw: dict, cfg) -> None:
+  expected = {
+    "model_type": "deepseek_v32" if name == "V3.2" else "deepseek_v3",
+    "hidden_size": 7168,
+    "n_routed_experts": 256,
+    "n_group": 8,
+    "topk_group": 4,
+    "num_experts_per_tok": 8,
+    "scoring_func": "sigmoid",
+    "topk_method": "noaux_tc",
+    "norm_topk_prob": True,
+    "routed_scaling_factor": 2.5,
+  }
+  for key, value in expected.items():
+    assert raw[key] == getattr(cfg, key) == value, key
+    assert type(raw[key]) is type(getattr(cfg, key)) is type(value), key
+  assert cfg.num_local_experts == cfg.n_routed_experts
+
+
+@pytest.fixture(scope="module")
+def router_config(request, tmp_path_factory):
+  name = getattr(request, "param", "V3.2")
+  raw, _, _ = unpack_pair(tmp_path_factory.mktemp("gate"), "deepseek-ai/DeepSeek-" + name)
+  cfg, _ = load_config_json(raw.decode())
+  check_declaration(name, json.loads(raw), cfg)
+  return cfg
+
+
+def operands(seed: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+  g = torch.Generator().manual_seed(seed)
+  weight = torch.randn(256, 7168, generator=g) / math.sqrt(7168)
+  bias = torch.empty(256).uniform_(-0.04, 0.04, generator=g)
+  return torch.randn(256, 7168, generator=g), weight, bias
+
+
+def make_gate(cfg, weight, bias):
+  cls = v32.DeepseekV32TopkRouter if cfg.model_type == "deepseek_v32" else v3.DeepseekV3TopkRouter
+  gate = cls(cfg).eval()
+  assert gate.weight.shape == weight.shape == (256, 7168)
+  assert (gate.num_group, gate.topk_group, gate.top_k) == (8, 4, 8)
+  assert gate.norm_topk_prob is True and gate.routed_scaling_factor == 2.5
+  gate.weight = torch.nn.Parameter(weight, requires_grad=False)
+  gate.e_score_correction_bias.copy_(bias)
+  torch.testing.assert_close(gate.get_buffer("e_score_correction_bias"), bias, rtol=0, atol=0)
+  return gate
+
+
+class Route(NamedTuple):
+  logits: torch.Tensor
+  groups: torch.Tensor
+  experts: torch.Tensor
+
+
+def reference(x, weight, bias) -> Route:
+  logits = x.double() @ weight.double().T
+  choice = logits.sigmoid() + bias.double()
+  strength = choice.view(-1, 8, 32).sort(-1).values[:, :, -2:].sum(-1)
+  groups = a.ranked(strength, 4, "reference group")
+  # Rank only the 128 eligible experts, without using the live mask or top-k.
+  pool = (groups.unsqueeze(-1) * 32 + torch.arange(32)).flatten(1)
+  positions = a.ranked(choice.gather(1, pool), 8, "reference expert")
+  experts = pool.gather(1, positions)
+  return Route(logits, groups.sort(-1).values, experts.sort(-1).values)
+
+
+def changed(before: Route, after: Route) -> tuple[list[int], list[int]]:
+  def rows(left, right):
+    return (left != right).any(-1).nonzero().flatten().tolist()
+
+  return rows(before.groups, after.groups), rows(before.experts, after.experts)
+
+
+class Rankings(TorchFunctionMode):
+  def __init__(self):
+    super().__init__()
+    self.calls = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    out = func(*args, **(kwargs or {}))
+    if func in (torch.topk, torch.Tensor.topk):
+      self.calls.append((args[0], out[1]))
+    return out
+
+
+def check_live(cfg, gate, x, calls, output) -> Route:
+  logits, scales, ids = output
+  groups, chosen, weights = a.check_router(
+    cfg.model_type,
+    SimpleNamespace(config=cfg, gate=gate),
+    x,
+    logits,
+    calls,
+    valid=torch.ones(x.size(0), dtype=torch.bool),
+  )
+  torch.testing.assert_close(ids, chosen, rtol=0, atol=0, msg="slot IDs")
+  torch.testing.assert_close(scales, weights, rtol=0, atol=0, msg="slot weights")
+  return Route(logits, groups, ids.sort(-1).values)
+
+
+def measure(cfg, gate, x) -> Route:
+  with Rankings() as trace:
+    output = gate(x)
+  live = check_live(cfg, gate, x, trace.calls, output)
+  target = reference(x, gate.weight, gate.e_score_correction_bias)
+  assert changed(target, live) == ([], [])
+  torch.testing.assert_close(live.logits.double(), target.logits, rtol=0, atol=2e-5)
+  # The bias selects experts but must not affect their contributions.
+  _, scales, ids = output
+  selected = target.logits.sigmoid().gather(1, ids)
+  expected = 2.5 * selected / selected.sum(-1, keepdim=True)
+  torch.testing.assert_close(scales.double(), expected, rtol=0, atol=1e-6)
+  return live
+
+
+@pytest.mark.parametrize("router_config", ["V3", "R1", "V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_full_router_native(router_config, dtype):
+  x, weight, bias = operands(791)
+  original = reference(x, weight, bias)
+  gate = make_gate(router_config, weight.to(dtype), bias)
+  route = measure(router_config, gate, x.to(dtype))
+  groups, experts = changed(original, route)
+  assert groups == ([19, 224, 240, 255] if dtype == torch.bfloat16 else [])
+  assert experts == (
+    [19, 35, 54, 103, 130, 133, 139, 224, 228, 240, 247, 255] if dtype == torch.bfloat16 else []
+  )
+
+
+def test_full_router_faults(router_config):
+  x, weight, bias = operands(791)
+  gate = make_gate(router_config, weight, bias)
+  with Rankings() as trace:
+    logits, scales, ids = gate(x)
+  calls = trace.calls
+  check_live(router_config, gate, x, calls, (logits, scales, ids))
+  with pytest.raises(ValueError, match="missing MoE topk"):
+    check_live(router_config, gate, x, calls[:-1], (logits, scales, ids))
+  masked, picks = calls[-1]
+  bad = masked.clone()
+  bad[0, int(torch.isneginf(masked[0]).nonzero()[0, 0])] = 0
+  with pytest.raises(a.NumericalConflict, match="candidate_scores"):
+    check_live(router_config, gate, x, [*calls[:-1], (bad, picks)], (logits, scales, ids))
+  biased = (logits.sigmoid() + bias).gather(1, ids)
+  biased = biased / biased.sum(-1, keepdim=True) * 2.5
+  for wrong in (biased, scales.roll(1, 1)):
+    with pytest.raises(AssertionError, match="slot weights"):
+      check_live(router_config, gate, x, calls, (logits, wrong, ids))
+  with pytest.raises(AssertionError, match="slot IDs"):
+    check_live(router_config, gate, x, calls, (logits, scales, ids.roll(1, 1)))

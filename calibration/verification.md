@@ -35676,3 +35676,25 @@ checkpoint's error rate.
    and the two FP64 references before considering a larger
    decoder. Keep the stable T1077 channel 22 discrepancy
    separate from the intervention at channel 89.
+
+### T1079 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py -k "native or faults"`
+with the [T1078 environments](#t1078-results) offline.
+Both passed the ten checks. The test reads each pinned
+configuration before construction and checks the declared
+routing fields, their types, the effective expert count and
+the official 256 by 7168 projection. It replaces only the
+gate parameter with a synthetic tensor and keeps the FP32
+correction buffer. All 256 rows are valid.
+
+At seed 791 the three gates reproduced the T1078 sets.
+The independent FP64 path enumerated only experts from the
+winning groups. Its selected sets matched all live selections
+on the same rounded operands. Across the three precisions
+the largest absolute errors were 1.28e-5 in logits and
+4.76e-7 in slot weights, within 2e-5 and 1e-6 respectively.
+Live FP32 recomputation and slot order had to match exactly.
+The tests rejected a missing ranking, a single unmasked loser,
+normalization with the selection bias, rotated weights and
+rotated IDs. These are synthetic gate checks only.

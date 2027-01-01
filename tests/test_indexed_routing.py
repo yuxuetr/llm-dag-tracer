@@ -2504,22 +2504,22 @@ def test_joint_context_swaps(pinned_yarn, dtype):
         check_context_reads(model, run, step, calls, wrong)
 
 
-def normalized_scores(scores, layer):
+def normalized_scores(scores, dropped):
   scores = scores.double().clone()
-  scores[..., (1712, 1963)[layer]] = -torch.inf
+  scores[..., dropped] = -torch.inf
   weights = (scores - scores.amax(-1, keepdim=True)).exp()
   return weights / weights.sum(-1, keepdim=True)
 
 
-def local_attention(call, layer):
+def local_attention(call, layer, *, case=ORIGINAL_PREFIX):
   """Condition the reference on this call's rounded inputs, including the cached prefix."""
   dots = (call["query"].double() * call["key"].double()).sum(-1).unsqueeze(-2)
   gain = 1 + 0.1 * math.log(40)
-  probability = normalized_scores(dots * (gain**2 / math.sqrt(192)), layer)
+  probability = normalized_scores(dots * (gain**2 / math.sqrt(192)), case.dropped[layer])
   return dots, probability @ call["value"].double()
 
 
-def eager_rounding(call, layer):
+def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):
   for role in ("dots", "scores", "softmax", "probabilities", "context"):
     if call.get(role) is None:
       raise ValueError(f"layer {layer}: missing {role}")
@@ -2530,7 +2530,7 @@ def eager_rounding(call, layer):
       raise a.NumericalConflict(f"layer {layer}: wrong {role}")
 
   dtype = call["query"].dtype
-  reference, target = local_attention(call, layer)
+  reference, target = local_attention(call, layer, case=case)
   # Allow FP32 summation error before the final cast, including near cancellation.
   eps = torch.finfo(torch.float32).eps
   u = eps / 2
@@ -2547,9 +2547,9 @@ def eager_rounding(call, layer):
     raise a.NumericalConflict(f"layer {layer}: wrong dots")
   scaled = (dots.double() * call["scale"]).to(dtype)
   exact("scores", scaled + call["mask"])
-  probability = normalized_scores(call["scores"], layer)
+  probability = normalized_scores(call["scores"], case.dropped[layer])
   soft = call["softmax"]
-  # Seed 789, both builds. Twice the observed maximum relative error in FP32 eps.
+  # Keep the seed 789 limits in FP32 eps for the seed 791 intervention.
   limit = 5 if dtype == torch.bfloat16 else 7
   if (
     soft.shape != probability.shape
@@ -2564,10 +2564,12 @@ def eager_rounding(call, layer):
   weighted = call["probabilities"].double() @ v
   exact("context", weighted.to(dtype))
   return {
-    "scores": from_scores - target,
-    "softmax": from_softmax - from_scores,
-    "storage": weighted - from_softmax,
-    "sum": call["context"].double() - weighted,
+    "reference": target,
+    "dots": normalized_scores(dots.double() * call["scale"], case.dropped[layer]) @ v,
+    "scores": from_scores,
+    "softmax": from_softmax,
+    "storage": weighted,
+    "context": call["context"].double(),
   }
 
 
@@ -2579,8 +2581,13 @@ def test_joint_context_rounding(pinned_yarn, dtype):
   run, calls = context_step(model, cache, live_index_step)
   check_context_reads(model, run, live_index_step, calls)
   for i, call in enumerate(calls):
-    effects = eager_rounding(call, i)
-    assert effects.keys() == {"scores", "softmax", "storage", "sum"}
+    stages = eager_stages(call, i)
+    effects = {
+      "scores": stages["scores"] - stages["reference"],
+      "softmax": stages["softmax"] - stages["scores"],
+      "storage": stages["storage"] - stages["softmax"],
+      "sum": stages["context"] - stages["storage"],
+    }
     for delta in effects.values():
       assert delta.shape == (1, 4, 1, 128) and delta.dtype == torch.float64
       assert delta.isfinite().all() and delta.abs().max() > 0
@@ -2595,15 +2602,15 @@ def test_joint_context_rounding(pinned_yarn, dtype):
       broken = call.copy()
       x = broken.pop(role)
       with pytest.raises(ValueError, match=f"missing {role}"):
-        eager_rounding(broken, i)
+        eager_stages(broken, i)
       broken[role] = x.clone()
       broken[role][0, 1, 0, 5] += 0.001 if role in ("probabilities", "softmax") else 0.1
       with pytest.raises(a.NumericalConflict, match=role):
-        eager_rounding(broken, i)
+        eager_stages(broken, i)
     masked = call["softmax"].clone()
     masked[..., (1712, 1963)[i]] = 1e-20
     with pytest.raises(a.NumericalConflict, match="softmax"):
-      eager_rounding({**call, "softmax": masked}, i)
+      eager_stages({**call, "softmax": masked}, i)
 
 
 def compare_context_heads(eager, sdpa, layer):
@@ -3300,6 +3307,77 @@ def test_joint_cutoff_states(pinned_yarn, step):
     check_past_key(run, indexed_run, donor["indexer_1"], 1114)
   with pytest.raises(ValueError, match="missing k_rope_1"):
     replace_cutoff_states(base, {}, ("k_rope_1",))
+
+
+def check_cutoff_eager(left, right):
+  before, after = [eager_stages(call, 1, case=EXPERT_PREFIX) for call in (left, right)]
+  for role in ("dots", "scores"):
+    assert (left[role] != right[role]).nonzero().tolist() == [[0, h, 0, 1113] for h in range(4)]
+  # At each boundary finish the remaining operations in FP64, then round just once.
+  for role, indices in (
+    ("reference", [(0, 25), (0, 89), (3, 46)]),
+    ("dots", [(1, 9), (3, 46)]),
+    ("scores", [(1, 9), (3, 46)]),
+    ("softmax", [(1, 9), (3, 46)]),
+    ("storage", []),
+    ("context", []),
+  ):
+    changed = before[role].half() != after[role].half()
+    assert changed.nonzero().tolist() == [[0, h, 0, j] for h, j in indices], role
+
+  # The cast preserves just one probability difference. Its contribution
+  # changes the unrounded sum but no channel crosses an FP16 midpoint.
+  delta = right["probabilities"].double() - left["probabilities"].double()
+  assert delta.nonzero().tolist() == [[0, 3, 0, 1113]]
+  effect = after["storage"] - before["storage"]
+  assert effect.count_nonzero() == 128
+  expected = delta[..., 1113:1114] * left["value"][..., 1113:1114, :].double()
+  torch.testing.assert_close(effect, expected, atol=1e-16, rtol=0)
+
+
+def check_cutoff_export(left, right):
+  x, y = [local_attention(call, 1, case=EXPERT_PREFIX)[1] for call in (left, right)]
+  index = (0, 0, 0, 89)
+  lo, hi = x[index].half(), y[index].half()
+  assert torch.nextafter(lo, hi) == hi
+  assert x[index] < (lo.double() + hi.double()) / 2 < y[index]
+  for old, new in ((x.half(), y.half()), (left["context"], right["context"])):
+    if (old != new).nonzero().tolist() != [list(index)] or old[index] != lo or new[index] != hi:
+      raise a.NumericalConflict("expected only head 0 channel 89 to cross the FP16 midpoint")
+  # A separate, stable disagreement with the local reference survives both replays.
+  for call, reference in ((left, x), (right, y)):
+    assert (call["context"] != reference.half()).nonzero().tolist() == [[0, 0, 0, 22]]
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("step", [live_index_step, export_index_step], ids=["native", "export"])
+@torch.no_grad()
+def test_joint_cutoff_rotary(pinned_yarn, step):
+  model, ((base, _), (alt, _)) = cutoff_prefixes(pinned_yarn, [10, 7, 6])
+  edited = replace_cutoff_states(base, indexed.read_states(alt), ("k_rope_1",))
+  old, left = cutoff_step(model, base, step)
+  new, right = cutoff_step(model, edited, step)
+  assert torch.equal(left["query"], right["query"])
+  assert torch.equal(left["value"], right["value"])
+  if step is live_index_step:
+    check_cutoff_eager(left, right)
+    assert torch.equal(old.logits, new.logits)
+    incomplete = right.copy()
+    probabilities = incomplete.pop("probabilities")
+    with pytest.raises(ValueError, match="missing probabilities"):
+      check_cutoff_eager(left, incomplete)
+    with pytest.raises(a.NumericalConflict, match="probabilities"):
+      check_cutoff_eager(left, {**right, "probabilities": left["probabilities"]})
+    assert probabilities.dtype == torch.float16
+    return
+
+  check_cutoff_export(left, right)
+  assert (old.logits != new.logits).sum() == 13
+  for receiver, donor, target in ((base, right, new), (edited, left, old)):
+    swapped, _ = cutoff_step(model, receiver, step, {1: donor["context"]})
+    torch.testing.assert_close(swapped.logits, target.logits, atol=0, rtol=0)
+  with pytest.raises(a.NumericalConflict, match="channel 89"):
+    check_cutoff_export(left, {**right, "context": left["context"]})
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

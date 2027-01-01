@@ -2074,6 +2074,16 @@ in FP64 from the exported operands and rounding once to FP16
 aligned all logits. This intervention applies to a single CPU
 decode step. The ambiguous warm-up at query 1113 remains excluded.
 
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_cutoff`
+to [inspect the rejection](calibration/verification.md#t1074-results).
+Forcing expert 6 in place of 8 at that token changed three
+cached states at a single position. [Replaying only the rotary
+key](calibration/verification.md#t1077-results) changed one
+exported context channel and 13 of 128 logits. The native
+context stayed fixed after rounding. These are synthetic
+sensitivity checks with a 12-expert router. They do not
+establish the precision of a released checkpoint.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

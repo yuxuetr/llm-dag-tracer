@@ -35529,3 +35529,42 @@ logits. Each of the four pairs differing only in the index
 key changed just score 1113. Its paired attention reads and
 logits matched exactly. All runs kept token 104. Removing the
 donor rotary key or checking the wrong score slot failed.
+
+### T1077 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_cutoff_rotary or joint_context_rounding or joint_context_heads'`.
+Both builds passed all six tests. Use the T1076 rotary-only
+edit. Keep the unchanged query and values on each path. The
+local reference now masks the dropped column for the selected
+prefix, 1437 here and 1963 for the seed 789 second layer.
+The original score, softmax and projection bounds still apply.
+
+For eager attention take the actual operands at each stage,
+complete the calculation in FP64 and round once to FP16.
+These are differences between the original and edited inputs.
+
+| Last observed operand | Changed (head, channel) after rounding |
+| --- | --- |
+| Q, K and V | (0, 25), (0, 89), (3, 46) |
+| FP16 dot products | (1, 9), (3, 46) |
+| Scaled, masked scores | (1, 9), (3, 46) |
+| FP32 softmax | (1, 9), (3, 46) |
+| FP16 probabilities | None |
+| Actual context | None |
+
+Each head changed one dot and scaled score at column 1113.
+Only head 3 retained a different probability after storage,
+also at 1113. Multiplying that single difference by the value
+vector reproduced all 128 changed unrounded sums to absolute
+tolerance 1e-16. None crossed a final rounding boundary.
+Missing or substituted probabilities failed the checks.
+
+On export only head 0 channel 89 crossed the midpoint
+0.0016865730285644531 between adjacent FP16 values. The two
+local references and both actual contexts agreed there.
+Replacing the second context in either direction reproduced
+all 128 donor logits, including the 13 changed coordinates.
+Suppressing the channel change failed. Head 0 channel 22
+differed from its rounded reference on both runs but stayed
+fixed between them. The paths use different inputs. This
+test assigns no kernel accuracy grade.

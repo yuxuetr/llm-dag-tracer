@@ -35508,3 +35508,24 @@ kept that column, omitted 1437 and picked token 104. Native
 changed 77 logits and export changed 71 relative to their
 own controls. This intervention measures the effect of a
 hypothetical substitution. The live gate chose 8.
+
+### T1076 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_cutoff_states`.
+Use deep copies of the unmodified T1075 cache at length 2048.
+Copy only layer 1 position 1113 of each requested field from the
+10, 7, 6 replay. Check the six tensors against the corresponding
+sources, then recheck projections, physical columns, score
+reductions, masks, context reads and the output projection on
+each path. Both environments reproduced the eight combinations
+in the [T1073 table](#sensitivity-of-the-excluded-fp16-warm-up).
+
+Only latent and rotary edits affected expanded keys or values.
+Every such change was confined to column 1113. The latent
+edit changed 508 values. Adding the rotary edit changed native
+logit differences from 75 to 77. On export both counts were 71.
+The rotary edit alone changed 13 exported logits and no native
+logits. Each of the four pairs differing only in the index
+key changed just score 1113. Its paired attention reads and
+logits matched exactly. All runs kept token 104. Removing the
+donor rotary key or checking the wrong score slot failed.

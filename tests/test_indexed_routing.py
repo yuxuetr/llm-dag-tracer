@@ -3243,6 +3243,65 @@ def test_joint_cutoff_dispatch(pinned_yarn):
     assert (left.logits != right.logits).sum() == count
 
 
+def replace_cutoff_states(base, donor, fields):
+  cache = deepcopy(base)
+  states = indexed.read_states(cache)
+  for name in fields:
+    if name not in donor:
+      raise ValueError(f"missing {name}")
+    states[name][..., 1113, :] = donor[name][..., 1113, :]
+  for name, before in indexed.read_states(base).items():
+    expected = donor[name] if name in fields else before
+    torch.testing.assert_close(states[name], expected, rtol=0, atol=0)
+  return cache
+
+
+def cutoff_step(model, cache, step, swap=None):
+  run, calls = context_step(model, cache, step, swap, case=EXPERT_PREFIX)
+  check_context_reads(model, run, step, calls, swap, case=EXPERT_PREFIX)
+  check_live_eviction(run, 1437)
+  assert run.logits.shape == (1, 1, 128) and run.logits.isfinite().all()
+  assert run.logits.argmax() == 104
+  return run, calls[1]
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("step", [live_index_step, export_index_step], ids=["native", "export"])
+@torch.no_grad()
+def test_joint_cutoff_states(pinned_yarn, step):
+  model, ((base, _), (alt, _)) = cutoff_prefixes(pinned_yarn, [10, 7, 6])
+  donor = indexed.read_states(alt)
+  check_forced_states(indexed.read_states(base), donor, 1113)
+  native = step is live_index_step
+  control, original = cutoff_step(model, base, step)
+  for fields, keys, values, contexts, logits in (
+    ((), 0, 0, 0, 0),
+    (("k_rope_1",), 256, 0, 0 if native else 1, 0 if native else 13),
+    (("kv_latent_1",), 511, 508, 158 if native else 166, 75 if native else 71),
+    (("kv_latent_1", "k_rope_1"), 767, 508, 158 if native else 167, 77 if native else 71),
+  ):
+    cache = replace_cutoff_states(base, donor, fields)
+    run, call = cutoff_step(model, cache, step)
+    assert torch.equal(run.scores, control.scores)
+    assert torch.equal(call["query"], original["query"])
+    for name, count in (("key", keys), ("value", values), ("context", contexts)):
+      diff = call[name] != original[name]
+      assert diff.sum() == count
+      if name != "context":
+        assert diff[..., 1113, :].sum() == count
+    assert (run.logits != control.logits).sum() == logits
+
+    with_key = replace_cutoff_states(cache, donor, ("indexer_1",))
+    indexed_run, indexed_call = cutoff_step(model, with_key, step)
+    check_past_key(run, indexed_run, donor["indexer_1"], 1113)
+    torch.testing.assert_close(indexed_call, call, atol=0, rtol=0)
+    torch.testing.assert_close(indexed_run.logits, run.logits, atol=0, rtol=0)
+  with pytest.raises(a.NumericalConflict, match="score slots"):
+    check_past_key(run, indexed_run, donor["indexer_1"], 1114)
+  with pytest.raises(ValueError, match="missing k_rope_1"):
+    replace_cutoff_states(base, {}, ("k_rope_1",))
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

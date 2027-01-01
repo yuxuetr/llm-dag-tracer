@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P781–P785](#p781p785-design-and-acceptance) — **1/5 tasks complete** (T1032–T1036).
+[P781–P785](#p781p785-design-and-acceptance) — **2/5 tasks complete** (T1032–T1036).
 
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
@@ -7893,9 +7893,9 @@ public fields and checkpoint byte accounting unchanged.
 
 ## P782 — Isolate changed assignments
 
-**Progress** — **0/1 engine tasks complete** (T1033). **P0**
+**Progress** — **1/1 engine tasks complete** (T1033). **P0**
 
-- [ ] **T1033** *(TODO)* T1032. Replay the eight T1031 changes, valid ambiguity 866 and stable controls in full, chunks and two exports. Distinguish policy differences from FP64 disagreements on keys, groups and experts. Reject state and dispatch faults.
+- [x] **T1033** *(DONE)* T1032. Replay the eight T1031 changes, valid ambiguity 866 and stable controls in full, chunks and two exports. Distinguish policy differences from FP64 disagreements on keys, groups and experts. Reject state and dispatch faults. — Of 33 requests, 17 matched FP64, 15 changed and one had an ambiguous valid cutoff. Both builds rejected missing evidence after a change. [T1033](calibration/verification.md#t1033-results).
 
 ## P783 — Calibrate the parameter cast
 

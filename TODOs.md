@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P848–P852](#p848p852-design-and-acceptance) — **3/5 tasks complete** (T1099–T1103).
+[P848–P852](#p848p852-design-and-acceptance) — **4/5 tasks complete** (T1099–T1103).
 
 
 [P843–P847](#p843p847-design-and-acceptance) — **5/5 tasks complete** (T1094–T1098).
@@ -8680,9 +8680,9 @@ checkpoint or public field promotion follows from these probes.
 
 ## P851 — Rejoin the official MoE parent
 
-**Progress** — **0/1 engine tasks complete** (T1102). **P1**
+**Progress** — **1/1 engine tasks complete** (T1102). **P1**
 
-- [ ] **T1102** *(TODO)* T1101. Run the official parent with the original gate, compact active bank and published shared width. Bind both operands and output to the two-row call. Detect missing dispatch, changed normalization and omitted shared output.
+- [x] **T1102** *(DONE)* T1101. Run the official parent with the original gate, compact active bank and published shared width. Bind both operands and output to the two-row call. Detect missing dispatch, changed normalization and omitted shared output. — Both builds passed 56 expert tests. All three paths matched both parent operands and their sum. The full candidate pool stayed intact. [T1102](calibration/verification.md#t1102-results).
 
 ## P852 — Reconcile coverage and prioritize remaining gaps
 

@@ -36567,3 +36567,39 @@ The shared output is added explicitly outside the sparse block.
 3. Separate splitting the shared down projection from rounding
    the two partial results. Compare a full dot product and both
    slice sums in FP64 before testing lower-precision addition.
+
+### T1099 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py
+-k active_bank` offline. Repeat on Transformers 5.26.0 and
+5.28.0.dev0 as in [T1098](#t1098-results). Both environments
+first failed all four new cases without the active bank.
+
+The original six-row gate supplies the two T1094 rows and
+all six FP32 multipliers on each. Build the T1098 compact
+bank on meta, keeping the published hidden and expert widths.
+Generate each T1094 isolated expert by original ID. Compute
+its FP64 reference on just its matching rows, then copy the
+two matrices into the compact bank. This uses 11 × 3 × H × W
+routed parameters, excluding the gate and shared branch.
+Neither local ID order nor the dispatch output selects the
+reference slot.
+
+Each implementation must recover all original IDs and apply
+the exact FP32 multipliers. Check the batched and grouped
+products and sums exactly on observed down vectors. Check
+every eager update using T1095. For these synthetic operands
+the absolute tolerances on individual down vectors and the
+weighted sum are four and eight times input dtype epsilon,
+respectively. Both builds measured the following maximum
+absolute errors over the three paths.
+
+| Model | FP16 down | FP16 sum | BF16 down | BF16 sum |
+| --- | ---: | ---: | ---: | ---: |
+| V2 | 0.001487 | 0.003630 | 0.011536 | 0.027982 |
+| Lite | 0.001301 | 0.000315 | 0.011554 | 0.002238 |
+
+Both rejected a missing slot column and an ID shift. Copying
+another expert's down matrix into the first slot of the bank
+failed the projection check even though the live eager trace
+still matched the altered matrix. Restoring it passed.

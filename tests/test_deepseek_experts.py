@@ -471,13 +471,16 @@ def isolated_expert(config, expert, dtype):
   return net.to(dtype), cfg
 
 
+def isolated_projection(net, rows):
+  packed = rows.double() @ net.gate_up_proj[0].double().T
+  gate, up = packed.chunk(2, -1)
+  return (gate * gate.sigmoid() * up) @ net.down_proj[0].double().T
+
+
 def isolated_reference(net, x, ids, scales, expert):
   # Boolean selection in token order, independent of the mapping to local ID zero.
   selected = ids == expert
-  packed = x[selected.any(1)].double() @ net.gate_up_proj[0].double().T
-  gate, up = packed.chunk(2, -1)
-  down = (gate * gate.sigmoid() * up) @ net.down_proj[0].double().T
-  return down, scales[selected].unsqueeze(-1)
+  return isolated_projection(net, x[selected.any(1)]), scales[selected].unsqueeze(-1)
 
 
 class ExpertTerms(TorchFunctionMode):
@@ -777,3 +780,80 @@ def test_v2_expert_shared_width(router_config, dtype):
   right.copy_(left)
   left.copy_(saved)
   check_shared(shared, rows, expected)
+
+
+def active_bank(config, rows, original, active):
+  cfg = deepcopy(config)
+  cfg.n_routed_experts = active.numel()
+  cfg._experts_implementation = "batched_mm"
+  with torch.device("meta"):
+    net = DeepseekV2Experts(cfg).eval()
+  net.to(dtype=rows.dtype).to_empty(device="cpu")
+  h, w = config.hidden_size, config.moe_intermediate_size
+  assert original.shape == (2, cfg.num_experts_per_tok) == (2, 6)
+  assert net.gate_up_proj.shape == (11, 2 * w, h)
+  assert net.down_proj.shape == (11, h, w)
+  assert sum(p.numel() for p in net.parameters()) == 11 * 3 * h * w
+
+  # Build the reference by original ID, independently of local dispatch and bank order.
+  target = torch.full((*original.shape, h), torch.nan, dtype=torch.float64)
+  for i, expert in enumerate(active.tolist()):
+    single, _ = isolated_expert(config, expert, rows.dtype)
+    tokens, slots = (original == expert).nonzero(as_tuple=True)
+    target[tokens, slots] = isolated_projection(single, rows[tokens])
+    for name, matrix in single.named_parameters():
+      net.get_parameter(name)[i].copy_(matrix[0])
+  assert torch.isfinite(target).all()
+  return net, cfg, target
+
+
+def check_active(block, rows, original, weights, active, local, target):
+  if local.shape != original.shape or weights.shape != original.shape:
+    raise ValueError("missing slot")
+  assert local.min() >= 0 and local.max() < active.numel(), "local IDs"
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(active[local], original, msg="original IDs")
+  assert weights.dtype == torch.float32
+  with ExpertTerms() as trace:
+    routed = block.experts(rows, local, weights)
+  factors = weights.unsqueeze(-1)
+  if block.experts.config._experts_implementation == "eager":
+    down = check_eager(block, rows, local, weights, trace, routed)
+  else:
+    ((down, observed, terms),) = trace.terms
+    exact(observed, factors, msg="slot multipliers")
+    exact(terms, down * factors, msg="slot terms")
+    exact(routed, terms.sum(1).to(rows.dtype), msg="slot reduction")
+  eps = torch.finfo(rows.dtype).eps
+  torch.testing.assert_close(down.double(), target, rtol=0, atol=4 * eps, msg="slot projection")
+  expected = (target * factors.double()).sum(1)
+  torch.testing.assert_close(routed.double(), expected, rtol=0, atol=8 * eps, msg="routed sum")
+  return down, routed
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_active_bank(router_config, dtype):
+  block, x, ids, scales = sparse_case(router_config, dtype)
+  repeated, rows, _ = repeated_inputs(x, ids, scales)
+  use = (ids == repeated).any(1)
+  original, weights = ids[use], scales[use]
+  active, local = original.unique(sorted=True, return_inverse=True)
+  assert active.numel() == 11
+  block.experts, cfg, target = active_bank(router_config, rows, original, active)
+  for mode in ("batched_mm", "grouped_mm", "eager"):
+    cfg._experts_implementation = mode
+    check_active(block, rows, original, weights, active, local, target)
+
+  with pytest.raises(ValueError, match="missing slot"):
+    check_active(block, rows, original, weights, active, local[:, :-1], target)
+  with pytest.raises(AssertionError, match="original IDs"):
+    check_active(block, rows, original, weights, active, local.roll(1, 1), target)
+  left, right = block.experts.get_parameter("down_proj")[:2]
+  saved = left.clone()
+  left.copy_(right)
+  with pytest.raises(AssertionError, match="slot projection"):
+    check_active(block, rows, original, weights, active, local, target)
+  left.copy_(saved)
+  check_active(block, rows, original, weights, active, local, target)

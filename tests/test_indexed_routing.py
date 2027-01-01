@@ -738,18 +738,24 @@ def test_joint_policy_missing_after_change(pinned_yarn, monkeypatch):
     native_request(inputs, CHUNKS)
 
 
+def released_decoder(pinned, dtype, policy):
+  case = "mla_routed_index_yarn_wide"
+  assert a.config(case).index_topk == pinned.index_topk == 2048
+  if policy == "parameters":
+    inputs = prepared_inputs(pinned, 789, dtype, case=case)
+  else:
+    assert policy in ("whole", "constructor")
+    inputs = routed_inputs(pinned, 789, dtype, policy == "whole", case=case)
+  model, weights, _, grid, _, _ = inputs
+  return case, model, weights, grid
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("policy", ["parameters", "constructor", "whole"])
 @torch.no_grad()
 def test_joint_released(pinned_yarn, dtype, policy, monkeypatch):
-  case = "mla_routed_index_yarn_wide"
-  assert a.config(case).index_topk == pinned_yarn.index_topk == 2048
-  if policy == "parameters":
-    inputs = prepared_inputs(pinned_yarn, 789, dtype, case=case)
-  else:
-    inputs = routed_inputs(pinned_yarn, 789, dtype, policy == "whole", case=case)
-  model, weights, _, grid, _, _ = inputs
+  case, model, weights, grid = released_decoder(pinned_yarn, dtype, policy)
   indexed.use_rounded_phases(monkeypatch, grid)
   ids, pos, mask, cache, history = indexed.released_history(model)
   assert len(history) == 6
@@ -802,7 +808,7 @@ def test_joint_released(pinned_yarn, dtype, policy, monkeypatch):
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @torch.no_grad()
 def test_joint_released_history_fault(pinned_yarn):
-  model = prepared_inputs(pinned_yarn, 789, torch.bfloat16, case="mla_routed_index_yarn_wide")[0]
+  _, model, _, _ = released_decoder(pinned_yarn, torch.bfloat16, "parameters")
 
   def corrupt(_, args, result):
     keys = result.cache.layers[1].compressed_states["indexer"]
@@ -814,6 +820,74 @@ def test_joint_released_history_fault(pinned_yarn):
     pytest.raises(ValueError, match="history.128.indexer_1"),
   ):
     indexed.released_history(model)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize(
+  "dtype,policy,groups,experts",
+  [
+    (
+      torch.bfloat16,
+      "constructor",
+      [278, 713, 1694, 2036],
+      [87, 229, 278, 399, 486, 713, 819, 1257, 1260, 1274, 1694, 2036],
+    ),
+    (
+      torch.bfloat16,
+      "parameters",
+      [713, 1694],
+      [87, 229, 399, 486, 713, 819, 1257, 1260, 1274, 1465, 1694],
+    ),
+    (
+      torch.bfloat16,
+      "whole",
+      [186, 278, 713],
+      [87, 186, 229, 278, 399, 486, 540, 713, 793, 819, 908, 1257, 1260, 1274, 1292, 1378, 1465],
+    ),
+    (torch.float16, "constructor", None, None),
+    (torch.float16, "parameters", [513], [513, 908, 937, 1274]),
+    (torch.float16, "whole", [], [908, 937, 1274]),
+  ],
+)
+@torch.no_grad()
+def test_joint_warmup(pinned_yarn, dtype, policy, groups, experts, monkeypatch):
+  _, model, weights, grid = released_decoder(pinned_yarn, dtype, policy)
+  chunks = []
+
+  @contextmanager
+  def observe(end, tokens, valid):
+    assert end - tokens.size(1) == 64 * len(chunks)
+    with native_route(f"warm.{end}", model.model.layers[1].mlp, tokens, valid) as observed:
+      yield
+    chunks.append(observed)
+
+  if experts is None:
+    # The chunk starts at 768. Its first ambiguous expert is query 768 + 51.
+    with pytest.raises(ValueError, match=r"ambiguous warm\.832\.expert cutoff at \[51\]"):
+      indexed.released_history(model, observe=observe)
+    assert len(chunks) == 12
+    return
+
+  ids, pos, mask, _, _ = indexed.released_history(model, observe=observe)
+  assert len(chunks) == 32 and mask.all()
+  # Capture the independent full-prefix terms before reference slices the last query.
+  mixture = a.mixture
+  terms = {}
+
+  def record(*args, **kwargs):
+    assert not terms
+    terms.update(mixture(*args, **kwargs))
+    return terms
+
+  indexed.use_rounded_phases(monkeypatch, grid)
+  monkeypatch.setattr(a, "mixture", record)
+  a.reference(weights, ids[:, :2048], mask[:, :2048], pos[:, :2048], 2047, include_sdpa=True)
+  for role, positions in (("group_ids", groups), ("expert_ids", experts)):
+    original = terms[role][:, :2047]
+    observed = torch.cat([chunk[f"{role}_1"] for chunk in chunks], dim=1)
+    assert observed.shape == original.shape and observed.size(1) == 2047
+    assert observed.dtype == original.dtype == torch.long
+    assert (observed != original).any(-1)[0].nonzero().flatten().tolist() == positions
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

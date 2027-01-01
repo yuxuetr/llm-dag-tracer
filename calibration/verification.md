@@ -33916,3 +33916,40 @@ Its earlier assignments can change without changing those caches.
 2. Test how an earlier routed layer changes downstream attention
    states before considering a full-request precision limit.
    A final routed layer alone cannot establish this.
+
+### T1037 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py tests/test_indexed_numerics.py tests/test_attention_numerics.py -k 'joint_warmup or joint_released or sparse_released or cutoff or joint_padding or joint_native_faults'`
+on the two offline [T946 builds](#t946-results). Previously the
+FP16 failure identified only the chunk ending at 832. The ranking
+guard now includes the first ambiguous coordinate. The chunk starts
+at query 768 and coordinate 51 locates query 819. Twelve 64-token
+chunks passed before rejection. The 1e-6 cutoff remains unchanged.
+
+The other five settings completed all 32 chunks. Compare the
+concatenated sorted group and expert IDs with the unsliced terms
+from the independent FP64 reference for token 2048. Check the exact
+locations of every difference in [T1036](#t1036-results). Across
+10,235 valid positions there were 10 group and 47 expert differences.
+A position can contribute to both counts. The incomplete constructor
+request is excluded. In a separate control, remove the dispatch
+observation after the block's second call. Both builds failed at
+`warm.128: missing dispatch`. Boundary measurements remain separate.
+
+All 26 selected tests passed per build. Reconcile their IDs with
+[T1036](#t1036-results) and a fresh collection including generation.
+Six added cases bring the union to 7,329 unique passes per build.
+Full Pyright and both Ruff checks passed. The additional change
+touches only test diagnostics, fixtures and documentation. Rust
+and baseline replay results are from T1036.
+
+#### Priorities after T1037
+
+1. Move routing ahead of the second attention in a paired synthetic
+   control. Compare a changed assignment and a stable neighbor at
+   the residual, later compact keys, latent cache and logits. Keep
+   each live decision separate from FP64 agreement. The current
+   final-layer fixture cannot show downstream cache effects.
+2. Sample independent seeds for the 2048-key path. Report eligibility
+   for the whole prefix and the two boundary steps separately before
+   proposing any precision limits. Preserve the current exclusions.

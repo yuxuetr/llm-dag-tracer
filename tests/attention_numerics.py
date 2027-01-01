@@ -361,7 +361,8 @@ def ranked(scores: Tensor, count: int, name: str, *, valid: Tensor | None = None
       raise ValueError(f"{name}: invalid query mask")
     ambiguous &= valid
   if ambiguous.any():
-    raise ValueError(f"ambiguous {name} cutoff")
+    first = ambiguous.nonzero()[0].tolist()
+    raise ValueError(f"ambiguous {name} cutoff at {first}")
   return indices[..., :count]
 
 

@@ -2007,9 +2007,10 @@ all parameters outside the second MLP. With 2048 keys, both
 layers retained every key at token 2048 and dropped columns 1712
 and 1586 respectively at token 2049. The routed checks matched
 FP64 groups and experts at both steps across six precision settings.
-The [2047-token warm-up](calibration/verification.md#t1036-results)
-had earlier expert differences. These single-seed observations
-carry no three-key limits.
+In the [2047-token warm-up](calibration/verification.md#t1037-results),
+five settings showed earlier expert differences. The FP16 constructor
+hit an ambiguous cutoff at zero-based query 819. These single-seed
+observations carry no three-key limits.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

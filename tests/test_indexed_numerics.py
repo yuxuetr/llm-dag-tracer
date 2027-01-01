@@ -1,7 +1,7 @@
 """Synthetic V3.2 decoder checks against independent FP64 prefixes."""
 
 import math
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 import attention_numerics as a
 import pytest
@@ -428,7 +428,7 @@ def released_prefix(pinned_yarn, monkeypatch, dtype=torch.float32, cast=False):
   return model, weights, ids, pos, mask, grid, cache, history
 
 
-def released_history(model):
+def released_history(model, *, observe=None):
   ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(789))
   pos = torch.arange(163840 - 2049, 163840)[None]
   mask = torch.ones_like(ids)
@@ -437,13 +437,15 @@ def released_history(model):
   # Fill the cache from native chunks without holding all 64 heads' scores at once.
   for start in range(0, 2047, 64):
     end = min(start + 64, 2047)
-    out = model(
-      ids[:, start:end],
-      cache=cache,
-      attention_mask=mask[:, :end],
-      position_ids=pos[:, start:end],
-      use_cache=True,
-    )
+    tokens = ids[:, start:end]
+    with observe(end, tokens, mask[:, start:end].bool()) if observe else nullcontext():
+      out = model(
+        tokens,
+        cache=cache,
+        attention_mask=mask[:, :end],
+        position_ids=pos[:, start:end],
+        use_cache=True,
+      )
     assert out.cache is cache
     states = read_states(cache)
     cache.check_chunk(f"history.{end}", history, states, end - start, 2)

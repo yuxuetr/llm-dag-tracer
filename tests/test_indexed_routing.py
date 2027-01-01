@@ -2555,6 +2555,104 @@ def test_joint_context_rounding(pinned_yarn, dtype):
       eager_rounding({**call, "softmax": masked}, i)
 
 
+def compare_context_heads(eager, sdpa, layer):
+  """Only compare errors against a common local reference on identical inputs."""
+  for role in ("query", "key", "value", "mask", "scale", "context"):
+    if eager.get(role) is None or sdpa.get(role) is None:
+      raise ValueError(f"layer {layer}: missing {role}")
+  for role in ("query", "key", "value"):
+    x, y = eager[role], sdpa[role]
+    if x.dtype != y.dtype or not torch.equal(x, y):
+      raise a.NumericalConflict(f"layer {layer}: different {role}")
+  if sdpa["mask"].dtype != torch.bool or not torch.equal(eager["mask"] == 0, sdpa["mask"]):
+    raise a.NumericalConflict(f"layer {layer}: different mask")
+  if eager["scale"] != sdpa["scale"]:
+    raise a.NumericalConflict(f"layer {layer}: different scale")
+  _, target = local_attention(eager, layer)
+  rounded = target.to(eager["query"].dtype)
+  for call in (eager, sdpa):
+    x = call["context"]
+    if x.shape != target.shape or x.dtype != rounded.dtype or not x.isfinite().all():
+      raise a.NumericalConflict(f"layer {layer}: invalid context")
+  # In these five pairs the SDPA misses are adjacent FP16 numbers near midpoints.
+  observed = sdpa["context"]
+  if not torch.equal(torch.nextafter(rounded, observed), observed):
+    raise a.NumericalConflict(f"layer {layer}: SDPA context beyond adjacent value")
+
+  def errors(call, head):
+    actual = call["context"][0, head]
+    return {
+      **a.precision_error(actual, target[0, head]),
+      "mismatches": int((actual != rounded[0, head]).sum()),
+    }
+
+  return [(errors(eager, head), errors(sdpa, head)) for head in range(4)]
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_context_heads(pinned_yarn, dtype):
+  model, cache = context_prefix(pinned_yarn, dtype)
+
+  def observe(step, swap=None):
+    run, calls = context_step(model, cache, step, swap)
+    check_context_reads(model, run, step, calls, swap)
+    return calls
+
+  native, export = observe(live_index_step), observe(export_index_step)
+  if dtype == torch.bfloat16:
+    pairs = [
+      (0, native[0], export[0], [20, 24, 21, 12], [0] * 4),
+      (1, native[1], export[1], [7, 11, 14, 7], [0] * 4),
+    ]
+  else:
+    assert [(native[1][k] != export[1][k]).sum().item() for k in ("query", "key", "value")] == [
+      450,
+      399,
+      273,
+    ]
+    with pytest.raises(a.NumericalConflict, match="query"):
+      compare_context_heads(native[1], export[1], 1)
+    forced_native = observe(live_index_step, {0: export[0]["context"]})
+    forced_export = observe(export_index_step, {0: native[0]["context"]})
+    pairs = [
+      (0, native[0], export[0], [17, 18, 30, 13], [0, 1, 0, 0]),
+      (1, native[1], forced_export[1], [8, 14, 13, 3], [1, 0, 0, 0]),
+      (1, forced_native[1], export[1], [13, 12, 15, 5], [0] * 4),
+    ]
+  for i, left, right, eager_counts, sdpa_counts in pairs:
+    errors = compare_context_heads(left, right, i)
+    assert len(errors) == 4
+    assert [x["mismatches"] for x, y in errors] == eager_counts
+    assert [y["mismatches"] for x, y in errors] == sdpa_counts
+    for x, y in errors:
+      assert y["absolute"] <= x["absolute"] and y["relative"] < x["relative"]
+    _, target = local_attention(left, i)
+    observed = right["context"]
+    rounded = target.to(dtype)
+    misses = (observed != rounded).nonzero().tolist()
+    if not any(sdpa_counts):
+      assert not misses
+    else:
+      assert misses == ([[0, 1, 0, 117]] if i == 0 else [[0, 0, 0, 82]])
+      slot = tuple(misses[0])
+      near, other = rounded[slot].double(), observed[slot].double()
+      offset = (target[slot] - (near + other) / 2) / (near - other)
+      assert 0 < offset < 0.0002
+    for role in ("query", "key", "value", "context"):
+      broken = right.copy()
+      x = broken.pop(role)
+      with pytest.raises(ValueError, match=f"missing {role}"):
+        compare_context_heads(left, broken, i)
+      broken[role] = x.clone()
+      broken[role][0, 2, 0, 0] += 0.25
+      with pytest.raises(a.NumericalConflict, match=role):
+        compare_context_heads(left, broken, i)
+    with pytest.raises(a.NumericalConflict, match="mask"):
+      compare_context_heads(left, {**right, "mask": right["mask"].roll(1, -1)}, i)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

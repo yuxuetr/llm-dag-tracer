@@ -35092,3 +35092,45 @@ maxima can occur at different coordinates. Missing or changed
 intermediates and a nonzero masked probability failed. All
 comparisons here are specific to these two eager calls per
 cast, independent of full-prefix precision grading.
+
+### T1067 results
+
+Run `-k joint_context_heads` as in [T1064](#t1064-results).
+Require the exact same rounded Q/K/V, support and scale before
+using a shared FP64 reference. The two untouched FP16 layer-one
+calls differed at 450 query, 399 key and 273 value coordinates,
+so the test rejects a direct comparison there. Instead feed
+the first-layer context from each control to the other path
+as in [T1065](#t1065-results). Only the second operator's own
+unmodified output enters these two diagnostic comparisons.
+
+Both builds gave the following counts of differences from
+rounding the local FP64 result once, in head order (128
+coordinates per head). The last two columns give the largest
+relative L2 errors over the four heads.
+
+| Dtype | Layer | First context | Eager differences | SDPA differences | Eager | SDPA |
+| --- | ---: | --- | --- | --- | ---: | ---: |
+| BF16 | 0 | Original | 20, 24, 21, 12 | 0, 0, 0, 0 | 0.00181863 | 0.00177169 |
+| BF16 | 1 | Original | 7, 11, 14, 7 | 0, 0, 0, 0 | 0.00179349 | 0.00176243 |
+| FP16 | 0 | Original | 17, 18, 30, 13 | 0, 1, 0, 0 | 0.000223874 | 0.000218228 |
+| FP16 | 1 | Eager | 8, 14, 13, 3 | 1, 0, 0, 0 | 0.000212133 | 0.000210110 |
+| FP16 | 1 | Export | 13, 12, 15, 5 | 0, 0, 0, 0 | 0.000213726 | 0.000210947 |
+
+SDPA had smaller relative L2 error and no larger maximum
+absolute error for each of the 12 untouched and eight forced
+head comparisons. Across untouched pairs, eager differed at
+194 of 1,536 coordinates and SDPA at one. The two forced
+pairs gave 83 and one of 1,024 respectively. These are local
+differences from single rounding, not failed release fields.
+
+Both SDPA exceptions were adjacent FP16 values. At layer 0
+head 1 channel 117 and forced layer 1 head 0 channel 82 the
+FP64 results lay 0.00005867 and 0.00010689 representable
+steps from the rounding midpoint. In a separate replay call
+`torch.nn.functional.scaled_dot_product_attention` on exactly
+these rounded operands promoted to FP32 or FP64, preserving
+the mask and scale. At both sites the FP32 result rounded to
+the observed value and FP64 to the reference. This does not
+identify the operations inside SDPA. The checks reject missing
+reads, isolated coordinate changes and shifted masks.

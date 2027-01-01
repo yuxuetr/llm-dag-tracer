@@ -2054,6 +2054,16 @@ changed exactly when the selected set changed, on both native
 and exported paths. These synthetic checks establish no
 whole-request precision bound.
 
+For the [live attention checks](calibration/verification.md#t1064-results)
+run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_context`.
+On one synthetic early-MoE prefix, both paths chose token 66
+despite 58 BF16 and 57 FP16 logit differences.
+[Swapping both contexts](calibration/verification.md#t1065-results)
+aligned all logits. The [FP64 comparison](calibration/verification.md#t1067-results)
+uses identical rounded operands per head. Two FP16 second-layer
+comparisons required matching the first context by intervention.
+The results apply only to this CPU fixture.
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

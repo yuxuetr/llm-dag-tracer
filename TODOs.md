@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P787–P791](#p787p791-design-and-acceptance) — **0/5 tasks complete** (T1038–T1042).
+[P787–P791](#p787p791-design-and-acceptance) — **1/5 tasks complete** (T1038–T1042).
 
 
 [P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
@@ -7958,9 +7958,9 @@ out of any matched set. Do not transfer three-key precision limits.
 
 ## P787 — Check early routing
 
-**Progress** — **0/1 engine tasks complete** (T1038). **P0**
+**Progress** — **1/1 engine tasks complete** (T1038). **P0**
 
-- [ ] **T1038** *(TODO)* T1037. Check live layer-zero gate inputs, decisions and dispatch in full and chunked requests against the independent reference. Include changed and stable controls, reject a missing or corrupted observation and retain final-layer diagnostics.
+- [x] **T1038** *(DONE)* T1037. Check live layer-zero gate inputs, decisions and dispatch in full and chunked requests against the independent reference. Include changed and stable controls, reject a missing or corrupted observation and retain final-layer diagnostics. — Both builds passed 72 adjacent cases. Ten settings matched, two differed and four were excluded by the independent index cutoff. [T1038](calibration/verification.md#t1038-results).
 
 ## P788 — Trace the effect of one decision
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P818–P822](#p818p822-design-and-acceptance) — **0/5 tasks complete** (T1069–T1073).
+[P818–P822](#p818p822-design-and-acceptance) — **1/5 tasks complete** (T1069–T1073).
 
 
 [P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
@@ -8316,9 +8316,9 @@ the conclusions if operators, ordering or cast behavior change.
 
 ## P818 — Independent prefix and decode seeds
 
-**Progress** — **0/1 engine tasks complete** (T1069). **P0**
+**Progress** — **1/1 engine tasks complete** (T1069). **P0**
 
-- [ ] **T1069** *(TODO)* T1068. Check both attention layers, cache, masks and routing at seed 791 in both casts. Exercise a token-only change and confirm the residual logit differences.
+- [x] **T1069** *(DONE)* T1068. Check both attention layers, cache, masks and routing at seed 791 in both casts. Exercise a token-only change and confirm the residual logit differences. — Both builds passed four cases. Only FP16 with both seeds at 791 retained 17 of 128 logit differences after the context swaps. [T1069](calibration/verification.md#t1069-results).
 
 ## P819 — Isolate routed channels
 

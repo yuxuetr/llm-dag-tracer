@@ -491,6 +491,7 @@ class ExpertTerms(TorchFunctionMode):
     self.terms = []
     self.linears = []
     self.updates = []
+    self.offsets = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
@@ -500,6 +501,8 @@ class ExpertTerms(TorchFunctionMode):
       self.linears.append((args[0], args[1], out))
     elif func is torch.Tensor.index_add_:
       self.updates.append((args[1], args[2], args[3], out.clone()))
+    elif func is getattr(torch, "_grouped_mm", None):
+      self.offsets.append((kwargs or {})["offs"].clone())
     return out
 
 
@@ -548,7 +551,7 @@ def test_v2_expert_wide(router_config, dtype):
   assert router_config.num_experts_per_tok == 6 and router_config.num_experts in (64, 160)
 
 
-def check_eager(block, x, ids, scales, trace, actual):
+def check_eager(experts, x, ids, scales, trace, actual):
   active = ids.unique(sorted=True)
   n = active.numel()
   if len(trace.updates) != n or len(trace.linears) != 2 * n or len(trace.terms) != n:
@@ -565,8 +568,8 @@ def check_eager(block, x, ids, scales, trace, actual):
     exact(tokens, rows, msg=f"expert {expert} destinations")
     inputs = x[rows]
     for name, bank, observed in (
-      ("packed", block.experts.gate_up_proj, trace.linears[2 * i]),
-      ("down", block.experts.down_proj, trace.linears[2 * i + 1]),
+      ("packed", experts.gate_up_proj, trace.linears[2 * i]),
+      ("down", experts.down_proj, trace.linears[2 * i + 1]),
     ):
       weight = bank[expert]
       result = torch.nn.functional.linear(inputs, weight)
@@ -594,7 +597,7 @@ def test_v2_expert_eager_updates(router_config, dtype):
   block.config._experts_implementation = "eager"
   with ExpertTerms() as trace:
     actual = block.experts(x, ids, scales)
-  down = check_eager(block, x, ids, scales, trace, actual)
+  down = check_eager(block.experts, x, ids, scales, trace, actual)
   assert down.shape == (6, 6, x.size(1))
   output = block(x.view(2, 3, -1))
   check_block(output, actual, block.shared_experts(x), reference(block, x, ids, scales))
@@ -607,7 +610,7 @@ def test_v2_expert_eager_faults(router_config):
   block.config._experts_implementation = "eager"
   with ExpertTerms() as trace:
     actual = block.experts(x, ids, scales)
-  check = partial(check_eager, block, x, ids, scales, trace, actual)
+  check = partial(check_eager, block.experts, x, ids, scales, trace, actual)
   check()
   i = next(i for i, (_, tokens, _, _) in enumerate(trace.updates) if tokens.numel() == 2)
   update = trace.updates.pop(i)
@@ -629,7 +632,7 @@ def test_v2_expert_eager_faults(router_config):
       check()
   trace.updates[i] = update
   with pytest.raises(AssertionError, match="multiplier"):
-    check_eager(block, x, ids, scales.roll(1, 1), trace, actual)
+    check_eager(block.experts, x, ids, scales.roll(1, 1), trace, actual)
   packed = trace.linears[2 * i]
   trace.linears[2 * i] = (packed[0], packed[1].roll(1, 0), packed[2])
   with pytest.raises(AssertionError, match="packed"):
@@ -683,7 +686,7 @@ def test_v2_expert_rounding_paths(router_config, dtype):
   block.config._experts_implementation = "eager"
   with ExpertTerms() as trace:
     actual = block.experts(x, ids, scales)
-  down = check_eager(block, x, ids, scales, trace, actual)
+  down = check_eager(block.experts, x, ids, scales, trace, actual)
   terms = down * scales.unsqueeze(-1)
   once, cast, sequential, ordered = reductions(terms, ids, dtype)
   shared = block.shared_experts(x)
@@ -807,7 +810,16 @@ def active_bank(config, rows, original, active):
   return net, cfg, target
 
 
-def check_active(block, rows, original, weights, active, local, target):
+def check_offsets(local, count, offsets):
+  if len(offsets) != 2:
+    raise ValueError("expected two grouped products")
+  # Count local IDs directly, including those with empty intervals.
+  expected = local.flatten().bincount(minlength=count).cumsum(0, dtype=torch.int32)
+  for name, actual in zip(("packed", "down"), offsets, strict=True):
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0, msg=f"{name} offsets")
+
+
+def check_active(experts, rows, original, weights, active, local, target):
   if local.shape != original.shape or weights.shape != original.shape:
     raise ValueError("missing slot")
   assert local.min() >= 0 and local.max() < active.numel(), "local IDs"
@@ -815,11 +827,14 @@ def check_active(block, rows, original, weights, active, local, target):
   exact(active[local], original, msg="original IDs")
   assert weights.dtype == torch.float32
   with ExpertTerms() as trace:
-    routed = block.experts(rows, local, weights)
+    routed = experts(rows, local, weights)
   factors = weights.unsqueeze(-1)
-  if block.experts.config._experts_implementation == "eager":
-    down = check_eager(block, rows, local, weights, trace, routed)
+  mode = experts.config._experts_implementation
+  if mode == "eager":
+    down = check_eager(experts, rows, local, weights, trace, routed)
   else:
+    if mode == "grouped_mm":
+      check_offsets(local, active.numel(), trace.offsets)
     ((down, observed, terms),) = trace.terms
     exact(observed, factors, msg="slot multipliers")
     exact(terms, down * factors, msg="slot terms")
@@ -835,38 +850,38 @@ def check_active(block, rows, original, weights, active, local, target):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @torch.no_grad()
 def test_v2_expert_active_bank(router_config, dtype):
-  block, x, ids, scales = sparse_case(router_config, dtype)
+  _, x, ids, scales = sparse_case(router_config, dtype)
   repeated, rows, _ = repeated_inputs(x, ids, scales)
   use = (ids == repeated).any(1)
   original, weights = ids[use], scales[use]
   active, local = original.unique(sorted=True, return_inverse=True)
   assert active.numel() == 11
-  block.experts, cfg, target = active_bank(router_config, rows, original, active)
+  experts, cfg, target = active_bank(router_config, rows, original, active)
   baselines = {}
   for mode in ("batched_mm", "grouped_mm", "eager"):
     cfg._experts_implementation = mode
-    baselines[mode] = check_active(block, rows, original, weights, active, local, target)
+    baselines[mode] = check_active(experts, rows, original, weights, active, local, target)
 
   with pytest.raises(ValueError, match="missing slot"):
-    check_active(block, rows, original, weights, active, local[:, :-1], target)
+    check_active(experts, rows, original, weights, active, local[:, :-1], target)
   with pytest.raises(AssertionError, match="original IDs"):
-    check_active(block, rows, original, weights, active, local.roll(1, 1), target)
-  left, right = block.experts.get_parameter("down_proj")[:2]
+    check_active(experts, rows, original, weights, active, local.roll(1, 1), target)
+  left, right = experts.get_parameter("down_proj")[:2]
   saved = left.clone()
   left.copy_(right)
   with pytest.raises(AssertionError, match="slot projection"):
-    check_active(block, rows, original, weights, active, local, target)
+    check_active(experts, rows, original, weights, active, local, target)
   left.copy_(saved)
-  check_active(block, rows, original, weights, active, local, target)
+  check_active(experts, rows, original, weights, active, local, target)
 
   # Renumber without changing token, slot, original expert or multiplier.
   other = active.numel() - 1 - local
-  reverse = partial(check_active, block, rows, original, weights, active.flip(0), other, target)
+  reverse = partial(check_active, experts, rows, original, weights, active.flip(0), other, target)
   with pytest.raises(AssertionError, match="slot projection"):
     reverse()
 
   # Swap one pair at a time to avoid a second full bank.
-  for matrix in block.experts.parameters():
+  for matrix in experts.parameters():
     for i in range(matrix.size(0) // 2):
       tmp = matrix[i].clone()
       matrix[i].copy_(matrix[-1 - i])
@@ -1015,7 +1030,7 @@ def test_v2_expert_active_parent(active_parent):
   expected = (target * weights.double().unsqueeze(-1)).sum(1), shared64
   for mode in ("batched_mm", "grouped_mm", "eager"):
     parent.experts.config._experts_implementation = mode
-    _, routed = check_active(parent, rows, original, weights, active, local, target)
+    _, routed = check_active(parent.experts, rows, original, weights, active, local, target)
     dispatch, observed = capture_parent(parent, rows, active)
     check = partial(check_parent, rows, original, weights, routed, shared, expected)
     check(dispatch, observed)
@@ -1040,13 +1055,15 @@ def test_v2_expert_single_parent(active_parent):
   shared = parent.shared_experts(rows)
   for mode in ("batched_mm", "grouped_mm", "eager"):
     parent.experts.config._experts_implementation = mode
-    down, _ = check_active(parent, rows, original, weights, active, local, target)
+    down, _ = check_active(parent.experts, rows, original, weights, active, local, target)
     parts = []
     for i, row in enumerate(rows.split(1)):
       slot = slice(i, i + 1)
       _, factors, ids = parent.gate(row)
       torch.testing.assert_close(ids, original[slot], rtol=0, atol=0, msg="single-row IDs")
-      products, result = check_active(parent, row, ids, factors, active, local[slot], target[slot])
+      products, result = check_active(
+        parent.experts, row, ids, factors, active, local[slot], target[slot]
+      )
       single = capture_parent(parent, row, active)
       reference = (target[slot] * factors.double().unsqueeze(-1)).sum(1), shared64[slot]
       check_parent(row, ids, factors, result, shared[slot], reference, *single)
@@ -1143,3 +1160,50 @@ def test_v2_expert_cutoff_replay(router_config, seed, row):
     assert seed == 792 and len(down) == 9
     assert (before - changed).abs().max() > 1
   assert (changed - after).abs().max() < 1e-4
+
+
+def compact_experts(bank, keep):
+  config = deepcopy(bank.config)
+  config.n_routed_experts = keep.numel()
+  with torch.device("meta"):
+    compact = DeepseekV2Experts(config).eval()
+  for key, weights in bank.named_parameters():
+    subset = weights.index_select(0, keep)
+    assert subset.shape == compact.get_parameter(key).shape
+    compact.register_parameter(key, torch.nn.Parameter(subset, requires_grad=False))
+  return compact, config
+
+
+def test_v2_expert_idle_offsets():
+  local = torch.tensor([[9, 6, 4, 3, 10, 5]])
+  offsets = torch.tensor([0, 0, 0, 1, 2, 3, 4, 4, 4, 5, 6], dtype=torch.int32)
+  check_offsets(local, 11, [offsets, offsets])
+  with pytest.raises(ValueError, match="grouped products"):
+    check_offsets(local, 11, [offsets])
+  shifted = offsets.clone()
+  shifted[8] += 1
+  with pytest.raises(AssertionError, match="packed offsets"):
+    check_offsets(local, 11, [shifted, offsets])
+  with pytest.raises(AssertionError, match="down offsets"):
+    check_offsets(local, 11, [offsets, shifted])
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_idle_removal(active_parent):
+  parent, rows, active, target, _ = active_parent
+  bank = parent.experts
+  for row, reference in zip(rows.split(1), target.split(1), strict=True):
+    _, weights, ids = parent.gate(row)
+    local = torch.searchsorted(active, ids)
+    selected, compact_ids = ids.unique(sorted=True, return_inverse=True)
+    assert selected.numel() == 6 and active.numel() == 11
+    keep = torch.searchsorted(active, selected)
+    compact, config = compact_experts(bank, keep)
+    for mode in ("batched_mm", "grouped_mm", "eager"):
+      bank.config._experts_implementation = config._experts_implementation = mode
+      full = check_active(bank, row, ids, weights, active, local, reference)
+      reduced = check_active(compact, row, ids, weights, selected, compact_ids, reference)
+      torch.testing.assert_close(reduced, full, rtol=0, atol=0, msg=f"{mode} idle experts")
+      with pytest.raises(AssertionError, match="original IDs"):
+        check_active(compact, row, ids, weights, selected.flip(0), compact_ids, reference)

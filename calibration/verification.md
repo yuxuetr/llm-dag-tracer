@@ -36838,3 +36838,25 @@ paths reduce FP32 terms by slot before casting. This verifies
 the [row-count diagnostic](#same-experts-with-a-different-number-of-rows)
 without requiring a particular number of FP32 changes across
 CPU libraries. No decoder cache or released weights are used.
+
+### T1106 results
+
+Run the T1104 command with `-k "idle or active or parent or eager or rounding_paths"`.
+Both builds passed 29 checks. The five idle cases and Pyright
+passed again after returning the configuration used to create
+the compact bank. The two bank objects are passed directly to
+the same checker. This preserves the parent module throughout
+the comparison and avoids duplicating the eleven-expert bank.
+
+For each of the eight single-row inputs from T1105, select the
+six matrices per projection using the original expert IDs in
+ascending order. All 24 comparisons across the three official
+implementations matched exactly for both the individual down
+vectors and the routed output. Both grouped products passed
+the integer prefix counts for both banks. The count includes
+every local ID, so an unused expert has the same end offset as
+its predecessor. The control changes just the ninth end offset
+from four to five while retaining a nondecreasing sequence and
+the correct total. The packed and down checks reject that
+change independently. Dropping a product and reversing only
+the original ID lookup also failed.

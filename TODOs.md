@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P798–P802](#p798p802-design-and-acceptance) — **0/5 tasks complete** (T1049–T1053).
+[P798–P802](#p798p802-design-and-acceptance) — **1/5 tasks complete** (T1049–T1053).
 
 
 [P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
@@ -8089,9 +8089,9 @@ limits, production changes or public evidence upgrades.
 
 ## P798 — Compare attention inputs
 
-**Progress** — **0/1 engine tasks complete** (T1049). **P0**
+**Progress** — **1/1 engine tasks complete** (T1049). **P0**
 
-- [ ] **T1049** *(TODO)* T1048. Check Q, K, V, scale, physical columns and mask at layer zero. Compare both backends with the reference support. Reject missing, shifted and malformed observations.
+- [x] **T1049** *(DONE)* T1048. Check Q, K, V, scale, physical columns and mask at layer zero. Compare both backends with the reference support. Reject missing, shifted and malformed observations. — Four cases passed per build. Both seeds matched inputs and independent support. All 14 faults per seed were rejected. [T1049](calibration/verification.md#t1049-results).
 
 ## P799 — Isolate the attention context
 

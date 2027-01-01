@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P792–P796](#p792p796-design-and-acceptance) — **0/5 tasks complete** (T1043–T1047).
+[P792–P796](#p792p796-design-and-acceptance) — **1/5 tasks complete** (T1043–T1047).
 
 
 [P787–P791](#p787p791-design-and-acceptance) — **5/5 tasks complete** (T1038–T1042).
@@ -8014,9 +8014,9 @@ production casts, public evidence grades or protocol changes.
 
 ## P792 — Prepare early exports
 
-**Progress** — **0/1 engine tasks complete** (T1043). **P0**
+**Progress** — **1/1 engine tasks complete** (T1043). **P0**
 
-- [ ] **T1043** *(TODO)* T1042. Prepare the early schedule with exact state names, dtypes and shapes. Reject mismatched schedules, missing evidence and precision changes. Keep both final-layer budgets working.
+- [x] **T1043** *(DONE)* T1042. Prepare the early schedule with exact state names, dtypes and shapes. Reject mismatched schedules, missing evidence and precision changes. Keep both final-layer budgets working. — Seven cases passed per build. Both schedules rejected all five injected faults. [T1043](calibration/verification.md#t1043-results).
 
 ## P793 — Inspect early dispatch
 

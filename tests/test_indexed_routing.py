@@ -623,7 +623,7 @@ def test_joint_early(pinned_yarn, seed, dtype, parameters):
       assert f"export.{end}.selected_0" in errors
 
 
-def early_backend(inputs, backend):
+def early_backend(inputs, backend, *, replacement=None, warm=()):
   from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
   model, _, ids, _, pos, mask = inputs
@@ -650,17 +650,47 @@ def early_backend(inputs, backend):
 
     return capture
 
+  def substitute(module, args):
+    assert not warm
+    seen["original"] = args[0].clone()
+    context = args[0].clone()
+    context[0, 4] = replacement
+    return (context,)
+
+  def projected(module, args, output):
+    seen["context"], seen["projected"] = args[0], output
+
+  def normalized(module, args, output):
+    seen["residual"], seen["gate"] = args[0], output
+
   cache = indexed.IndexedCache(model.config)
-  with pytest.MonkeyPatch.context() as patch:
-    patch.setattr(ALL_ATTENTION_FUNCTIONS, "get_interface", inspect)
-    model(
-      ids[:, :5],
-      position_ids=pos[:, :5],
-      attention_mask=mask[:, :5].contiguous(),
-      cache=cache,
-      use_cache=True,
-    )
-  cache.check_chunk(backend, {}, indexed.read_states(cache), 5, 2)
+  history = {}
+  start = 0
+  for end in (*warm, 5):
+    tokens = ids[:, start:end]
+    with ExitStack() as stack:
+      if end == 5:
+        patch = stack.enter_context(pytest.MonkeyPatch.context())
+        patch.setattr(ALL_ATTENTION_FUNCTIONS, "get_interface", inspect)
+        projection = first.self_attn.o_proj
+        if replacement is not None:
+          stack.enter_context(projection.register_forward_pre_hook(substitute))
+        stack.enter_context(projection.register_forward_hook(projected))
+        stack.enter_context(first.post_attention_layernorm.register_forward_hook(normalized))
+      with native_route(backend, first.mlp, tokens, mask[:, start:end].bool(), layer=0) as route:
+        model(
+          tokens,
+          position_ids=pos[:, start:end],
+          attention_mask=mask[:, :end].contiguous(),
+          cache=cache,
+          use_cache=True,
+        )
+    states = indexed.read_states(cache)
+    cache.check_chunk(backend, history, states, end - start, 2)
+    history = {k: v.clone() for k, v in states.items()}
+    start = end
+    if end == 5:
+      seen.update(route)
   return seen
 
 
@@ -715,6 +745,64 @@ def test_joint_backend_inputs(pinned_yarn, seed, monkeypatch):
     compare_backend_inputs({**eager, "mask": eager["mask"].clamp_min(-1)}, sdpa, expected)
   with pytest.raises(a.NumericalConflict, match="key"):
     compare_backend_inputs(eager, {**sdpa, "key": sdpa["key"].float()}, expected)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("seed", [789, 854])
+@torch.no_grad()
+def test_joint_backend_context(pinned_yarn, seed, monkeypatch):
+  inputs = early_inputs(pinned_yarn, seed, torch.bfloat16, False)
+  model, weights, ids, grid, pos, mask = inputs
+  indexed.use_rounded_phases(monkeypatch, grid)
+  expected = a.reference(weights, ids[:, :5], mask[:, :5], pos[:, :5], 0, include_sdpa=True)
+  eager = early_backend(inputs, "eager")
+  sdpa = early_backend(inputs, "sdpa")
+  compare_backend_inputs(eager, sdpa, expected)
+  fields = ("context", "projected", "residual", "gate")
+  assert [int((eager[k][0, 4] != sdpa[k][0, 4]).sum()) for k in fields] == (
+    [177, 24, 12, 12] if seed == 854 else [214, 25, 17, 17]
+  )
+  valid = mask[:, :5].bool()
+  for mode, baseline, donor in (("eager", eager, sdpa), ("sdpa", sdpa, eager)):
+    target = expected["expert_ids_0"].clone()
+    if seed == 854:
+      scores = (
+        baseline["router_logits_0"][0, 4].sigmoid()
+        + model.model.layers[0].mlp.gate.e_score_correction_bias
+      )
+      if mode == "eager":
+        target[0, 4] = torch.tensor([4, 6, 7])
+      assert float(scores[7] - scores[5]) == pytest.approx(
+        2.6702881e-5 if mode == "eager" else -9.3579292e-6
+      )
+    assert torch.equal(baseline["expert_ids_0"][valid], target[valid])
+    assert torch.equal(baseline["group_ids_0"][valid], expected["group_ids_0"][valid])
+    swapped = early_backend(inputs, mode, replacement=donor["context"][0, 4])
+    assert torch.equal(swapped["original"], baseline["context"])
+    for field in (
+      *fields,
+      "router_logits_0",
+      "group_ids_0",
+      "expert_ids_0",
+      "expert_weights_0",
+      "moe_0",
+    ):
+      combined = baseline[field].clone()
+      combined[0, 4] = donor[field][0, 4]
+      torch.testing.assert_close(swapped[field], combined, rtol=0, atol=0, msg=field)
+    for ends in ((3,), (4,), (1, 2, 3, 4)):
+      split = early_backend(inputs, mode, warm=ends)
+      for field in (*fields, "group_ids_0", "expert_ids_0"):
+        assert torch.equal(split[field][0, -1], baseline[field][0, 4]), field
+      # Replay the unchanged input with the chunk's matrix shape. FP32 reduction
+      # order can differ from the unsplit projection even with identical BF16 input.
+      gate = model.model.layers[0].mlp.gate
+      x = baseline["gate"][:, ends[-1] :]
+      logits = torch.nn.functional.linear(x.flatten(0, 1).float(), gate.weight)
+      actual = split["router_logits_0"][0, -1]
+      assert torch.equal(actual, logits.unflatten(0, x.shape[:2])[0, -1])
+      if seed == 854:
+        assert torch.equal(actual.sigmoid(), baseline["router_logits_0"][0, 4].sigmoid())
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

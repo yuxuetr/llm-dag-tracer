@@ -34463,3 +34463,35 @@ For each seed both builds rejected six missing records, five
 row shifts, a changed scale, a clipped additive mask and a key
 dtype change. These checks compare operands across backends.
 Only support and scale receive independent numerical checks here.
+
+### T1050 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_backend or joint_early_causality'`.
+Both new cases initially failed on missing context. Six cases
+passed per build after observing the live projection, residual,
+normalization and dispatch. All unmodified valid assignments
+matched FP64 except the seed 854 eager expert set below.
+
+| Seed | Different coordinates in context / projection / residual / normalized input | Eager experts | SDPA experts |
+| --- | --- | --- | --- |
+| 789 | 214 / 25 / 17 / 17 | 6, 8, 9 | 6, 8, 9 |
+| 854 | 177 / 24 / 12 / 12 | 4, 6, 7 | 4, 5, 6 |
+
+In separate runs replace just row zero, query four before
+`o_proj`. For both directions and both seeds this reproduced
+the other backend's projection, residual, normalized input,
+logits, groups, experts, weights and MoE output at that query.
+All other positions exactly retained the receiving run's
+values, including the padded row. This isolates a sufficient
+change for the observed decision in this synthetic fixture.
+
+Repeat with chunk ends (3, 5), (4, 5) and (1, 2, 3, 4, 5).
+The target context, projection, residual, normalized input
+and assignments stayed identical within each backend. Testing
+raw logits for equality across partitions failed. Maximum
+absolute differences were 2.24e-8 to 2.98e-8. Reapplying the
+FP32 gate weights to the unsplit normalized inputs with the
+chunk's matrix shape exactly reproduced each target logit.
+For seed 854 the sigmoid scores were equal across partitions.
+Expert 7 minus expert 5 after correction stayed +2.6702881e-5
+for eager and −9.3579292e-6 for SDPA. No cutoff was relaxed.

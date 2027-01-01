@@ -34093,3 +34093,72 @@ FP32 scores was 0.0001302566 at seed 790, FP16 whole cast,
 layer zero. Its FP64 gap was 0.0001257004. The exported checks
 also require an empty decision log. These margins describe
 this sample only.
+
+### T1042 results
+
+Both offline [T946 builds](#t946-results) used Python 3.12.9,
+PyTorch 2.15.0 and Diffusers 0.43.0. Compare Transformers 5.26.0
+to 5.28.0.dev0 at the clean local checkout
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Match the disjoint passed IDs against
+`python tests/check_warnings.py --with-generation --collect-only -q`.
+Each build passed 7,374 unique Python tests, including the sandbox
+skip rerun on two local Gloo ranks. This adds 45 to T1037.
+The 2,070 attention cases ran again after the shared observer
+change and the 98 indexed cases again after the final handoff
+check. Pyright passed on src and tests. Ruff format and lint
+passed on 125 files. Both Rust builds passed 93 offline CLI and
+PyO3 tests. The 17 reviewed export assignment warnings, one legacy
+weight normalization warning and xcrun SDK diagnostics remain.
+
+Repeat the [T1036 checks](#t1036-results). All 16 saved digests
+matched. T919's 74 FP32 and T957's 336 SDPA requests replayed
+byte for byte, independently of the new synthetic cases. Both
+T914 native rebuilds using archived graphs matched. Recheck
+75 configuration digests and resolve 69 native configurations
+without remote model code or learned weights. The 69 retain
+5,197 verified fields out of 5,673 applicable. The 75 retain
+5,300 out of 6,296. No public model passes every applicable
+field. The 476 native gaps comprise 414 partial arithmetic
+fields, 36 opaque cost fields, 15 unknowns from three absent
+header sets, five missing position limits, three index-size
+conflicts, two RWKV logits mismatches and one SmolLM dtype
+mismatch. No production or public protocol changes were made.
+
+#### Separating gate inputs from gate precision
+
+As a diagnostic on the two added parameter-cast seeds, capture
+the actual input to the final gate and its sorted expert IDs
+in all 32 chunks. Take the original input from the unsliced
+`mixture` call in the token-2048 FP64 reference. Recompute
+`mixture` in FP64 on the first 2,047 positions, substituting
+the live input, the rounded gate weight or both. Retain the
+original correction bias. Count disagreements with the original
+FP64 expert sets independently for each substitution.
+
+| Seed | Input | Live input only | Rounded weight only | Both | Observed |
+| --- | --- | --- | --- | --- | --- |
+| 790 | BF16 | 14 | Ambiguous at query 698 | 18 | 18 |
+| 790 | FP16 | 1 | 1 | 1 | 1 |
+| 791 | BF16 | 8 | 6 | 11 | 11 |
+| 791 | FP16 | 2 | 2 | 2 | 2 |
+
+Both substitutions together reproduced every observed sorted
+expert set in 8,188 positions per build. The single substitutions
+can affect the same positions or cancel one another. Query 698
+is a group ambiguity in the weight-only diagnostic, separate
+from the strict live prefix. No cutoff was relaxed.
+
+#### Priorities after T1042
+
+1. Extend the early control to two exported steps. In both builds
+   `prepare_export(CASE, early_inputs(pinned, 1020, torch.bfloat16, True)[0], "export.9", 2, 3, 8)`
+   requests a dense layer-zero down projection missing from the
+   early model. Seed 854 reproduces it too. Prepare the explicit
+   schedule and isolate dispatch between the two attention calls.
+   Verify the changed token and its next reader against the native
+   control. Retain the original final-layer export cases.
+2. Lock the four substitution comparisons above for both groups
+   and experts. Cover the ambiguous single substitution and
+   report overlapping and cancelled changes separately. No
+   request-wide bound follows from boundary agreement alone.

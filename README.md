@@ -2003,14 +2003,20 @@ passed the frozen limits. The other request changed experts.
 
 The [dense](calibration/verification.md#t1029-results) and
 [routed](calibration/verification.md#t1035-results) controls share
-all parameters outside the second MLP. With 2048 keys, both
-layers retained every key at token 2048 and dropped columns 1712
-and 1586 respectively at token 2049. The routed checks matched
-FP64 groups and experts at both steps across six precision settings.
-In the [2047-token warm-up](calibration/verification.md#t1037-results),
-five settings showed earlier expert differences. The FP16 constructor
-hit an ambiguous cutoff at zero-based query 819. These single-seed
-observations carry no three-key limits.
+all parameters outside the second MLP. With a 2048-key budget,
+the [three-seed replay](calibration/verification.md#t1041-results)
+matched FP64 at tokens 2048 and 2049 for all 144 layer key sets
+and 72 router decisions across native and exported paths. The
+[2047-token warm-up](calibration/verification.md#t1040-results)
+showed earlier expert differences in all 17 completed prefixes.
+The remaining prefix had an ambiguous FP16 cutoff at query 819.
+No full request qualified for a precision bound.
+
+The separate [early routing control](calibration/verification.md#t1039-results)
+moves the MoE before the second attention. Changing one expert
+set in native BF16 changed one downstream compact key, latent and
+rotary slot. The affected logits depended on which later queries
+read that slot. This diagnostic uses synthetic inputs and weights.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

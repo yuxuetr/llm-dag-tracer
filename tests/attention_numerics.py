@@ -706,6 +706,50 @@ def eager_prefix(
   return errors, cache_states(observed)
 
 
+def check_router(stage, block, x, logits, calls):
+  """Check the three live rankings before comparing any IDs with the FP64 path."""
+  if len(calls) < 3:
+    raise ValueError(f"{stage}: missing MoE topk")
+  if len(calls) > 3:
+    raise NumericalConflict(f"{stage}: extra MoE topk")
+
+  def exact(role, actual, target):
+    if actual.dtype != target.dtype or not torch.equal(actual, target):
+      raise NumericalConflict(f"{stage}.{role}: misaligned expert dispatch")
+
+  cfg = block.config
+  (grouped, leaders), (strength, winners), (candidates, chosen) = calls
+  exact("router_logits_1", logits, F.linear(x.float(), block.gate.weight.float()))
+  scores = logits.sigmoid()
+  # The constructor preserves FP32 bias even when the decoder inputs are BF16.
+  choice = scores + block.gate.e_score_correction_bias
+  groups = choice.unflatten(-1, (cfg.n_group, -1))
+  exact("group_inputs_1", grouped, groups)
+  best = groups.sort(-1).values[..., -2:]
+  if (
+    leaders.dtype != torch.long
+    or leaders.shape != best.shape
+    or (leaders < 0).any()
+    or (leaders >= groups.size(-1)).any()
+    or (leaders[..., 0] == leaders[..., 1]).any()
+  ):
+    raise NumericalConflict(f"{stage}.group_leaders_1: invalid group ranks")
+  exact("group_leaders_1", grouped.gather(-1, leaders).sort(-1).values, best)
+  exact("group_scores_1", strength, best.sum(-1))
+  group_ids = ranked(strength, cfg.topk_group, f"{stage}.group").sort(-1).values
+  exact("group_ids_1", winners.sort(-1).values, group_ids)
+  allowed = torch.zeros_like(strength, dtype=torch.bool).scatter_(1, winners, True)
+  masked = groups.masked_fill(~allowed.unsqueeze(-1), -torch.inf)
+  exact("candidate_scores_1", candidates, masked.flatten(1))
+  ids = ranked(candidates, cfg.num_experts_per_tok, f"{stage}.expert").sort(-1).values
+  exact("expert_ids_1", chosen.sort(-1).values, ids)
+  # Preserve slot order through normalization, then align measurements by expert ID.
+  weights = scores.gather(1, chosen)
+  if cfg.norm_topk_prob:
+    weights = weights / weights.sum(-1, keepdim=True)
+  return group_ids, chosen, weights * cfg.routed_scaling_factor
+
+
 class ExportMixture(TorchFunctionMode):
   """Check the one routed block in the two-layer batched MLA export."""
 

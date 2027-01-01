@@ -33416,3 +33416,24 @@ and contributes no new precision limits.
    to exported low-precision steps at 2048 and 2049 tokens.
    Check both layer exclusions and distinguish score overlap
    from an actual wrong compact rank.
+
+### T1026 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_native`
+on both offline [T946 builds](#t946-results). Each passed 49 cases.
+Use the [T1025 experiment](#t1025-results) initialization. Repeat
+each request in one call and in chunks of 3, 2, 3, 1 and 1.
+Check the live projection in FP32 from the observed gate input
+and stored weight. Recompute the corrected scores, best two per
+group, two group winners, masked candidates and three experts.
+Verify the uncorrected multipliers in slot order and the dispatch
+inputs. Exclude padding from comparisons with FP64.
+
+Both call patterns reproduced the exact [T1025](#t1025-results)
+differences on each build. Per pattern, all 1,440 valid key sets
+matched, two of 720 group decisions changed and five of 720 expert
+decisions changed. The five affected requests out of 48 were the
+same. No actual dispatch contradicted its live scores. Missing
+top-k evidence, changed projections, rounded gate weights or bias,
+and duplicate IDs at each ranking failed independently.
+The two call patterns use the same requests and are not pooled.

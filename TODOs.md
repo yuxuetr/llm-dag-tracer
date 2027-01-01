@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P823–P827](#p823p827-design-and-acceptance) — **1/5 tasks complete** (T1074–T1078).
+[P823–P827](#p823p827-design-and-acceptance) — **2/5 tasks complete** (T1074–T1078).
 
 
 [P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
@@ -8380,9 +8380,9 @@ the attribution if any of the paired controls diverge.
 
 ## P824 — Isolate one warm-up assignment
 
-**Progress** — **0/1 engine tasks complete** (T1075). **P0**
+**Progress** — **1/1 engine tasks complete** (T1075). **P0**
 
-- [ ] **T1075** *(TODO)* T1074. Replay both expert sets in two orders. Check the write locations and compare the native boundary and both first evictions against untouched runs.
+- [x] **T1075** *(DONE)* T1074. Replay both expert sets in two orders. Check the write locations and compare the native boundary and both first evictions against untouched runs. — Reordering either set preserved all states and logits. Substituting expert 6 for 8 changed 69 boundary logits, then 77 native and 71 exported logits. [T1075](calibration/verification.md#t1075-results).
 
 ## P825 — Separate the past cache states
 

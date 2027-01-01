@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P798–P802](#p798p802-design-and-acceptance) — **4/5 tasks complete** (T1049–T1053).
+[P798–P802](#p798p802-design-and-acceptance) — **5/5 tasks complete** (T1049–T1053).
 
 
 [P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
@@ -8113,6 +8113,6 @@ limits, production changes or public evidence upgrades.
 
 ## P802 — Reconcile numerical evidence
 
-**Progress** — **0/1 engine tasks complete** (T1053). **P1**
+**Progress** — **1/1 engine tasks complete** (T1053). **P1**
 
-- [ ] **T1053** *(TODO)* T1052. Run both offline suites, replay archived evidence, reconcile model coverage and document remaining gaps with reproducible next checks.
+- [x] **T1053** *(DONE)* T1052. Run both offline suites, replay archived evidence, reconcile model coverage and document remaining gaps with reproducible next checks. — Both environments passed 7,393 Python and 93 Rust tests. Archived evidence matched. Two single-token probes distinguish retained and evicted columns. [T1053](calibration/verification.md#t1053-results).

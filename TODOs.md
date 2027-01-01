@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P858–P862](#p858p862-design-and-acceptance) — **0/5 tasks complete** (T1109–T1113).
+
+
 [P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
 
 
@@ -8746,3 +8749,57 @@ Avoid new runtime options, protocol changes and field promotions.
 **Progress** — **1/1 engine tasks complete** (T1108). **P1**
 
 - [x] **T1108** *(DONE)* T1107. Reconcile both complete test collections, native fields, pinned configuration digests and numerical archives. Identify the next checks using measured gaps. — Each build passed 7,582 Python and 93 Rust tests. The native rebuild and 410 profiles matched. Rounding the V3.2 bias changed three BF16 expert sets in 1,536 synthetic rows. [T1108](calibration/verification.md#t1108-results).
+
+
+## P858–P862 design and acceptance
+
+[T1108](calibration/verification.md#t1108-results) found that
+the five prepared backbones use BF16 gate matrices while their
+official constructors start in FP32. A whole-module cast can
+also round a V3.2 selection buffer. On the current CPU that
+changed three selected sets and reordered 35 stable BF16 rows.
+A new slot order can alter both the normalization denominator
+and the sum of expert contributions. A matching final tensor
+can hide either change.
+
+Use the archived config and authenticated tensor headers to
+identify original layers and storage. Compare both complete
+meta models before running synthetic CPU controls. Keep the
+full gate dimensions and replay its actual slots on a reduced
+expert width. Compare ID-aligned products, FP32 factors, live
+reductions and parent outputs separately. Allow different
+unsorted top-k orders across platforms. Include controlled
+permutations, single edits, missing evidence and restored
+runs. Use both Transformers builds. Keep ambiguous cutoffs
+excluded and separate header, synthetic and release evidence.
+No protocol, runtime or public field changes are planned.
+
+## P858 — Verify every backbone gate
+
+**Progress** — **0/1 engine tasks complete** (T1109). **P0**
+
+- [ ] **T1109** *(TODO)* T1108. Check layer names, roles, dimensions and dtypes for all 259 matrices and their correction buffers. Separate extra prediction layers. Reject a changed dtype and a missing buffer. Replay rounded matrices widened to FP32.
+
+## P859 — Separate selection and normalization
+
+**Progress** — **0/1 engine tasks complete** (T1110). **P0**
+
+- [ ] **T1110** *(TODO)* T1109. Isolate V3.2 bias rounding over six seeds in BF16 and FP16. Compare groups, sets, permutations, denominators and aligned multipliers. Check both FP16 input-only cutoff cases against live and independent evidence.
+
+## P860 — Trace V3.2 slot contributions
+
+**Progress** — **0/1 engine tasks complete** (T1111). **P0**
+
+- [ ] **T1111** *(TODO)* T1110. Replay affected rows with the official batched experts. Separate changed IDs, order and factors at fixed projections. Verify cancellations including seed 793 row 169 and reject incomplete or misaligned contributions.
+
+## P861 — Verify grouped and eager parent calls
+
+**Progress** — **0/1 engine tasks complete** (T1112). **P1**
+
+- [ ] **T1112** *(TODO)* T1111. Compare grouped and eager dispatch to batched dispatch with the same operands. Check offsets, accumulation order, shared projections and parent addition. Ensure an internal edit is visible even if the final cast hides it.
+
+## P862 — Reconcile the evidence
+
+**Progress** — **0/1 engine tasks complete** (T1113). **P1**
+
+- [ ] **T1113** *(TODO)* T1112. Reconcile both test collections, native field counts, configuration digests and numerical archives. Record measured gaps and rank follow-up work.

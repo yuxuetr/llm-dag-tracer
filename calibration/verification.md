@@ -36888,3 +36888,130 @@ both branch outputs and final sum exactly. The eager comparison
 follows ascending expert ID and slot order. The other paths
 compare all six factors in the gate's slot order. These are
 synthetic fault injections, separate from observed model errors.
+
+### T1108 results
+
+Repeat the [T1103 checks](#t1103-results) offline with Python
+3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and Transformers
+5.26.0 or 5.28.0.dev0 at clean source revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each complete
+collection with generation enabled matched 7,582 distinct
+passing test IDs, including 80 V2 expert cases, up by 24.
+Both Gloo tests skipped in the sandbox passed separately on
+loopback, one per build. Both builds passed the 93 Rust tests
+with CLI enabled and Pyright on src and tests. Ruff checked
+127 files. The 17 known export assignment warnings, one legacy
+weight normalization warning and macOS SDK diagnostics remain.
+
+All 75 pinned configurations and 16 archive digests matched.
+The 74 T919 FP32 profiles, 336 T957 SDPA profiles and the
+T914 native rebuild from saved graphs were byte-identical
+to the corresponding archives. The 69 native passes retain
+5,197 of 5,673 applicable fields verified. Of the remaining
+476, 414 are partial compute fields, 36 have unknown kernel
+costs, 15 lack headers, five lack context limits, three have
+conflicting index totals and three have mismatches. V2 and
+Lite each retain 83 of 91 verified. Across 75 public releases,
+5,300 of 6,296 applicable fields are verified. Six lack a
+native pass and none has every applicable field verified.
+
+#### Gate storage and computation
+
+Use `unpack_pair` for the two entries in `DEEPSEEK_MLA` and
+the three in `DEEPSEEK_FP8` from `test_sharded_headers`.
+Authenticate each index and shard header with its pinned
+digest in `read_indexed_safetensors`. Compare keys containing
+`.mlp.gate.` with both the full official causal LM on meta
+and `prepare_meta_model` with folding disabled, decode batch
+one, sequence length three and cache length eight. Check
+the shape at each matching name. Both builds agreed.
+
+| Model | Backbone gate matrices | Header | Constructor | Prepared | FP32 correction buffers |
+| --- | ---: | --- | --- | --- | ---: |
+| V2-Lite | 26 | BF16 | FP32 | BF16 | 0 |
+| V2 | 59 | BF16 | FP32 | BF16 | 0 |
+| V3 | 58 | BF16 | FP32 | BF16 | 58 |
+| R1 | 58 | BF16 | FP32 | BF16 | 58 |
+| V3.2 | 58 | BF16 | FP32 | BF16 | 58 |
+
+The three V3-family headers each contain one more gate and
+correction buffer at the extra prediction layer. These sit
+outside the 259 backbone matrices. The observed correction
+buffers stay FP32 across all three columns. The official
+gates perform the projection in FP32. A header cannot
+establish the runtime values. A synthetic control for V3.2
+first rounded the matrix to the input dtype and then widened
+it to FP32. This produced exactly the same logits, IDs and
+multipliers as passing the rounded matrix directly.
+
+#### Isolating correction bias from normalization order
+
+Run `test_deepseek_routing.operands` on seeds 791 through 796
+with the pinned V3.2 configuration. For each dtype cast the
+256 inputs and the 256 × 7168 gate matrix. Keep the correction
+buffer FP32 in `make_gate`, then cast a copy of the gate to
+the same low precision as the inputs. Only the buffer changes
+values. Check both live rankings and normalized multipliers
+with `check_live` and compare IDs with `reference` on each
+set of rounded operands. Neither path hit an ambiguous cutoff.
+The logits stayed identical. Compare slot order and aligned
+weights only on rows with the same selected expert set.
+
+| Dtype | Rows | Changed sets | Same set in a different order | Different aligned weights among reordered rows |
+| --- | ---: | ---: | ---: | ---: |
+| BF16 | 1,536 | 3 | 35 | 9 |
+| FP16 | 1,536 | 0 | 4 | 1 |
+
+Every change in aligned multipliers coincided with a changed
+FP32 sum of the eight selected sigmoid values. Using a shared
+denominator computed in ascending ID order removed every
+aligned difference on stable sets. At BF16 seed 791 row 38,
+experts 55 and 52 exchanged slots. The denominators were
+7.154962062835693 and 7.15496301651001. The correction buffer
+affects selection and can change the reduction order even
+though its values never enter the normalization formula.
+
+Keep the FP32 matrix with low-precision inputs as a separate
+control. With FP16 inputs the live guard rejected seed 792
+at row 42 and seed 794 at row 172. Those runs cannot be
+pooled with the two rounded-matrix paths above.
+
+#### Replaying the changed slots
+
+Use the official V3.2 batched experts with intermediate width
+eight, all 256 experts and hidden size 7168. Draw each FP32
+parameter in module order from a normal distribution with
+standard deviation `1 / sqrt(size(-1))` using generator seed
+797, then cast the bank. Replay one affected row at a time
+using the IDs and multipliers from the 256-row gate calls.
+Keep the down vectors aligned by ID. First change just slot
+order, then change the multipliers. Both builds matched.
+
+| Dtype | Stable reordered rows | Elements | Changed FP32 sums | Changed after cast | Order alone after cast | Multipliers after reordering and cast |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 35 | 250,880 | 119,085 | 21 | 13 | 12 |
+| FP16 | 4 | 28,672 | 11,455 | 6 | 4 | 2 |
+
+The last two counts can overlap or cancel. On BF16 seed 793
+row 169, reordering changed one element, changing factors
+then changed three, and the combined difference covered two.
+Separately, the three BF16 substitutions of actual expert
+IDs changed 7,141 and 7,119 elements on seed 792 rows 83
+and 199, and 7,138 on seed 794 row 120, each out of 7,168.
+These synthetic measurements omit the shared branch and
+cannot assess released weights or model quality.
+
+#### Priorities after T1108
+
+1. Bind all five gate inventories to original layers and
+   authenticated header dtypes. Keep the extra prediction
+   layers separate. Test a wrong dtype, a missing correction
+   buffer and the rounded-matrix widening control.
+2. Test V3.2 bias-only changes across the six seeds.
+   Distinguish changed sets, slot permutations and FP32
+   denominator changes. Check the two ambiguous FP16 input
+   controls with both original and live cutoff evidence.
+3. Verify V3.2 routed sums with fixed products and aligned
+   multipliers. Include cancellation at row 169 and the
+   three changed sets, then compare the grouped and eager
+   paths before rejoining the shared branch.

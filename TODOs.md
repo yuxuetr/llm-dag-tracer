@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P833–P837](#p833p837-design-and-acceptance) — **2/5 tasks complete** (T1084–T1088).
+[P833–P837](#p833p837-design-and-acceptance) — **3/5 tasks complete** (T1084–T1088).
 
 
 [P828–P832](#p828p832-design-and-acceptance) — **5/5 tasks complete** (T1079–T1083).
@@ -8499,9 +8499,9 @@ Keep public grades, schemas and downstream consumers unchanged.
 
 ## P835 — Locate batch-sensitive V2 decisions
 
-**Progress** — **0/1 engine tasks complete** (T1086). **P0**
+**Progress** — **1/1 engine tasks complete** (T1086). **P0**
 
-- [ ] **T1086** *(TODO)* T1085. Separate projection rounding and softmax at seeds 792 and 795. Replay the same rows at seven batch sizes on both paths. Reject ambiguity in any reference or observation.
+- [x] **T1086** *(DONE)* T1085. Separate projection rounding and softmax at seeds 792 and 795. Replay the same rows at seven batch sizes on both paths. Reject ambiguity in any reference or observation. — Both builds matched eager on fourteen exports. Strict comparison rejected both boundary rows at every tested size, even when the live gap exceeded 1e-6. [T1086](calibration/verification.md#t1086-results).
 
 ## P836 — Reconcile V2 selections across six seeds
 

@@ -35268,3 +35268,27 @@ Before intervention the cache differences were confined to
 the last position of the second layer, with two latent, three
 rotary and three index key coordinates affected. All selected
 token 104. These are conditional effects in one FP16 step.
+
+### T1071 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert_operations`.
+Both builds used the Transformers grouped implementation in the
+native decoder. The live operation was `torch._grouped_mm`,
+including all 12 matrices and cumulative offsets
+`[0,0,0,1,1,1,2,2,3,3,3,3]`. The exported graph used two
+`aten.bmm.default` calls with three selected matrices each.
+Check both projections against the actual parameter banks.
+Capture ended before the independent dispatch checks to avoid
+recording their reference operations as live calls.
+
+Dispatch order was 8, 3, 6. Native used 3, 6, 8 during the two
+products and restored the dispatch order before weighting.
+Export kept the original order. The observed token, expert
+weights, gate half and SiLU outputs matched by ID. Only expert
+3 differed, at packed coordinate 34 (up coordinate 10), gated
+feature 10, then down and weighted channels 5, 9, 34 and 46.
+All indices are zero-based. Each recorded tensor was removed
+and separately changed at one coordinate. Both paths rejected
+every fault, including rotated IDs and shifted down inputs.
+These checks bind the operands. The local rounding comparison
+requires independent arithmetic.

@@ -2810,6 +2810,158 @@ def test_joint_expert_channels(pinned_yarn):
     assert run.logits.argmax() == 104
 
 
+class ExpertProducts(TorchFunctionMode):
+  """Record the two products and the intervening operations at one sparse token."""
+
+  def __init__(self):
+    super().__init__()
+    self.calls = {}
+
+  def record(self, **values):
+    for name, value in values.items():
+      if name in self.calls:
+        raise ValueError(f"repeated expert {name}")
+      self.calls[name] = value.clone()
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    options = kwargs or {}
+    out = func(*args, **options)
+    if not args or not isinstance(args[0], torch.Tensor) or a.is_fake(args[0]):
+      return out
+    x = args[0]
+    aten = torch.ops.aten
+    grouped_mm = getattr(torch, "_grouped_mm", None)
+    if func in (grouped_mm, aten.bmm.default):
+      name = "down" if "packed" in self.calls else "packed"
+      if func is grouped_mm:
+        self.record(**{name + "_offsets": options["offs"]})
+        weight, vector = args[1].transpose(-2, -1), out
+      else:
+        weight, x, vector = x, args[1].squeeze(-1), out.squeeze(-1)
+      self.record(**{name + "_input": x, name + "_bank": weight, name: vector})
+    elif func in (torch.nn.functional.silu, aten.silu.default) and x.shape == (3, 24):
+      self.record(gate=x, silu=out)
+    elif func in (torch.Tensor.mul, aten.mul.Tensor):
+      if x.shape == (3, 24):
+        self.record(factor=x, up=args[1], activated=out)
+      elif x.shape == (1, 3, 48):
+        self.record(selected=x, scales=args[1], weighted=out)
+    elif func in (torch.Tensor.sum, aten.sum.dim_IntList) and x.shape == (1, 3, 48):
+      self.record(terms=x, reduced=out)
+    return out
+
+
+def expert_operations(pinned):
+  model, cache = context_prefix(pinned, torch.float16, EXPERT_PREFIX)
+  block = model.model.layers[0].mlp
+  eager = ExpertProducts()
+
+  def dispatch(_, args):
+    eager.record(token=args[0], ids=args[1])
+
+  with block.experts.register_forward_pre_hook(dispatch), eager:
+    native, source = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
+  swap = {i: call["context"] for i, call in enumerate(source)}
+  # Stop capture before dispatch independently evaluates SiLU and the weighted sum.
+  with LiveContexts(swap) as trace, ExpertProducts() as batched:
+    run, mixture, mask = read_export_index(model, cache, None, EXPERT_PREFIX)
+  export = check_export_route(model, EXPERT_PREFIX, run, mixture, mask)
+  check_context_reads(model, export, export_index_step, trace.calls, swap, case=EXPERT_PREFIX)
+  batched.record(token=mixture.calls["projection"][0][0].half(), ids=mixture.calls["topk"][-1][1])
+  return block, ((native.route, eager.calls), (export.route, batched.calls))
+
+
+def check_expert_operations(block, route, grouped, calls):
+  def read(name):
+    if name not in calls:
+      raise ValueError(f"missing expert {name}")
+    return calls[name]
+
+  def exact(name, expected):
+    actual = read(name)
+    if actual.dtype != expected.dtype or not torch.equal(actual, expected):
+      raise a.NumericalConflict(f"expert {name} mismatch")
+    return actual
+
+  ids = read("ids")
+  if ids.dtype != torch.long or ids.tolist() != [[8, 3, 6]]:
+    raise a.NumericalConflict("expert dispatch order")
+  sorted_ids, order = ids[0].sort()
+  torch.testing.assert_close(sorted_ids, route["expert_ids_0"][0, 0], rtol=0, atol=0)
+  # Grouped products run by expert ID. Batched products retain dispatch order.
+  slots = torch.arange(3) if grouped else order
+  for name, bank in (("packed", block.experts.gate_up_proj), ("down", block.experts.down_proj)):
+    if grouped:
+      counts = torch.bincount(sorted_ids, minlength=bank.size(0))
+      exact(name + "_offsets", counts.cumsum(0, dtype=torch.int32))
+      exact(name + "_bank", bank)
+    else:
+      exact(name + "_bank", bank[ids[0]])
+  inputs = exact("packed_input", read("token").repeat(3, 1))
+  packed = read("packed")
+  gate, up = packed.chunk(2, -1)
+  exact("gate", gate)
+  exact("up", up)
+  silu = exact("silu", torch.nn.functional.silu(gate))
+  exact("factor", silu)
+  activated = exact("activated", silu * up)
+  exact("down_input", activated)
+  down = read("down")
+  restored = down[order.argsort()] if grouped else down
+  selected = exact("selected", restored.unsqueeze(0))
+  scales = route["expert_weights_0"][0, 0].view(3, 1)
+  multipliers = exact("scales", scales[order.argsort()].unsqueeze(0))
+  weighted = exact("weighted", selected * multipliers)
+  exact("terms", weighted)
+  reduced = exact("reduced", weighted.sum(1))
+  if not torch.equal(reduced.half(), route["routed_0"][0]):
+    raise a.NumericalConflict("routed expert result")
+  return {
+    "input": inputs,
+    "packed": packed[slots],
+    "silu": silu[slots],
+    "activated": activated[slots],
+    "down": down[slots],
+    "scales": scales,
+    "weighted": weighted[0, order],
+    "reduced": reduced[0],
+  }
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_expert_operations(pinned_yarn):
+  block, observed = expert_operations(pinned_yarn)
+  paired = []
+  for grouped, (route, calls) in zip((True, False), observed, strict=True):
+    check = partial(check_expert_operations, block, route, grouped)
+    terms = check(calls)
+    paired.append(terms)
+    for name, value in calls.items():
+      broken = calls.copy()
+      del broken[name]
+      with pytest.raises(ValueError, match=name):
+        check(broken)
+      broken[name] = value.clone()
+      broken[name][(0,) * value.ndim] += 1
+      with pytest.raises(a.NumericalConflict):
+        check(broken)
+    with pytest.raises(a.NumericalConflict, match="order"):
+      check({**calls, "ids": calls["ids"].roll(1)})
+    with pytest.raises(a.NumericalConflict, match="down_input"):
+      check({**calls, "down_input": calls["down_input"].roll(1, 0)})
+  left, right = paired
+  for name in ("input", "scales", "silu"):
+    torch.testing.assert_close(left[name], right[name], rtol=0, atol=0)
+  for name, slots in (
+    ("packed", [[0, 34]]),
+    ("activated", [[0, 10]]),
+    ("down", [[0, i] for i in (5, 9, 34, 46)]),
+    ("weighted", [[0, i] for i in (5, 9, 34, 46)]),
+  ):
+    assert (left[name] != right[name]).nonzero().tolist() == slots
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

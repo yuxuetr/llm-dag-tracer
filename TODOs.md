@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P858–P862](#p858p862-design-and-acceptance) — **4/5 tasks complete** (T1109–T1113).
+[P858–P862](#p858p862-design-and-acceptance) — **5/5 tasks complete** (T1109–T1113).
 
 
 [P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
@@ -8800,6 +8800,6 @@ No protocol, runtime or public field changes are planned.
 
 ## P862 — Reconcile the evidence
 
-**Progress** — **0/1 engine tasks complete** (T1113). **P1**
+**Progress** — **1/1 engine tasks complete** (T1113). **P1**
 
-- [ ] **T1113** *(TODO)* T1112. Reconcile both test collections, native field counts, configuration digests and numerical archives. Record measured gaps and rank follow-up work.
+- [x] **T1113** *(DONE)* T1112. Reconcile both test collections, native field counts, configuration digests and numerical archives. Record measured gaps and rank follow-up work. — Both builds passed 7,634 Python and 93 Rust tests. The native rebuild and 410 profiles matched. Six single-row parent calls at width 2,048 matched isolated down projections. [T1113](calibration/verification.md#t1113-results).

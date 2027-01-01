@@ -37109,3 +37109,49 @@ these sums gave 0.41015625, 0.408203125 and 0.41015625.
 The control rejects a missing projection or a foreign ID.
 Both builds passed, including the eight adjacent V2 dispatch
 tests. These checks stop before shared addition.
+
+### T1112 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k 'v3_expert_parent or v3_expert_hidden_multiplier or v3_expert_fixed_products'`.
+Use the T1111 block, drawing the shared matrices immediately
+after the routed matrices with the same generator. A single
+V3.2 shared expert has width eight here. The V2 controls
+retain two shared experts and width sixteen. Run the gate
+on one row at a time for (792, 83), (792, 199), (793, 169),
+(794, 120) and (796, 210). Check the selected IDs against
+the batch and use each new gate result for dispatch.
+
+In both builds all ten calls per dtype (five rows times two
+buffer policies) kept the batch IDs and order, but at least
+one aligned multiplier changed on each call. Run all three
+dispatch implementations on each selection. Compare both
+grouped offsets against 256 cumulative counts and check each
+eager update by expert ID. Verify the shared branch against
+independent FP64 gate, up, SiLU and down calculations. Check
+the low-precision parent addition exactly.
+
+| Dtype | Compared to batched | Different down elements / 573,440 | Different routed elements / 71,680 | Different parent elements / 71,680 |
+| --- | --- | ---: | ---: | ---: |
+| BF16 | Grouped | 1 | 1 | 1 |
+| BF16 | Eager | 1 | 42,150 | 29,147 |
+| FP16 | Grouped | 626 | 64 | 30 |
+| FP16 | Eager | 626 | 41,927 | 28,975 |
+
+Grouped and eager down vectors matched each other exactly.
+Test each implementation against the same FP64 projections
+with absolute and relative tolerances of two dtype epsilons.
+The largest absolute error in units of epsilon was 3.596 for
+BF16 and 4.717 for FP16. After subtracting the relative
+allowance the largest remaining errors were 1.063 and 1.219.
+These are sample bounds. The separate product checks remain
+in force. Replaying the actual terms requires exact equality
+at the reduction and cast even where the projections differ.
+
+For each dtype and mode, substituting one adjacent FP32
+multiplier inside dispatch preserved the final output but
+failed the multiplication check. Bypassing multiplication
+also failed. Restoring dispatch reproduced the call. A
+separate identity projection control rejected a slot swap
+and a stale reduction after one FP16 step within tolerance.
+Both builds passed all 17 checks. No released weights or
+full-width expert activations were measured.

@@ -2102,6 +2102,11 @@ in the headers and prepared models, and FP32 at construction.
 All 174 V3-family correction buffers stay FP32. The inventory
 counts the three extra prediction layers separately.
 
+On [V3.2](calibration/verification.md#t1110-results), rounding
+only the correction buffer changed three BF16 selections
+and no FP16 selections in 1,536 rows per dtype. Even when
+the same eight experts win, their returned order can change
+the FP32 normalization denominator.
 
 The same command checks [V2 and V2-Lite](calibration/verification.md#t1087-results)
 at their published gate widths. V2 selects three groups by
@@ -2144,6 +2149,15 @@ when a one-step edit leaves the final output unchanged.
 Separate tests isolate [expert order](calibration/verification.md#t1100-results)
 and [shared projection rounding](calibration/verification.md#t1101-results).
 These synthetic checks give no accuracy estimate for released weights.
+
+The same expert suite checks [V3.2 slot order and
+cancellation](calibration/verification.md#t1111-results)
+with 256 experts, hidden size 7,168 and intermediate width
+eight. It [rechecks single-row parent calls](calibration/verification.md#t1112-results)
+with both buffer precisions. Batched and grouped kernels
+can round projections differently. The tests compare each
+to FP64, then reproduce each implementation's reduction
+and shared addition on its own products.
 
 
 For [routed exports](calibration/verification.md#t939-results), the tests

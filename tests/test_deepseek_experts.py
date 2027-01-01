@@ -52,11 +52,13 @@ def reference(block, x, ids, scales):
   down = torch.einsum("tsoi,tsi->tso", block.experts.down_proj[ids].double(), active)
   routed = (down * scales.double().unsqueeze(-1)).sum(1)
   shared = block.shared_experts
-  assert shared.gate_proj.weight.shape == shared.up_proj.weight.shape == (16, x.size(1))
-  assert shared.down_proj.weight.shape == (x.size(1), 16)
+  width = block.config.n_shared_experts * block.config.moe_intermediate_size
+  assert shared.gate_proj.weight.shape == shared.up_proj.weight.shape == (width, x.size(1))
+  assert shared.down_proj.weight.shape == (x.size(1), width)
   gate = x @ shared.gate_proj.weight.double().T
   up = x @ shared.up_proj.weight.double().T
-  return routed, (gate * gate.sigmoid() * up) @ shared.down_proj.weight.double().T
+  shared64 = (gate * gate.sigmoid() * up) @ shared.down_proj.weight.double().T
+  return down, (routed, shared64)
 
 
 def capture(block, x):
@@ -136,7 +138,7 @@ def test_v2_expert_dispatch(router_config, dtype):
   assert ids.shape == (6, 6)
   assert ids.unique().numel() == 36 - repeated
   assert int((ids.flatten().bincount() > 1).sum()) == repeated
-  expected = reference(block, x, ids, scales)
+  _, expected = reference(block, x, ids, scales)
   for mode in ("batched_mm", "grouped_mm", "eager"):
     block.config._experts_implementation = mode
     if mode == "eager":
@@ -175,12 +177,12 @@ def test_v2_expert_dispatch_faults(router_config):
   with pytest.raises(AssertionError, match="scales"):
     check_products(block, x, ids, scales.roll(1, 1), calls, True)
   shared = block.shared_experts(x)
-  expected = reference(block, x, ids, scales)
+  _, expected = reference(block, x, ids, scales)
   with pytest.raises(AssertionError, match="shared addition"):
     check_block(routed.view_as(output), routed, shared, expected)
   normalized = scales / scales.sum(1, keepdim=True) * router_config.routed_scaling_factor
   with pytest.raises(AssertionError, match="routed"):
-    check_block(output, routed, shared, reference(block, x, ids, normalized))
+    check_block(output, routed, shared, reference(block, x, ids, normalized)[1])
 
 
 class SwapProduct(TorchFunctionMode):
@@ -211,7 +213,7 @@ class SwapProduct(TorchFunctionMode):
 @torch.no_grad()
 def test_v2_expert_fp16_cross(router_config):
   block, x, ids, scales = sparse_case(router_config, torch.float16)
-  expected = reference(block, x, ids, scales)
+  _, expected = reference(block, x, ids, scales)
   shared = block.shared_experts(x)
   order = ids.flatten().sort().indices
   batched, baseline = capture(block, x)
@@ -601,7 +603,7 @@ def test_v2_expert_eager_updates(router_config, dtype):
   down = check_eager(block.experts, x, ids, scales, trace, actual)
   assert down.shape == (6, 6, x.size(1))
   output = block(x.view(2, 3, -1))
-  check_block(output, actual, block.shared_experts(x), reference(block, x, ids, scales))
+  check_block(output, actual, block.shared_experts(x), reference(block, x, ids, scales)[1])
 
 
 @pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
@@ -963,6 +965,8 @@ def capture_parent(block, rows, active):
   def rebase(_, args):
     x, ids, weights = args
     dispatch.append(args)
+    if active is None:
+      return
     # Keep the original softmax denominator and all candidate groups.
     local = torch.searchsorted(active, ids)
     assert (local < active.numel()).all() and torch.equal(active[local], ids), "inactive expert"
@@ -978,7 +982,10 @@ def capture_parent(block, rows, active):
   ):
     output = block(rows.unsqueeze(0))
   (selection,) = gate
-  routing.check_v2(block.gate, rows, trace.calls, selection)
+  if block.config.model_type == "deepseek_v2":
+    routing.check_v2(block.gate, rows, trace.calls, selection)
+  else:
+    routing.check_live(block.config, block.gate, rows, trace.calls, selection)
   _, weights, ids = selection
   # Dispatch hooks cannot see a substitution inside the expert implementation.
   consumed = [factor for _, factor, _ in products.terms]
@@ -1228,14 +1235,17 @@ def test_v2_expert_idle_removal(active_parent):
 @torch.no_grad()
 def test_v2_expert_hidden_multiplier(active_parent, mode, monkeypatch):
   parent, rows, active, _, _ = active_parent
-  row = rows[:1]
+  check_hidden_multiplier(parent, rows[:1], active, mode, monkeypatch)
+
+
+def check_hidden_multiplier(parent, row, active, mode, monkeypatch):
   experts = parent.experts
   forward = experts.forward
   experts.config._experts_implementation = mode
   dispatch, baseline = capture_parent(parent, row, active)
   routed, shared, output = baseline
   _, ids, weights = dispatch[0]
-  local = torch.searchsorted(active, ids)
+  local = ids if active is None else torch.searchsorted(active, ids)
   # Require an actual one-step change invisible after the shared addition.
   for step in range(2 * weights.size(1)):
     slot, direction = divmod(step, 2)
@@ -1285,12 +1295,16 @@ def v3_block(router_config, request):
   return block.to(request.param)
 
 
-def batched_slots(block, row, ids, factors):
-  block.config._experts_implementation = "batched_mm"
+def v3_dispatch(block, row, ids, factors, mode="batched_mm"):
+  block.config._experts_implementation = mode
+  if mode == "eager":
+    with ExpertTerms() as terms:
+      actual = block.experts(row, ids, factors)
+    return check_eager(block.experts, row, ids, factors, terms, actual), actual
   with ExpertProducts(tokens=1, slots=8, width=8, hidden=7168) as trace:
     actual = block.experts(row, ids, factors)
-  routed = check_products(block, row, ids, factors, trace.calls, False)
-  torch.testing.assert_close(actual, routed, rtol=0, atol=0, msg="batched sum")
+  routed = check_products(block, row, ids, factors, trace.calls, mode == "grouped_mm")
+  torch.testing.assert_close(actual, routed, rtol=0, atol=0, msg=f"{mode} sum")
   return trace.calls["selected"], actual
 
 
@@ -1319,8 +1333,8 @@ def test_v3_expert_bias_replay(v3_block, seed):
     token = x[i : i + 1]
     factors, ids = (v[i : i + 1] for v in before[1:])
     scales, picks = (v[i : i + 1] for v in after[1:])
-    left, original = batched_slots(v3_block, token, ids, factors)
-    right, result = batched_slots(v3_block, token, picks, scales)
+    left, original = v3_dispatch(v3_block, token, ids, factors)
+    right, result = v3_dispatch(v3_block, token, picks, scales)
     if not stable[i]:
       # Seven shared experts must keep their projections despite renormalization.
       a, b = (ids[0, :, None] == picks[0, None, :]).nonzero(as_tuple=True)
@@ -1328,7 +1342,7 @@ def test_v3_expert_bias_replay(v3_block, seed):
       torch.testing.assert_close(left[:, a], right[:, b], rtol=0, atol=0)
       continue
     aligned, fixed = align_slots(ids, picks, factors, left)
-    replayed, middle = batched_slots(v3_block, token, picks, aligned)
+    replayed, middle = v3_dispatch(v3_block, token, picks, aligned)
     exact = partial(torch.testing.assert_close, rtol=0, atol=0)
     exact(right, fixed, msg="permuted projections")
     exact(replayed, fixed, msg="fixed projections")
@@ -1366,3 +1380,63 @@ def test_v3_expert_cancellation():
     align_slots(ids, picks, weights, fixed[:, :-1])
   with pytest.raises(ValueError, match="slot alignment"):
     align_slots(ids, picks.clamp(max=189), weights, fixed)
+
+
+def check_v3_sum(mode, ids, factors, down, ideal, actual):
+  # Projection kernels can round differently. Check each against the same FP64
+  # slots, then require the exact reduction on that implementation's products.
+  tolerance = 2 * torch.finfo(down.dtype).eps
+  torch.testing.assert_close(
+    down.double(), ideal, rtol=tolerance, atol=tolerance, msg="slot projection"
+  )
+  terms = down * factors.unsqueeze(-1)
+  expected = (
+    reductions(terms, ids, down.dtype)[-1] if mode == "eager" else terms.sum(1).to(down.dtype)
+  )
+  torch.testing.assert_close(actual, expected, rtol=0, atol=0, msg=f"{mode} fixed products")
+
+
+@pytest.mark.parametrize("seed,index", [(792, 83), (792, 199), (793, 169), (794, 120), (796, 210)])
+@torch.no_grad()
+def test_v3_expert_parent(v3_block, seed, index):
+  block = v3_block
+  x, first, second = routing.bias_pair(block.config, seed, block.experts.down_proj.dtype)
+  row = x[index : index + 1]
+  for gate, batch in (first, second):
+    block.gate = gate
+    with routing.Rankings() as trace:
+      selection = gate(row)
+    live = routing.check_live(block.config, gate, row, trace.calls, selection)
+    assert torch.equal(live.experts[0], batch[2][index].sort().values)
+    _, factors, ids = selection
+    ideal, expected = reference(block, row, ids, factors)
+    shared = block.shared_experts(row)
+    for mode in ("batched_mm", "grouped_mm", "eager"):
+      down, routed = v3_dispatch(block, row, ids, factors, mode)
+      dispatch, observed = capture_parent(block, row, None)
+      check_parent(row, ids, factors, routed, shared, expected, dispatch, observed)
+      check_v3_sum(mode, ids, factors, down, ideal, routed)
+
+
+@pytest.mark.parametrize("mode", ["batched_mm", "grouped_mm", "eager"])
+@torch.no_grad()
+def test_v3_expert_hidden_multiplier(v3_block, mode, monkeypatch):
+  x, (gate, _), _ = routing.bias_pair(v3_block.config, 793, v3_block.experts.down_proj.dtype)
+  v3_block.gate = gate
+  check_hidden_multiplier(v3_block, x[169:170], None, mode, monkeypatch)
+
+
+def test_v3_expert_fixed_products():
+  # A grouped projection may differ from the batched result within its own FP64 bound.
+  ids = torch.arange(8).unsqueeze(0)
+  factors = torch.full((1, 8), 0.3125)
+  down = torch.eye(8, dtype=torch.float16).unsqueeze(0)
+  actual = (down * factors.unsqueeze(-1)).sum(1).half()
+  edited = down.clone()
+  edited[0, 0, 0] += torch.finfo(down.dtype).eps
+  for mode in ("batched_mm", "grouped_mm", "eager"):
+    check_v3_sum(mode, ids, factors, down, down.double(), actual)
+    with pytest.raises(AssertionError, match="slot projection"):
+      check_v3_sum(mode, ids, factors, down.roll(1, 1), down.double(), actual)
+    with pytest.raises(AssertionError, match="fixed products"):
+      check_v3_sum(mode, ids, factors, edited, down.double(), actual)

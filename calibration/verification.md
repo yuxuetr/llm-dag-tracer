@@ -36372,3 +36372,25 @@ reduction and shared MLP.
 3. Isolate product casting, accumulation precision and order
    with fixed products, including Lite BF16 as the control.
    Keep CPU-specific difference counts in the calibration record.
+
+### T1094 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k wide`
+offline in both T1093 environments. Use the two published-width
+cases from [T1093](#original-projection-widths-on-one-repeated-expert)
+and bind the two original token rows before reducing the bank to
+one expert. The reference uses a boolean mask on the original
+gate to identify inputs and weights independently of the local
+slot mapping. The two matrices have 23,592,960 parameters for
+V2 and 8,650,752 for Lite. Compare the weighted output to FP64
+with absolute bounds of 0.001 for FP16 and 0.008 for BF16.
+Check the live multiplier, product and cast exactly on all
+three paths.
+
+The first output-only test missed a multiplier swap on Lite
+BF16 in both builds. Maximum absolute error was 0.00064544
+before the swap and 0.00367326 after it. Both fit the BF16
+bound. Inspecting the FP32 multiplier caught this swap as well
+as a unit multiplier. Reversing the two inputs failed the
+weighted output check. Removing one route failed the occurrence
+check. This covers two inputs to one synthetic expert per model.

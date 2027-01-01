@@ -1,4 +1,4 @@
-"""DeepSeek V2 sparse blocks with full gates, narrow experts and synthetic operands."""
+"""DeepSeek V2 gates and experts on synthetic operands at reduced and published widths."""
 
 import math
 from copy import deepcopy
@@ -10,7 +10,7 @@ import test_deepseek_routing as routing
 import torch
 from test_indexed_routing import ExpertProducts
 from torch.overrides import TorchFunctionMode
-from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe
+from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Experts, DeepseekV2Moe
 
 router_config = routing.router_config
 single_thread = routing.single_thread
@@ -446,3 +446,94 @@ def test_v2_expert_export_hidden_delta(router_config):
   ):
     check_export(block, graph, x, ids, scales, native)
   assert swap.hits == 1
+
+
+def repeated_inputs(x, ids, scales):
+  expert, expected = (43, [0, 5]) if x.size(1) == 5120 else (4, [1, 4])
+  rows, slots = (ids == expert).nonzero(as_tuple=True)
+  if rows.tolist() != expected:
+    raise ValueError(f"wrong occurrences for expert {expert}")
+  return expert, x[rows], scales[rows, slots, None]
+
+
+def isolated_expert(config, expert, dtype):
+  cfg = deepcopy(config)
+  cfg.n_routed_experts = cfg.num_experts_per_tok = 1
+  cfg._experts_implementation = "batched_mm"
+  net = DeepseekV2Experts(cfg).eval()
+  h, w = config.hidden_size, config.moe_intermediate_size
+  assert net.gate_up_proj.shape == (1, 2 * w, h)
+  assert net.down_proj.shape == (1, h, w)
+  assert sum(p.numel() for p in net.parameters()) == 3 * h * w
+  g = torch.Generator().manual_seed(797 + expert)
+  for p in net.parameters():
+    p.normal_(0, 1 / math.sqrt(p.size(-1)), generator=g)
+  return net.to(dtype), cfg
+
+
+def isolated_reference(net, x, ids, scales, expert):
+  # Boolean selection in token order, independent of the mapping to local ID zero.
+  selected = ids == expert
+  packed = x[selected.any(1)].double() @ net.gate_up_proj[0].double().T
+  gate, up = packed.chunk(2, -1)
+  down = (gate * gate.sigmoid() * up) @ net.down_proj[0].double().T
+  return down, scales[selected].unsqueeze(-1)
+
+
+class ExpertTerms(TorchFunctionMode):
+  """Observe each routing multiplier before the product is cast or reduced."""
+
+  def __init__(self):
+    super().__init__()
+    self.terms = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    out = func(*args, **(kwargs or {}))
+    if func is torch.Tensor.mul and isinstance(args[1], torch.Tensor) and args[1].size(-1) == 1:
+      self.terms.append((args[0], args[1], out))
+    return out
+
+
+def check_wide(net, rows, local, weights, expected):
+  with ExpertTerms() as trace:
+    actual = net(rows, local, weights)
+  ((product, multiplier, term),) = trace.terms
+  down, target = expected
+  torch.testing.assert_close(
+    multiplier.view_as(target), target, rtol=0, atol=0, msg="expert weight"
+  )
+  weighted = product.view_as(rows) * target
+  torch.testing.assert_close(term.view_as(rows), weighted, rtol=0, atol=0)
+  torch.testing.assert_close(actual, weighted.to(rows.dtype), rtol=0, atol=0)
+  atol = 0.001 if rows.dtype == torch.float16 else 0.008
+  torch.testing.assert_close(
+    actual.double(), down * target.double(), rtol=0, atol=atol, msg="weighted expert"
+  )
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_wide(router_config, dtype):
+  _, x, ids, scales = sparse_case(router_config, dtype)
+  expert, rows, weights = repeated_inputs(x, ids, scales)
+  net, cfg = isolated_expert(router_config, expert, dtype)
+  # Compute the reference on the original tokens before rebasing the expert ID.
+  expected = isolated_reference(net, x, ids, scales, expert)
+  local = torch.zeros((2, 1), dtype=torch.long)
+  for mode in ("batched_mm", "grouped_mm", "eager"):
+    cfg._experts_implementation = mode
+    assert net.config is cfg
+    check_wide(net, rows, local, weights, expected)
+  with pytest.raises(AssertionError, match="weighted expert"):
+    check_wide(net, rows.flip(0), local, weights, expected)
+  for wrong in (weights.flip(0), torch.ones_like(weights)):
+    with pytest.raises(AssertionError, match="expert weight"):
+      check_wide(net, rows, local, wrong, expected)
+
+  incomplete = ids.clone()
+  i, j = (ids == expert).nonzero()[0]
+  incomplete[i, j] = -1
+  with pytest.raises(ValueError, match="occurrences"):
+    repeated_inputs(x, incomplete, scales)
+  assert router_config.num_experts_per_tok == 6 and router_config.num_experts in (64, 160)

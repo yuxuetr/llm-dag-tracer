@@ -74,9 +74,7 @@ def prepared_inputs(pinned, seed, dtype, *, case=CASE):
 
 
 @contextmanager
-def native_route(stage, block, tokens, valid, *, layer=1):
-  if valid.shape != tokens.shape:
-    raise ValueError(f"{stage}: invalid query mask")
+def capture_route(stage, block, tokens, *, layer):
   observed, rankings, projected = {}, [], []
 
   class RouterCalls(TorchFunctionMode):
@@ -95,12 +93,20 @@ def native_route(stage, block, tokens, valid, *, layer=1):
       block.gate.register_forward_pre_hook(lambda _, args: projected.append(args[0]))
     )
     a.observe_mixture(stack, block, tokens, observed, layer=layer)
-    yield observed
+    yield observed, rankings, projected
   if len(projected) != 1:
     raise ValueError(f"{stage}: missing or repeated gate")
-  x = projected[0]
   if "dispatch" not in observed:
     raise ValueError(f"{stage}: missing dispatch")
+
+
+@contextmanager
+def native_route(stage, block, tokens, valid, *, layer=1):
+  if valid.shape != tokens.shape:
+    raise ValueError(f"{stage}: invalid query mask")
+  with capture_route(stage, block, tokens, layer=layer) as (observed, rankings, projected):
+    yield observed
+  x = projected[0]
   groups, chosen, scales = a.check_router(
     stage,
     block,
@@ -3080,6 +3086,96 @@ def test_joint_expert_up_replay(pinned_yarn):
   torch.testing.assert_close(run.states, native.states, rtol=0, atol=0)
   torch.testing.assert_close(run.scores, native.scores, rtol=0, atol=0)
   torch.testing.assert_close(run.logits, native.logits, rtol=0, atol=0)
+
+
+def check_cutoff_rank(block, source, x, observed, calls):
+  gate = block.gate
+  bias = gate.e_score_correction_bias
+  assert bias.dtype == torch.float32 and torch.equal(bias.double(), source.e_score_correction_bias)
+  assert x.dtype == gate.weight.dtype == torch.float16 and x.shape == (64, 48)
+  assert torch.equal(gate.weight, source.weight.half())
+  logits = observed["router_logits_0"][0]
+  # The strict check covers projection, biased group inputs, leaders and candidate mask.
+  try:
+    a.check_router(
+      "warm.1152", block, x, logits, calls, valid=torch.ones(64, dtype=torch.bool), layer=0
+    )
+  except ValueError as error:
+    if str(error) != "ambiguous warm.1152.expert cutoff at [25]":
+      raise
+  else:
+    pytest.fail("expected strict rejection at query 1113")
+
+  candidates, chosen = calls[-1]
+  values, order = candidates.sort(-1, descending=True)
+  gaps = values[:, 2] - values[:, 3]
+  assert (gaps <= 1e-6).nonzero().tolist() == [[25]]
+  ids, slots = chosen.sort(-1)
+  if not torch.equal(ids, order[:, :3].sort(-1).values) or not torch.equal(
+    ids, observed["dispatch"]
+  ):
+    raise a.NumericalConflict("cutoff dispatch")
+  scores = logits.sigmoid().gather(1, chosen)
+  weights = scores / scores.sum(-1, keepdim=True) * gate.routed_scaling_factor
+  torch.testing.assert_close(
+    weights.gather(1, slots), observed["expert_weights_0"][0], atol=0, rtol=0
+  )
+  assert order[25, :4].tolist() == [10, 7, 8, 6]
+  assert gaps[25].item() == pytest.approx(8.34465027e-7, abs=1e-14)
+
+  # Change only weight precision, recomputing group selection for each projection.
+  for weight, name, target in (
+    (gate.weight.double(), "rounded", 8.27170290e-7),
+    (source.weight, "pre-cast", 4.75125877e-6),
+  ):
+    choice = (x[25].double() @ weight.T).sigmoid() + bias.double()
+    groups = choice.view(4, 3).sort(-1).values[:, -2:].sum(-1)
+    winners = a.ranked(groups, 2, "group")
+    assert winners.tolist() == [3, 2]
+    eligible = (winners[:, None] * 3 + torch.arange(3)).flatten()
+    assert eligible[choice[eligible].argsort(descending=True)][:4].tolist() == [10, 7, 8, 6]
+    if not math.isclose((choice[8] - choice[6]).item(), target, abs_tol=1e-14):
+      raise a.NumericalConflict(f"wrong {name} expert gap")
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_cutoff_rank(pinned_yarn):
+  _, model, weights, _ = released_decoder(pinned_yarn, torch.float16, "parameters", seed=791)
+  move_mixture_first(model, weights)
+  block = model.model.layers[0].mlp
+  source = weights.model.layers[0].mlp.gate
+  captured = []
+
+  @contextmanager
+  def observe(end, tokens, valid):
+    stage = f"warm.{end}"
+    assert valid.all()
+    if end == 1152:
+      with capture_route(stage, block, tokens, layer=0) as (observed, calls, inputs):
+        yield
+      captured.append((inputs[0].flatten(0, 1), observed, calls))
+    else:
+      with native_route(stage, block, tokens, valid, layer=0):
+        yield
+
+  indexed.released_history(model, seed=791, observe=observe)
+  ((x, observed, calls),) = captured
+  check_cutoff_rank(block, source, x, observed, calls)
+  with pytest.raises(ValueError, match="missing MoE topk"):
+    check_cutoff_rank(block, source, x, observed, calls[:-1])
+  with pytest.raises(a.NumericalConflict, match="router_logits"):
+    check_cutoff_rank(block, source, x.roll(1, 0), observed, calls)
+  with pytest.raises(a.NumericalConflict, match="dispatch"):
+    check_cutoff_rank(
+      block, source, x, {**observed, "dispatch": observed["dispatch"].roll(1, 0)}, calls
+    )
+  masked, chosen = calls[-1]
+  with pytest.raises(a.NumericalConflict, match="candidate_scores"):
+    check_cutoff_rank(block, source, x, observed, [*calls[:-1], (masked.roll(1, 1), chosen)])
+  source.weight.copy_(block.gate.weight)
+  with pytest.raises(a.NumericalConflict, match="pre-cast"):
+    check_cutoff_rank(block, source, x, observed, calls)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

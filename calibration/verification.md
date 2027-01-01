@@ -35458,3 +35458,27 @@ different inputs, so these counts cannot rank kernel accuracy.
    directions. Isolate the eager score, probability and output
    rounding effects behind the three missing local changes.
    Keep these interventions outside precision grades.
+
+### T1074 results
+
+Use the [T1073 environments](#t1073-results) and run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_cutoff_rank or joint_early_warmup or joint_native_faults'`.
+For seed 791 and parameter-only FP16, the same hooks capture
+the three top-k operands, selected IDs, projection and dispatch
+for both strict and diagnostic runs. The strict test still stops
+at query 1113. The separate diagnostic checks the other 31
+chunks normally. In the 64-token chunk ending at length 1152
+it requires that exact exception with every query marked valid.
+
+Both builds reproduced the [three gaps](#sensitivity-of-the-excluded-fp16-warm-up).
+The only gap at or below 1e-6 occurred at slot 25. Sorting the
+masked candidates confirmed experts 10, 7 and 8 ahead of 6.
+Dispatch matched those IDs and the weights normalized from
+unbiased sigmoid scores. Recomputing both projections in FP64
+at fixed input kept groups 3 and 2. Only the pre-cast weight
+comparison cleared 1e-6. These local projections reuse the live
+FP16 activation. They do not establish an independent prefix.
+
+Removing a top-k call, shifting the input, mask or dispatch,
+and passing rounded weights as the original each failed at
+the corresponding check. The strict cutoff remains unchanged.

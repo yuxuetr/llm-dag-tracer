@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P775–P779](#p775p779-design-and-acceptance) — **1/5 tasks complete** (T1026–T1030).
+[P775–P779](#p775p779-design-and-acceptance) — **2/5 tasks complete** (T1026–T1030).
 
 [P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
 
@@ -7825,9 +7825,9 @@ Preserve FP32 checks, T1022 limits and public field accounting.
 
 ## P776 — Check exported low-precision dispatch
 
-**Progress** — **0/1 engine tasks complete** (T1027). **P0**
+**Progress** — **1/1 engine tasks complete** (T1027). **P0**
 
-- [ ] **T1027** *(TODO)* T1026. Fix the correction bias check and validate two exported decode steps with six carried states. Include all five changed native requests and stable controls. Detect isolated rank, precision, dispatch and handoff faults even after a changed decision.
+- [x] **T1027** *(DONE)* T1026. Fix the correction bias check and validate two exported decode steps with six carried states. Include all five changed native requests and stable controls. Detect isolated rank, precision, dispatch and handoff faults even after a changed decision. — Ten of 16 requests matched throughout. Seed 797 exposed an export-only reversal. Both builds passed 19 joint export and 226 adjacent routing tests. [T1027](calibration/verification.md#t1027-results).
 
 ## P777 — Calibrate and challenge the joint path
 

@@ -36690,3 +36690,108 @@ and an output with the shared contribution omitted. This
 checks the sampled parent with compact expert storage. It
 does not allocate inactive experts, load released weights
 or establish accuracy for a full decoder.
+
+### T1103 results
+
+Repeat the [offline checks](#t1098-results) with Python 3.12.9,
+PyTorch 2.15.0, Diffusers 0.43.0 and Transformers 5.26.0
+or 5.28.0.dev0 at clean source revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. Each fresh
+collection with generation enabled matched 7,558 distinct
+passing Python IDs, including 56 expert cases, up by 14.
+The two-rank Gloo case skipped in the sandbox passed separately
+on loopback. Both environments passed Pyright on src and tests
+and 93 offline Rust tests with CLI enabled. Ruff checked 127
+files. The existing 17 export assignment warnings, one legacy
+weight normalization warning and macOS SDK diagnostics remain.
+
+All 75 configuration digests and 16 archive digests matched.
+The 74 FP32 profiles from T919, 336 SDPA profiles from T957
+and T914 native rebuild from saved graphs matched their
+archives byte for byte. The 69 native passes retain 5,197 of
+5,673 applicable fields verified. The 476 remaining include
+414 partial compute fields, 36 unknown kernel costs, 15 missing
+header checks, five unknown position limits, three index
+conflicts and three mismatches. V2 and Lite each retain 83 of
+91 verified, six partial and two unknown. The 75 public
+releases retain 5,300 of 6,296 applicable fields verified,
+six without a native pass and none fully verified.
+
+#### Same experts with a different number of rows
+
+Run the T1102 setup on one CPU thread under `torch.no_grad()`.
+For each implementation compare the same two rows as one
+sequence of length two and two separate length-one calls.
+Reuse the same eleven-expert bank, leaving five experts idle
+in each single-row call. Check each gate with `capture_parent`
+and each routed result with `check_active` on the corresponding
+rows of the original FP64 target. Concatenate the single-row
+results in input order. Both builds gave the same counts.
+
+| Model | Changed FP32 multipliers / 12 | Batched | Grouped | Eager |
+| --- | ---: | ---: | ---: | ---: |
+| V2 FP16 | 12 | 39 | 39 | 57 |
+| V2 BF16 | 11 | 3 | 3 | 18 |
+| Lite FP16 | 12 | 5 | 5 | 3 |
+| Lite BF16 | 12 | 0 | 0 | 0 |
+
+The last three columns count changed final elements out of
+10,240 for V2 or 4,096 for Lite. Every slot ID, down vector
+and shared output stayed fixed within each implementation.
+Rerunning the two-row experts with the concatenated single-row
+multipliers alone reproduced each single-row routed sum and
+final output exactly. Lite BF16 had three changed routed
+elements for batched and four for grouped. Adding the shared
+branch hid all of them. These are block input shapes without
+a decoder cache.
+
+To check the five idle experts, copy each row's six selected
+matrices per projection into a smaller bank in ascending
+original ID order. Remap slots using the inverse of the
+sorted unique IDs. In both builds all 24 comparisons (two
+models, two dtypes, two rows, three implementations) retained
+every down vector and routed output exactly. The two grouped
+products each used the cumulative counts of local IDs. For
+the first V2 row those offsets were
+`[0, 0, 0, 1, 2, 3, 4, 4, 4, 5, 6]` with eleven experts
+and `[1, 2, 3, 4, 5, 6]` with six.
+
+#### When a group changes at the cutoff
+
+Revisit the [T1086 FP32 inputs](#t1086-results) with the
+original 160-way gate. Compare the aligned two-row block
+starting at `row // 2 * 2` and the selected row alone.
+For the union of selected IDs, compute T1099 isolated FP64
+down vectors on that row using synthetic FP32 matrices.
+Form three weighted sums in FP64 using the full gate's FP32
+softmax times 16. First take the two-row IDs and scores.
+Then change only the selected IDs to the single-row set.
+Finally use the single-row scores too. The middle sum is a
+diagnostic substitution across groups, outside native routing.
+
+| Seed and row | Unique IDs | Max total change | Max from IDs | Max from scores |
+| --- | ---: | ---: | ---: | ---: |
+| 792, 181 | 9 | 1.853381 | 1.853379 | 0.00000419 |
+| 795, 126 | 6 | 0.00000463 | 0 | 0.00000463 |
+
+Both builds replaced IDs 8, 14 and 17 with 34, 36 and 85 on
+the first row when run alone. The second retained all six.
+The maxima need not add. Both rows failed strict comparison
+at both sizes, including seed 795 where the live two-row gap
+alone would pass. These are synthetic routed contributions,
+excluding the shared branch and any released checkpoint.
+They quantify sensitivity and provide no additional passes.
+
+#### Priorities after T1103
+
+1. Extend the T1086 cutoff checks through routed contributions.
+   Keep the full softmax and use the union of selected IDs.
+   Separate set changes from score changes while retaining
+   all ambiguous rows as strict exclusions.
+2. Replay the T1102 parent one row at a time, binding
+   multipliers to the actual call shape. Check fixed-product
+   substitutions even where the shared sum hides the change.
+3. Compare each single-row run on the eleven-expert bank
+   with a six-expert subset in the same original ID order.
+   Check idle slots and grouped offsets without materializing
+   the inactive portion of the original 160 or 64 experts.

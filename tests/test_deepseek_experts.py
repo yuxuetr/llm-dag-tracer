@@ -2,11 +2,13 @@
 
 import math
 from copy import deepcopy
+from functools import partial
 
 import pytest
 import test_deepseek_routing as routing
 import torch
 from test_indexed_routing import ExpertProducts
+from torch.overrides import TorchFunctionMode
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe
 
 router_config = routing.router_config
@@ -61,12 +63,15 @@ def capture(block, x):
   return trace.calls, output
 
 
+def require(calls, name, expected):
+  if name not in calls:
+    raise ValueError(f"missing expert {name}")
+  torch.testing.assert_close(calls[name], expected, rtol=0, atol=0, msg=name)
+  return calls[name]
+
+
 def check_products(block, x, ids, scales, calls, grouped):
-  def exact(name, expected):
-    if name not in calls:
-      raise ValueError(f"missing expert {name}")
-    torch.testing.assert_close(calls[name], expected, rtol=0, atol=0, msg=name)
-    return calls[name]
+  exact = partial(require, calls)
 
   flat = ids.flatten()
   order = flat.sort().indices if grouped else torch.arange(flat.numel())
@@ -94,12 +99,16 @@ def check_products(block, x, ids, scales, calls, grouped):
       silu = exact("silu", torch.nn.functional.silu(gate))
       exact("factor", silu)
       inputs = exact("down_input", exact("activated", silu * up))
-  restored = calls["down"][order.argsort()].view(6, 6, -1)
-  selected = exact("selected", restored)
+  return check_reduction(calls, calls["down"][order.argsort()], scales)
+
+
+def check_reduction(calls, down, scales):
+  exact = partial(require, calls)
+  selected = exact("selected", down.view(6, 6, -1))
   exact("scales", scales.unsqueeze(-1))
   weighted = exact("weighted", selected * scales.unsqueeze(-1))
   exact("terms", weighted)
-  return exact("reduced", weighted.sum(1)).to(x.dtype)
+  return exact("reduced", weighted.sum(1)).to(down.dtype)
 
 
 def check_block(output, routed, shared, expected):
@@ -170,3 +179,76 @@ def test_v2_expert_dispatch_faults(router_config):
   normalized = scales / scales.sum(1, keepdim=True) * router_config.routed_scaling_factor
   with pytest.raises(AssertionError, match="routed"):
     check_block(output, routed, shared, reference(block, x, ids, normalized))
+
+
+class SwapProduct(TorchFunctionMode):
+  """Substitute one observed projection while the official block runs the remaining ops."""
+
+  def __init__(self, name, baseline, replacement):
+    super().__init__()
+    self.name = name
+    self.baseline = baseline
+    self.replacement = replacement
+    self.hits = 0
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    out = func(*args, **(kwargs or {}))
+    if (
+      func not in (torch.bmm, getattr(torch, "_grouped_mm", None))
+      or out.shape[:2] != self.baseline.shape
+    ):
+      return out
+    self.hits += 1
+    torch.testing.assert_close(
+      out.view_as(self.baseline), self.baseline, rtol=0, atol=0, msg=f"{self.name} baseline"
+    )
+    return self.replacement.view_as(out)
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_fp16_cross(router_config):
+  block, x, ids, scales = sparse_case(router_config, torch.float16)
+  expected = reference(block, x, ids, scales)
+  shared = block.shared_experts(x)
+  order = ids.flatten().sort().indices
+  batched, baseline = capture(block, x)
+  block.config._experts_implementation = "grouped_mm"
+  grouped, _ = capture(block, x)
+  for use_groups, source, dest, perm in (
+    (False, grouped, batched, order.argsort()),
+    (True, batched, grouped, order),
+  ):
+    block.config._experts_implementation = "grouped_mm" if use_groups else "batched_mm"
+    packed = source["packed"][perm]
+    with SwapProduct("packed", dest["packed"], packed) as swap:
+      calls, output = capture(block, x)
+    assert swap.hits == 1
+    routed = check_products(block, x, ids, scales, calls, use_groups)
+    torch.testing.assert_close(calls["down_input"], source["activated"][perm], rtol=0, atol=0)
+    check_block(output, routed, shared, expected)
+    # A fixed down kernel cannot change a slot with identical operands.
+    fixed = (calls["down_input"] == dest["down_input"]).all(1)
+    assert torch.equal(calls["down"][fixed], dest["down"][fixed])
+
+  block.config._experts_implementation = "batched_mm"
+  # Nudge gate or up by one FP16 step even on CPUs where both kernels agree.
+  expert = 90 if router_config.num_experts == 160 else 20
+  slot = (ids[0] == expert).nonzero().item()
+  for channel in (2, 10):
+    packed = batched["packed"].clone()
+    packed[slot, channel] = torch.nextafter(packed[slot, channel], packed.new_tensor(torch.inf))
+    with SwapProduct("packed", batched["packed"], packed) as swap:
+      calls, output = capture(block, x)
+    assert swap.hits == 1
+    assert (calls["activated"] != batched["activated"]).nonzero().tolist() == [[slot, 2]]
+    assert (calls["down"] != batched["down"]).any(1).nonzero().flatten().tolist() == [slot]
+    require(calls, "scales", batched["scales"])
+    assert (output != baseline).any(-1).nonzero().tolist() == [[0, 0]]
+    routed = check_reduction(calls, calls["down"], scales)
+    torch.testing.assert_close(output.flatten(0, 1), routed + shared, rtol=0, atol=0)
+  with (
+    pytest.raises(AssertionError, match="packed baseline"),
+    SwapProduct("packed", batched["packed"].roll(1, 0), batched["packed"]),
+  ):
+    capture(block, x)

@@ -36176,3 +36176,35 @@ shared output must match the block exactly. Eager uses per-expert
 casts with indexed accumulation, so only the batched and grouped
 paths are checked for one FP32 reduction before casting.
 These are synthetic blocks of width eight per expert.
+
+### T1090 results
+
+Repeat the T1089 command with `-k fp16_cross`. Both builds
+passed the two crossings and all ten block tests. Exchange the
+packed results between actual grouped and batched calls after
+aligning by slot. Require one replacement, an exact unmodified
+baseline and the source activation at the destination down
+input. Recheck the observed reduction and shared addition.
+
+The table counts unequal elements relative to batched execution
+throughout. Count the restored down tensor over 36H elements
+and the FP32 sum, FP16 cast and final result over 6H each.
+H is 5,120 for V2 or 2,048 for Lite. Both CPU builds agreed.
+
+| Model | Grouped stages | Down | Sum | Cast | With shared |
+| --- | --- | ---: | ---: | ---: | ---: |
+| V2 | Through activation | 1,948 | 1,948 | 841 | 545 |
+| V2 | Down only | 14 | 14 | 1 | 1 |
+| V2 | Both | 1,962 | 1,962 | 843 | 546 |
+| Lite | Through activation | 354 | 354 | 104 | 6 |
+| Lite | Down only | 9 | 9 | 0 | 0 |
+| Lite | Both | 360 | 359 | 103 | 6 |
+
+For example, the two Lite down counts sum to 363 while
+the combined path changes 360. Each row is a separate
+intervention. Kernel differences can depend on the CPU.
+For a controlled check, move packed channel 2 or 10 one
+FP16 step toward positive infinity on the first token,
+expert 90 or 20 respectively for V2 or Lite. Both edits
+affect activation channel 2 and only that token. A rolled
+baseline fails before substitution.

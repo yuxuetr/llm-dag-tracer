@@ -35134,3 +35134,88 @@ the mask and scale. At both sites the FP32 result rounded to
 the observed value and FP64 to the reference. This does not
 identify the operations inside SDPA. The checks reject missing
 reads, isolated coordinate changes and shifted masks.
+
+### T1068 results
+
+Repeat the [T1063 offline procedure](#t1063-results) using
+Python 3.12.9, PyTorch 2.15.0 and Diffusers 0.43.0 with
+Transformers 5.26.0 and 5.28.0.dev0 from the clean checkout
+at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. The eight new
+tests run with `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_context`.
+On each build 7,413 distinct passing test IDs matched the
+entire fresh `--with-generation --collect-only -q` collection.
+This includes the two-rank Gloo test rerun on loopback after
+one sandbox skip. There were 17 reviewed tensor assignment
+warnings and one legacy weight normalization warning per build.
+Both offline Rust CLI runs passed 93 tests with existing
+xcrun SDK diagnostics. Pyright passed on src and tests in
+both environments. Ruff format and lint passed on 125 files.
+
+All 16 archive digests matched. Both T919 FP32 reports (74 cases),
+T957 precision reports (168 calibration and 168 holdout cases)
+and T914 native rebuilds from saved graphs matched byte for byte.
+Verify all 75 pinned configuration digests and resolve 69 native
+models offline. The five missing position limits and three
+absent header sets remain unchanged. Of 5,673 applicable fields
+for the 69, 5,197 are verified, 414 partial, 56 unknown, three
+conflicting and three mismatched. All 36 opaque cost fields
+include top-k. All 75 releases together have 5,300 verified
+fields out of 6,296. None passes every applicable field.
+No production, protocol or release-grade changes.
+
+#### An independent prefix and a remaining MoE difference
+
+For a diagnostic, repeat T1065 with both the parameter-cast
+`released_decoder` and `indexed.released_history` set to seed
+791. Move the MoE first before filling the cache. Append token
+2048 natively, then use the same history in native decode
+and `indexed.replay_indexed` at token 2049. Observe real calls
+with `LiveContexts`. Both casts excluded columns 33 and 1437
+and chose token 104 throughout. The first-layer inputs matched
+but 125 BF16 and 127 FP16 context elements differed. The
+following counts compare each receiver with the untouched
+opposite path, out of 128 logits. Both builds agreed.
+
+| Receiver | Dtype | Original | First only | Second only | Both |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Eager | BF16 | 73 | 57 | 72 | 0 |
+| Export | BF16 | 73 | 28 | 69 | 0 |
+| Eager | FP16 | 51 | 13 | 24 | 0 |
+| Export | FP16 | 51 | 44 | 21 | 17 |
+
+Keep model and token seeds separate. With model seed 789 and
+token seed 791, the omissions were 783 and 372, the greedy
+token was 49 and both substitutions aligned all logits in
+both directions and casts.
+
+For the remaining FP16 export with both eager contexts,
+compare `native_route` with `ExportMixture.dispatch` on the
+first block. The router logits, groups 1 and 2, experts 3, 6
+and 8, weights and shared output matched. The routed output
+differed at channels 9, 34 and 46. Only 46 differed after
+addition to the shared output. Its eager and exported values
+were 0.00023937225341796875 and 0.00023746490478515625.
+
+In three fresh exports bind the single ATen addition whose two
+inputs match those recorded routed and shared tensors. Before
+the addition copy just one routed channel from eager. At 9
+or 34 the rounded sum and logits did not change. At 46 one
+sum element changed, all 74 differing second-layer query
+coordinates aligned and all 17 logit differences disappeared.
+This local intervention leaves the [T1051](#t1051-results)
+ambiguous FP16 warm-up cutoff at 1113 unresolved. It cannot
+establish end-to-end precision or identify which earlier
+expert operation first diverged.
+
+#### Priorities after T1068
+
+1. Make the seed 791 channel controls permanent. Parameterize
+   the existing two-layer checks by actual model and token
+   seeds. Verify both cache reads, expert dispatch and masks.
+   Reject a shifted channel or a missing addition even with
+   unchanged greedy output. Preserve the warm-up exclusion.
+2. On the same rounded expert inputs, compare eager and batched
+   gate/up, activated features, down projection and weighted
+   contributions in FP64. Locate the first differing operation
+   at channels 9, 34 and 46. Keep local observations distinct
+   from kernel work estimates and public verification grades.

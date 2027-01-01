@@ -34645,3 +34645,25 @@ and makes no claim that a low-precision gate chose it naturally.
    1586 or 1423 to the swap restores eviction of 1586.
    Position 2048 supplies both a query and a key. Isolate
    those contributions before assigning the change to one.
+
+### T1054 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_forced or joint_early_causality'` in both [T1053 environments](#t1053-results).
+The two new cases first failed with no forced prefix replay.
+All four now pass, including the previous short controls.
+
+Use the [T1053 substitutions](#single-token-interventions-at-the-first-eviction)
+one at a time. For the untouched seed 791 BF16 prefix verify
+all 32 gate calls with `native_route`. In the second run compare
+all 2,047 FP32 gate outputs, the expert IDs and their multipliers
+at dispatch against the control with one explicit exception.
+Recompute that token's weights from the unchanged logits in
+FP64 and check the FP32 normalization within 5e-7 relative error.
+This checks the forced weights only. It does not certify the
+selection or give a model error limit.
+
+Both interventions changed only the specified position in layer
+one's compact key, latent and rotary tensors. All three layer
+zero tensors were identical. A missing compact state, no change,
+a one-slot shift and an extra changed slot each failed on both
+queries.

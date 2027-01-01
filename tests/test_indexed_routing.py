@@ -908,6 +908,17 @@ def test_joint_early_cache_fault(pinned_yarn, monkeypatch):
   assert native_request(inputs, CHUNKS)[0] == {("expert", 0, 4): ((4, 5, 6), (4, 6, 7))}
 
 
+def force_experts(module, out, slot, replacement):
+  # Diagnostic only. Reweight the substituted set with the original FP32 logits.
+  logits, weights, picks = out
+  assert module.norm_topk_prob and logits.dtype == weights.dtype == torch.float32
+  picks, weights = picks.clone(), weights.clone()
+  picks[slot] = replacement
+  scores = logits[slot].sigmoid()[replacement]
+  weights[slot] = scores / scores.sum() * module.routed_scaling_factor
+  return logits, weights, picks
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize("seed,row,query,affected", [(854, 0, 4, [4, 5, 6, 7]), (1020, 1, 8, [8])])
 @torch.no_grad()
@@ -923,15 +934,9 @@ def test_joint_early_causality(pinned_yarn, seed, row, query, affected):
     seen = {}
 
     def gate(module, args, out):
-      logits, weights, picks = out
       if replacement is not None:
-        # Diagnostic only. Reweight the substituted set using unchanged constructor logits.
-        slot = row * ids.size(1) + query
-        picks, weights = picks.clone(), weights.clone()
-        picks[slot] = replacement
-        scores = logits[slot].sigmoid()[replacement]
-        assert module.norm_topk_prob
-        weights[slot] = scores / scores.sum() * module.routed_scaling_factor
+        out = force_experts(module, out, row * ids.size(1) + query, replacement)
+      logits, weights, picks = out
       seen["ids"] = picks.unflatten(0, ids.shape)
       seen["gate"] = logits
       return logits, weights, picks
@@ -1543,6 +1548,95 @@ def warmup_reference(weights, grid, ids, pos, mask):
     a.reference(weights, ids[:, :2048], mask[:, :2048], pos[:, :2048], 2047, include_sdpa=True)
   (original,) = reference
   return terms, original
+
+
+def forced_prefix(model, chunks, query, replacement):
+  block = model.model.layers[0].mlp
+  visited = []
+
+  @contextmanager
+  def observe(end, tokens, valid):
+    start = end - tokens.size(1)
+    assert start == 64 * len(visited) and valid.all()
+    control = chunks[len(visited)]
+    ids = control["expert_ids_0"].clone()
+    weights = control["expert_weights_0"].clone()
+    logits = control["router_logits_0"]
+    slot = query - start
+
+    def substitute(module, args, out):
+      assert torch.equal(out[2][slot].sort().values, ids[0, slot])
+      ids[0, slot] = replacement
+      scores = logits[0, slot, replacement].double().sigmoid()
+      expected = scores / scores.sum() * module.routed_scaling_factor
+      result = force_experts(module, out, slot, replacement)
+      torch.testing.assert_close(result[1][slot].double(), expected, rtol=5e-7, atol=0)
+      weights[0, slot] = result[1][slot]
+      return result
+
+    observed = {}
+    with ExitStack() as stack:
+      if start <= query < end:
+        stack.enter_context(block.gate.register_forward_hook(substitute))
+      # Register after substitution to check what the expert kernels actually received.
+      a.observe_mixture(stack, block, tokens, observed, layer=0)
+      yield
+    assert torch.equal(observed["router_logits_0"], logits)
+    assert torch.equal(observed["dispatch"], ids.flatten(0, 1))
+    assert torch.equal(observed["expert_weights_0"], weights)
+    visited.append(end)
+
+  request = indexed.released_history(model, seed=791, observe=observe)
+  assert len(visited) == len(chunks) and visited[-1] == 2047
+  return request
+
+
+def check_forced_states(original, changed, query):
+  for name, before in original.items():
+    after = changed.get(name)
+    if after is None:
+      raise ValueError(f"forced.{name}: missing state")
+    assert after.shape == before.shape and after.dtype == before.dtype
+    positions = (before != after).flatten(0, -3).any(0).any(-1).nonzero().flatten().tolist()
+    if positions != ([query] if name.endswith("_1") else []):
+      raise a.NumericalConflict(f"forced.{name}: changed slots {positions}")
+  assert len(original) == len(changed) == 6
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize(
+  "query,live,target", [(1437, [6, 8, 10], [6, 7, 8]), (1040, [6, 7, 8], [3, 6, 8])]
+)
+@torch.no_grad()
+def test_joint_forced_prefix(pinned_yarn, query, live, target):
+  _, model, weights, grid = released_decoder(pinned_yarn, torch.bfloat16, "parameters", seed=791)
+  move_mixture_first(model, weights)
+  chunks = []
+  baseline = indexed.released_history(
+    model, seed=791, observe=partial(observe_warmup, model, chunks, 0)
+  )
+  ids, pos, mask, _, original = baseline
+  terms, _ = warmup_reference(weights, grid, ids, pos, mask)
+  assert len(chunks) == 32 and mask.all()
+  assert chunks[query // 64]["expert_ids_0"][0, query % 64].tolist() == live
+  replacement = terms["expert_ids"][0, query]
+  assert replacement.tolist() == target
+  forced = forced_prefix(model, chunks, query, replacement)
+  for before, after in zip(baseline[:3], forced[:3], strict=True):
+    assert torch.equal(before, after)
+  changed = forced[-1]
+  check_forced_states(original, changed, query)
+
+  name = "indexer_1"
+  damaged = changed.copy()
+  damaged.pop(name)
+  with pytest.raises(ValueError, match=name):
+    check_forced_states(original, damaged, query)
+  for positions in ([], [query + 1], [query, query + 1]):
+    damaged[name] = original[name].clone()
+    damaged[name][:, positions] = changed[name][:, query : query + 1]
+    with pytest.raises(a.NumericalConflict, match=name):
+      check_forced_states(original, damaged, query)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

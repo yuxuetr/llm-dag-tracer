@@ -33736,3 +33736,41 @@ On the synthetic decoder the gate is 12 × 48. Exercise all three
 policies with BF16 and also with an FP16 override. Compare
 assigned values to casts of the original synthetic parameters.
 Both builds passed all seven tests. No production casts changed.
+
+### T1033 results
+
+Repeat the [T1031](#t1031-results) reversals on the two
+[T946 builds](#t946-results). Run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_policy or joint_export_after_change or joint_valid_cutoff'`.
+Pass the same input tuple to `native_request(inputs, (10,))`
+and `joint_request(inputs)`. The second call uses five chunks
+and exports the last two steps separately from the eight-token
+handoff. Seed 789 supplies stable controls at both dtypes.
+Seed 837 uses FP16. The other nine-seed BF16 set includes 789,
+the seven reversals and 866.
+
+| Policy | Requests | All decisions match FP64 | Changed | Ambiguous |
+| --- | ---: | ---: | ---: | ---: |
+| Constructor | 11 | 4 | 7 | 0 |
+| Parameter cast | 11 | 6 | 4 | 1 |
+| Whole-model cast | 11 | 7 | 4 | 0 |
+
+At the eight affected tokens the parameter cast restored the FP64
+experts at 837, 868, 967, 1001 and 1004. It lost them at 840,
+973 and 1017. These selected cases cannot estimate prevalence.
+At 1004 all policies also differed on physical keys at row 0,
+query 7 in both layers and query 9 in layer 1. The last difference
+recurred in the second export without changing its expert IDs.
+At 1017 only the parameter cast changed native row 1, query 8
+from experts 0, 1, 3 to 0, 3, 5. Its first export matched FP64.
+
+All 32 unambiguous requests agreed between full and chunked native
+decisions. The valid ambiguity on 866 stopped the parameter cast
+at the eight-token chunk before export. All 17 matching requests
+returned 134 measurements each. None of these results sets a limit.
+
+The missing routed output at step 10 previously passed after the
+step 9 change. Validate field presence, shape, dtype and finiteness
+before discarding those measurements. Missing history, modified
+history, invalid ranks, duplicated expert IDs and damaged reductions
+also failed at the second export. All 37 cases passed in each build.

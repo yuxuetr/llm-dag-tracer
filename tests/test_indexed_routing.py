@@ -103,6 +103,20 @@ def native_route(stage, block, tokens, valid):
 
 
 def route_errors(stage, observed, expected, mask, dtype, changes):
+  fields = {
+    "group_ids_1",
+    "expert_ids_1",
+    "router_logits_1",
+    "expert_weights_1",
+    "routed_1",
+    "shared_1",
+    "moe_1",
+  }
+  if stage.startswith("export."):
+    fields.add("selected_1")
+  for field in sorted(fields):
+    if observed.get(field) is None:
+      raise ValueError(f"{stage}.{field}: missing route measurement")
   valid = mask[:, -observed["expert_ids_1"].size(1) :].bool()
   start = mask.size(1) - valid.size(1)
   for role in ("group", "expert"):
@@ -114,13 +128,13 @@ def route_errors(stage, observed, expected, mask, dtype, changes):
         tuple(target[row, q].tolist()),
         tuple(actual[row, q].tolist()),
       )
-  if changes:
-    return {}
-  return {
+  # Validate shapes, storage and finiteness even when assignments already changed.
+  errors = {
     f"{stage}.{field}": a.compare_tokens(f"{stage}.{field}", value, expected[field], mask, dtype)
     for field, value in observed.items()
     if not field.endswith("_ids_1")
   }
+  return {} if changes else errors
 
 
 def native_request(inputs, ends):
@@ -259,9 +273,9 @@ def test_joint_export_constructor(pinned_yarn):
 
 
 @torch.no_grad()
-def joint_request(pinned, seed, dtype, cast):
-  inputs = routed_inputs(pinned, seed, dtype, cast)
+def joint_request(inputs):
   model, weights, ids, grid, pos, mask = inputs
+  dtype = model.dtype
   native, errors, history = native_request(inputs, CHUNKS)
   assert len(history) == 6
   exported, decisions = {}, {}
@@ -292,7 +306,7 @@ def joint_request(pinned, seed, dtype, cast):
 @pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
 @pytest.mark.parametrize("seed", [789, 795, 797, 800])
 def test_joint_export(pinned_yarn, seed, dtype, cast):
-  errors, native, exported = joint_request(pinned_yarn, seed, dtype, cast)
+  errors, native, exported = joint_request(routed_inputs(pinned_yarn, seed, dtype, cast))
   assert native == DRIFT.get((seed, dtype, cast), {})
   if seed == 797 and dtype == torch.bfloat16 and not cast:
     assert exported == {
@@ -309,7 +323,13 @@ def test_joint_export(pinned_yarn, seed, dtype, cast):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
-def test_joint_export_after_change(pinned_yarn, monkeypatch):
+@pytest.mark.parametrize("parameters", [False, True])
+def test_joint_export_after_change(pinned_yarn, monkeypatch, parameters):
+  inputs = (
+    prepared_inputs(pinned_yarn, 1017, torch.bfloat16)
+    if parameters
+    else routed_inputs(pinned_yarn, 800, torch.bfloat16, False)
+  )
   replay = indexed.replay_indexed
 
   def corrupt(*args):
@@ -339,7 +359,7 @@ def test_joint_export_after_change(pinned_yarn, monkeypatch):
     ("history", "indexer_0: changed"),
   ):
     with pytest.raises(ValueError, match=f"export.10.*{role}"):
-      joint_request(pinned_yarn, 800, torch.bfloat16, False)
+      joint_request(inputs)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -428,9 +448,9 @@ def check_joint_errors(dtype, errors):
 def test_joint_calibration(pinned_yarn, seed, dtype, cast):
   if seed == 808 and not cast:
     with pytest.raises(ValueError, match="ambiguous index cutoff"):
-      joint_request(pinned_yarn, seed, dtype, cast)
+      joint_request(routed_inputs(pinned_yarn, seed, dtype, cast))
     return
-  errors, native, exported = joint_request(pinned_yarn, seed, dtype, cast)
+  errors, native, exported = joint_request(routed_inputs(pinned_yarn, seed, dtype, cast))
   if seed == 807 and dtype == torch.bfloat16:
     assert not errors
     expert = {("expert", 0, 9): ((1, 3, 5), (1, 2, 3))}
@@ -605,9 +625,87 @@ def test_joint_padding_does_not_relax_rank_checks():
     a.mixture(block, block.config, x.double()[None], valid=~padded)
 
 
+# FP64 disagreements on the eight constructor / parameter-cast reversals.
+# Identical entries in all policies isolate changes independent of gate precision.
+POLICY_DRIFT = {
+  (837, "constructor"): {
+    ("group", 0, 3): ((1, 2), (0, 2)),
+    ("expert", 0, 3): ((5, 7, 8), (0, 7, 8)),
+  },
+  (868, "constructor"): {("expert", 0, 7): ((8, 10, 11), (8, 9, 10))},
+  (967, "constructor"): {("expert", 0, 5): ((7, 8, 9), (6, 8, 9))},
+  (973, "parameters"): {
+    ("group", 1, 6): ((0, 1), (0, 3)),
+    ("expert", 1, 6): ((0, 1, 3), (0, 1, 10)),
+  },
+  (1017, "parameters"): {("expert", 1, 8): ((0, 1, 3), (0, 3, 5))},
+}
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("policy", ["constructor", "parameters", "whole"])
+@pytest.mark.parametrize(
+  "seed,dtype",
+  [(seed, torch.bfloat16) for seed in (789, 840, 866, 868, 967, 973, 1001, 1004, 1017)]
+  + [(789, torch.float16), (837, torch.float16)],
+)
+@torch.no_grad()
+def test_joint_policy(pinned_yarn, seed, dtype, policy):
+  if policy == "parameters":
+    inputs = prepared_inputs(pinned_yarn, seed, dtype)
+  else:
+    inputs = routed_inputs(pinned_yarn, seed, dtype, policy == "whole")
+  if seed == 866 and policy == "parameters":
+    with pytest.raises(ValueError, match="ambiguous native.8.expert cutoff"):
+      joint_request(inputs)
+    return
+  full, _, _ = native_request(inputs, (10,))
+  errors, native, exported = joint_request(inputs)
+  assert full == native
+  assert exported == ({("export", 1, 0, 9): "changed"} if seed == 1004 else {})
+  expected = POLICY_DRIFT.get((seed, policy), {}).copy()
+  if seed == 840:
+    expected["group", 1, 5] = ((0, 3), (1, 3))
+    expected["expert", 1, 5] = ((0, 9, 11), (5, 9, 11))
+    if policy != "constructor":
+      expected["group", 0, 3] = ((0, 2), (0, 3))
+      expected["expert", 0, 3] = ((0, 1, 7), (0, 1, 9))
+  elif seed == 866:
+    expected["group", 0, 5] = ((0, 1), (1, 3))
+    expected["expert", 0, 5] = ((0, 4, 5), (5, 9, 10))
+    expected["expert", 0, 6] = ((0, 10, 11), (0, 9, 11))
+  elif seed == 1001 and policy != "parameters":
+    expected["expert", 0, 5] = ((1, 9, 10), (1, 2, 9))
+  elif seed == 1004:
+    expected["group", 0, 7] = ((0, 3), (1, 3))
+    expected["expert", 0, 7] = ((1, 10, 11), (4, 10, 11))
+    if policy == "constructor":
+      expected["expert", 1, 6] = ((2, 9, 10), (1, 2, 10))
+    for layer, query in ((0, 7), (1, 7), (1, 9)):
+      expected["native", layer, 0, query] = "changed"
+  assert native == expected
+  assert len(errors) == (0 if native or exported else 134)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_policy_missing_after_change(pinned_yarn, monkeypatch):
+  inputs = prepared_inputs(pinned_yarn, 1017, torch.bfloat16)
+  compare = route_errors
+
+  def missing(stage, observed, *args):
+    if stage == "native.10":
+      del observed["routed_1"]
+    return compare(stage, observed, *args)
+
+  monkeypatch.setitem(globals(), "route_errors", missing)
+  with pytest.raises(ValueError, match="native.10.*routed_1"):
+    native_request(inputs, CHUNKS)
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 def test_joint_limits(pinned_yarn):
-  errors, native, exported = joint_request(pinned_yarn, 807, torch.float16, False)
+  errors, native, exported = joint_request(routed_inputs(pinned_yarn, 807, torch.float16, False))
   assert not native and not exported and len(errors) == 134
   check_joint_errors(torch.float16, errors)
   for field, row in errors.items():
@@ -627,7 +725,7 @@ def test_joint_limits(pinned_yarn):
 @pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
 @pytest.mark.parametrize("seed", range(810, 813))
 def test_joint_holdout(pinned_yarn, seed, dtype, cast):
-  errors, native, exported = joint_request(pinned_yarn, seed, dtype, cast)
+  errors, native, exported = joint_request(routed_inputs(pinned_yarn, seed, dtype, cast))
   if seed == 811 and dtype == torch.bfloat16:
     routes = {
       ("group", 0, 9): ((0, 3), (0, 2)),

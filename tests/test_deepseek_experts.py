@@ -1020,3 +1020,83 @@ def test_v2_expert_active_parent(router_config, dtype):
       check(dispatch, (sparse, extra.flip(1), output))
     with pytest.raises(AssertionError, match="shared addition"):
       check(dispatch, (sparse, extra, routed.unsqueeze(0)))
+
+
+def cutoff_sums(pair, solo, down):
+  first, second = pair[2], solo[2]
+  union = torch.cat((first, second)).unique(sorted=True)
+  if union.tolist() != sorted(down):
+    raise ValueError("incomplete expert union")
+  vectors = torch.stack([down[i] for i in union.tolist()])
+  scores = [logits.softmax(-1) * 16 for logits, _, _ in (pair, solo)]
+  for full, (_, weights, ids) in zip(scores, (pair, solo), strict=True):
+    assert full.shape == (160,) and ids.shape == (6,) and ids.unique().numel() == 6
+    torch.testing.assert_close(weights, full[ids], rtol=0, atol=0, msg="cutoff weights")
+
+  # Change the ID set before changing scores, keeping the global denominator.
+  def project(ids, full, factors):
+    coefficients = torch.where(torch.isin(union, ids), full[union], 0.0)
+    value = coefficients.double() @ vectors
+    slots = torch.stack([down[i] for i in ids.tolist()])
+    reference = (slots * factors.double().unsqueeze(1)).sum(0)
+    torch.testing.assert_close(value, reference, rtol=0, atol=1e-13, msg="cutoff sum")
+    return value
+
+  return (
+    project(first, scores[0], pair[1]),
+    project(second, scores[0], scores[0][second]),
+    project(second, scores[1], solo[1]),
+  )
+
+
+def test_v2_expert_cutoff_control():
+  # Six slots overlap in five experts. Uniform logits give each slot 16/160.
+  logits = torch.zeros(160)
+  weights = torch.full((6,), 0.1)
+  pair = logits, weights, torch.arange(6)
+  solo = logits, weights, torch.arange(6, 0, -1)
+  down = {i: torch.tensor([i], dtype=torch.float64) for i in range(7)}
+  before, changed, after = cutoff_sums(pair, solo, down)
+  assert before.item() == pytest.approx(1.5)
+  assert changed.item() == after.item() == pytest.approx(2.1)
+  with pytest.raises(ValueError, match="expert union"):
+    cutoff_sums(pair, solo, {i: down[i] for i in range(6)})
+  bad = weights.clone()
+  bad[0] *= 2
+  with pytest.raises(AssertionError, match="cutoff weights"):
+    cutoff_sums(pair, (logits, bad, solo[2]), down)
+
+
+@pytest.mark.parametrize("router_config", ["V2"], indirect=True)
+@pytest.mark.parametrize(("seed", "row"), [(792, 181), (795, 126)])
+@torch.no_grad()
+def test_v2_expert_cutoff_replay(router_config, seed, row):
+  x, weight = routing.v2_operands(router_config, seed)
+  gate = routing.make_v2_gate(router_config, weight)
+
+  def selection(size):
+    i = row % size
+    inputs = x[row - i : row - i + size]
+    with routing.Rankings() as trace:
+      output = gate(inputs)
+    live = routing.check_v2(gate, inputs, trace.calls, output)
+    ref = routing.v2_selection(inputs.double() @ weight.double().T)
+    # Both original and rounded references use the same FP32 operands here.
+    with pytest.raises(ValueError, match="original group"):
+      routing.compare_v2(ref, ref, live)
+    assert routing.compare_v2(ref, ref, live, excluded=[i]) == ([], [])
+    return tuple(t[i] for t in output)
+
+  pair, solo = selection(2), selection(1)
+  down = {}
+  for expert in set(pair[2].tolist()) | set(solo[2].tolist()):
+    single, _ = isolated_expert(router_config, expert, torch.float32)
+    down[expert] = isolated_projection(single, x[row : row + 1])[0]
+  before, changed, after = cutoff_sums(pair, solo, down)
+  if len(down) == 6:
+    assert torch.equal(before, changed)
+  else:
+    # Accumulation order can vary by BLAS implementation.
+    assert seed == 792 and len(down) == 9
+    assert (before - changed).abs().max() > 1
+  assert (changed - after).abs().max() < 1e-4

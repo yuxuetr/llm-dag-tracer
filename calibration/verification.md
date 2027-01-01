@@ -36795,3 +36795,25 @@ They quantify sensitivity and provide no additional passes.
    with a six-expert subset in the same original ID order.
    Check idle slots and grouped offsets without materializing
    the inactive portion of the original 160 or 64 experts.
+
+### T1104 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k cutoff`.
+All three tests passed on Transformers 5.26.0 and source
+5.28.0.dev0 at `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The two [FP32 examples](#when-a-group-changes-at-the-cutoff)
+remain excluded at both row counts. The test uses one FP64
+down vector per ID in the union and checks a matrix product
+in original ID order against a separate sum in slot order.
+The middle result selects the single-row IDs with full
+two-row probabilities. It can include experts outside the
+original winning groups and serves only to isolate the effect
+of the selection.
+
+The test allows the grouping to stay fixed on other CPUs.
+A controlled replacement of ID 0 by 6 with equal factors
+of 0.1 moves a scalar sum from 1.5 to 2.1. Reversing the
+remaining slots does not change the value. Missing the
+new expert or doubling its weight fails separately. These
+checks concern synthetic projections and leave strict model
+coverage unchanged.

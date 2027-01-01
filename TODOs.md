@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P833–P837](#p833p837-design-and-acceptance) — **0/5 tasks complete** (T1084–T1088).
+
+
 [P828–P832](#p828p832-design-and-acceptance) — **5/5 tasks complete** (T1079–T1083).
 
 
@@ -8456,3 +8459,58 @@ costs unchanged. Revisit any discrepancy on its exact inputs.
 **Progress** — **1/1 engine tasks complete** (T1083). **P1**
 
 - [x] **T1083** *(DONE)* T1082. Reconcile both full collections, Rust, numerical replays and the native matrix. Document limits and prioritize next steps from reproducible evidence. — Each build passed 7,453 Python and 93 Rust tests. Archives matched. V2 seed 792 changed groups with the row count at an ambiguous cutoff. [T1083](calibration/verification.md#t1083-results).
+
+
+## P833–P837 design and acceptance
+
+The [T1083 probe](calibration/verification.md#priorities-after-t1083)
+found a V2 group change at seed 792, row 181 when only the
+row count changed. At seed 795, row 126, the 256-row FP32
+gap exceeded 1e-6 while the original FP64 gap did not.
+The existing three-ranking sigmoid check cannot verify either
+the two rankings of V2 or the direct top-six choice of V2-Lite.
+
+Extend the offline router tests only. Use the pinned full
+dimensions, synthetic tensors, one CPU thread and independent
+FP64 sorting on original and rounded operands. For V2 verify
+the three highest group maxima and zero masking. For Lite
+keep the unused grouping fields in the declaration check.
+Check global softmax and scaled, unnormalized slot weights on
+both. Keep strict rejection at group or expert gaps at most
+1e-6. In the diagnostic count the union of affected rows once,
+including when one path alone crosses the boundary. Compare
+the same rows in eager and export without inflating denominators.
+
+Run in both locked and source environments. This work cannot
+establish released checkpoint behavior or top-k kernel costs.
+Keep public grades, schemas and downstream consumers unchanged.
+
+## P833 — Verify full V2 and V2-Lite routing
+
+**Progress** — **0/1 engine tasks complete** (T1084). **P0**
+
+- [ ] **T1084** *(TODO)* T1083. Bind both pinned declarations to the effective configuration and official router. Check stable seed 793 at three precisions against FP64. Reject missing rankings, incorrect scores, masks, IDs and renormalized weights.
+
+## P834 — Replay both exported gates
+
+**Progress** — **0/1 engine tasks complete** (T1085). **P0**
+
+- [ ] **T1085** *(TODO)* T1084. Check independent exported parameters and projections, softmax, ranking operands, IDs and outputs against eager. Exercise isolated export faults and keep the existing V3 bias controls.
+
+## P835 — Locate batch-sensitive V2 decisions
+
+**Progress** — **0/1 engine tasks complete** (T1086). **P0**
+
+- [ ] **T1086** *(TODO)* T1085. Separate projection rounding and softmax at seeds 792 and 795. Replay the same rows at seven batch sizes on both paths. Reject ambiguity in any reference or observation.
+
+## P836 — Reconcile V2 selections across six seeds
+
+**Progress** — **0/1 engine tasks complete** (T1087). **P0**
+
+- [ ] **T1087** *(TODO)* T1086. Compare the two gates over seeds 791–796 in FP32, FP16 and BF16 on both paths. Pin exclusions and changes per row and compare eligible IDs with FP64 on rounded inputs. Keep strict failures distinct from diagnostics.
+
+## P837 — Recheck the matrix and prioritize follow-ups
+
+**Progress** — **0/1 engine tasks complete** (T1088). **P1**
+
+- [ ] **T1088** *(TODO)* T1087. Reconcile both Python collections, Rust, numerical archives and public fields. Document limits and select further checks from reproducible discrepancies.

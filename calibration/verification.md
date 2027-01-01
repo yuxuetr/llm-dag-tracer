@@ -35991,3 +35991,146 @@ and extra exclusions and a changed expert in a retained row.
 Six cutoff controls exposed acceptance of an empty gap vector.
 Missing or truncated gap records now fail before filtering.
 These checks establish routing on synthetic tensors only.
+
+### T1088 results
+
+Repeat the [T1083 offline checks](#t1083-results) with
+Python 3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and Transformers
+5.26.0 or 5.28.0.dev0 from clean source revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. All 7,502 distinct
+passing Python IDs per build matched the fresh collection with
+generation enabled. The two-rank Gloo case skipped inside the
+sandbox passed on loopback. The 18 reviewed warnings remained
+17 tensor assignments during export and one legacy weight
+normalization. Both Rust CLI runs passed 93 tests offline with
+the existing macOS SDK diagnostics. Pyright passed on src and
+tests in both builds. Ruff lint and format passed on 126 files.
+
+All 16 archive and 75 configuration digests matched. The 74
+FP32 profiles in T919 and the 336 SDPA profiles in T957
+matched their archives byte for byte. Rebuilding T914 from
+saved graphs preserved 5,197 verified fields out of 5,673
+applicable across 69 native passes. The 476 open fields
+include 414 partial compute checks, 36 unknown kernel costs,
+15 missing header checks, five unknown position limits, three
+index conflicts and three mismatches in logits shape or
+storage dtype. Across all 75 public releases, 5,300 of
+6,296 applicable fields are verified. None is complete.
+V2 and Lite each retain 83 verified fields of 91, with six
+partial FLOP fields and two unknown kernel costs. Gate
+observations cannot establish the cost of top-k.
+
+#### From the gate to the expert outputs
+
+The existing tiny V2 decoder in `attention_numerics.py` uses
+dense layers. T1087 checks full gates only. To test whether
+identical dispatch guarantees identical expert results, run
+this diagnostic on the same CPU with gradients off and one
+thread. Use `DeepseekV2Moe` with the paired configs from
+`deepseek-ai/DeepSeek-V2` at `4461458f186c35188585855f28f77af5661ad489`
+and `deepseek-ai/DeepSeek-V2-Lite` at
+`604d5664dddd88a0433dbae533b7fe9472482de0`. Preserve both gate
+shapes and both shared experts. Reduce `moe_intermediate_size`
+from 1,536 or 1,408 to eight, so the shared width is 16.
+A preliminary width of four failed the FP16 grouped product's
+16-byte stride requirement in the locked build.
+
+Use the T1084 helpers and the following draw order for each
+configuration. Select rows 27–32 of V2 and 0–5 of Lite as two
+sequences of three tokens. Cast a private copy of the block
+and inputs together to FP32, FP16 or BF16.
+
+```python
+cfg.moe_intermediate_size = 8
+cfg._experts_implementation = "batched_mm"
+x, weight = v2_operands(cfg, 793)
+block = DeepseekV2Moe(cfg).eval()
+block.gate = make_v2_gate(cfg, weight)
+g = torch.Generator().manual_seed(797)
+with torch.no_grad():
+  for p in (*block.experts.parameters(), *block.shared_experts.parameters()):
+    p.normal_(0, 1 / math.sqrt(p.size(-1)), generator=g)
+```
+
+Export the batched block on zeros and replay the six rows.
+All six exports matched their native batched outputs exactly.
+Then hold the six slot IDs and FP32 scales per token fixed
+and switch only the expert implementation. Capture the two
+products of `batched_mm` and `grouped_mm`. Undo the latter's
+expert sort using the inverse permutation from sorting the
+flattened IDs. Both paths reproduced their own weighted sum
+and shared addition. The comparison below counts unequal
+elements between the two paths, once per gate and precision.
+Both Transformers builds agreed.
+
+| Gate | Cast | Packed / 576 | Down / 36H | Routed / 6H | With shared / 6H |
+| --- | --- | ---: | ---: | ---: | ---: |
+| V2 | FP32 | 64 | 19,597 | 11,824 | 11,033 |
+| V2 | FP16 | 4 | 1,962 | 843 | 546 |
+| V2 | BF16 | 0 | 1 | 0 | 0 |
+| Lite | FP32 | 153 | 19,806 | 10,903 | 6,174 |
+| Lite | FP16 | 6 | 360 | 103 | 6 |
+| Lite | BF16 | 0 | 0 | 0 | 0 |
+
+Here H is 5,120 for V2 and 2,048 for Lite. Each of the 36
+slots projects to 16 packed channels. To isolate FP16
+rounding, first feed the grouped SiLU × up values into the
+batched down product. This changed 545 final elements for V2
+and six for Lite relative to batched throughout. Feeding
+batched activations into the grouped down product changed
+one final element for V2 and none for Lite. Compare the
+two controls separately since their effects can overlap.
+
+An independent FP64 calculation gathers the selected expert
+matrices by ID, computes gate × sigmoid(gate) × up and applies
+the down projection. Keep the observed FP32 slot weights,
+then add the shared MLP evaluated in FP64. Against this
+reference on rounded operands, the largest absolute errors
+across eager, batched and grouped outputs were below 2.8e-6,
+0.00532 and 0.04537 for V2 in FP32, FP16 and BF16
+respectively. The corresponding Lite bounds were 4.3e-6,
+0.00898 and 0.05362.
+Renormalizing only the six selected weights before scaling
+changed the reference by over 15 for V2 and over one for Lite
+in maximum absolute error for every cast. These measurements
+apply to this draw only.
+
+#### A difference hidden by BF16 rounding
+
+V2 had just one differing BF16 down product at flattened
+slot 27, expert 126, output channel 4,508. The FP64 dot
+product of the eight BF16 pairs is 0.1159667894244194,
+one FP32 step below the BF16 midpoint 0.115966796875.
+The batched result was 0.11572265625 and the grouped result
+0.1162109375. With the same weight 0.5402433276176453 the
+FP32 sums were 0.3892682194709778 and 0.3895319700241089.
+Both rounded to 0.388671875 and both ended at 1.7734375
+after adding the shared output.
+
+The following FP32 additions reproduce the two rounded values
+on the measured operands. This illustrates sensitivity to
+summation order. The kernel's internal order remains unknown.
+
+```python
+terms = torch.tensor([
+  0.04622650146484375, 0.17059326171875, 0.04347991943359375,
+  0.059329986572265625, -0.12792205810546875, -0.13332366943359375,
+  -0.00013542920351028442, 0.05771827697753906,
+], dtype=torch.float32)
+assert sum(terms).bfloat16().item() == 0.11572265625
+assert sum(terms.flip(0)).bfloat16().item() == 0.1162109375
+```
+
+#### Priorities after T1088
+
+1. Exercise the official V2 and Lite sparse blocks with the
+   reduced expert width. Verify 36 slot assignments, repeated
+   expert IDs, grouped offsets, inverse order and shared output
+   against independent per-expert calculations. Keep public
+   checkpoint grades separate.
+2. Isolate the FP16 packed, activated and down projections
+   with fixed routing. Replay each substitution through the
+   weighted sum, low-precision cast and shared addition.
+3. Check the BF16 boundary with positive and negative controls
+   before the output cast. Keep exact CPU observations scoped
+   to these builds and avoid inferring kernel costs from them.

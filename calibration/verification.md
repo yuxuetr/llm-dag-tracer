@@ -34346,3 +34346,96 @@ This probe adds no export or end-to-end precision claims.
    in [T1041](#t1041-results) to 1963 here. The whole schedule
    changed. A single-decision intervention would be needed to
    attribute a change to any particular routed token.
+
+### T1048 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py tests/test_indexed_numerics.py -k 'joint_early_short or sparse_short_ranks or joint_early_dispatch or sparse_routed_export or sparse_released_ranks'`.
+All three new cases initially failed. Starting with a single
+native token exposed the first failure at length two. The raw
+ranking width is the smaller of prefix length and budget. Require
+distinct in-range ranks before discarding unavailable positions.
+For these single-sequence decodes, a valid query can select
+exactly the smaller of its row's valid count and the budget.
+A padded query can select none. Map compact ranks to physical
+columns, represent unavailable selections by -1 and pad to
+budget. Keep the independent FP64 score support and winner checks.
+
+The first repair still accepted a visible key on a padded query.
+The exported SDPA mask now rejects it. Both builds also rejected
+a finite score on padding, a missing score array, repeated or
+out-of-range raw indices, a missing valid selection and a
+truncated ranking. Six focused cases passed per build.
+
+For each BF16 constructor seed, start at length one and carry
+the six states through five exported steps. Each step yielded
+27 measurements. The table counts selected keys per layer.
+
+| Prefix length | Row 0 | Row 1 |
+| --- | ---: | ---: |
+| 2 | 0 | 1 |
+| 3 | 0 | 2 |
+| 4 | 2 | 0 |
+| 5 | 3 | 0 |
+| 6 | 3 | 3 |
+
+Both seeds matched the FP64 decisions on these exported queries.
+At length six, seed 789 had overlapping score ranges in layer
+one on row zero without a changed key. The native eager path for
+seed 854 changed the expert set at row zero, query 4, as in
+[T1045](#t1045-results). The corresponding exported SDPA step
+kept the FP64 set. This comparison covers decisions only.
+
+After the repair, rerun all 443 YaRN and indexed numerical
+cases and all 216 indexed routing cases in each environment.
+Reconcile those IDs with the unaffected T1047 suites and a
+fresh generation-inclusive collection. Both builds passed
+7,380 unique Python tests. Full Pyright and both Ruff checks
+passed again. Rust and the archived baseline checks are from
+[T1047](#t1047-results).
+
+
+#### Attention backend diagnostic
+
+Start with `early_inputs(pinned, 854, torch.bfloat16, False)`.
+On the same native model use `set_attn_implementation` to compare
+eager attention with SDPA, using a fresh `IndexedCache` each time.
+Run the first five tokens together, then repeat with chunk ends
+(3, 5), (4, 5) and (1, 2, 3, 4, 5). Inspect the last query on
+row zero using `native_route(..., layer=0)`. Take the sigmoid
+of the observed router logits and add the correction bias before
+subtracting the score for expert 5 from the score for expert 7.
+
+| Attention | Groups | Sorted experts | Score 7 minus score 5 |
+| --- | --- | --- | ---: |
+| Eager | 1, 2 | 4, 6, 7 | +2.6702881e-5 |
+| SDPA | 1, 2 | 4, 5, 6 | −9.3579292e-6 |
+
+The sets and margins were identical across the four partitions
+within each backend on both builds. The corresponding export
+gave the SDPA margin. Both absolute gaps exceed 1e-6.
+The change is already present before export. This observation
+does not establish a preferred backend or a general error bound.
+
+For the unsplit five-token control, the three layer-zero
+physical indices were identical. Of the 512 BF16 coordinates
+entering `self_attn.o_proj` at row zero, query 4, 177 differed
+with maximum absolute difference 0.00048828125. The output
+projection, residual and gate input differed at 24, 12 and
+12 of their 48 coordinates respectively. In a separate run,
+substitute just this token's context before that projection.
+In both directions the projected value, residual, normalized
+gate input and sorted expert IDs then equaled the donor's
+exactly. These probes use synthetic weights and CPU kernels.
+
+#### Priorities after T1048
+
+1. Turn the seed 854 diagnostic into a paired regression.
+   Compare layer-zero Q, K, V, scale and visible columns at
+   the same query before attributing the context difference.
+   Keep the bidirectional substitution separate from ordinary
+   execution and check the neighboring row. Include a stable
+   control and reject a missing or misaligned observation.
+2. Extend the [longer early probe](#longer-early-routing-probe)
+   to export. Keep the 2048-key budget, independent prefix
+   and boundary verdicts, and the three ambiguous exclusions.
+   Avoid applying three-key limits to these samples.

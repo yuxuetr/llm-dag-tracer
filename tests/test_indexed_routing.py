@@ -322,7 +322,7 @@ def test_joint_early_dispatch(pinned_yarn, monkeypatch):
       check()
     records.pop()
   for tensor, reason in (
-    (trace.ranks[1], "index_scores_1.columns"),
+    (trace.ranks[1], "indexer_1: invalid rank"),
     (router["topk"][1][1], "group_ids_0"),
     (router["topk"][2][1], "expert_ids_0"),
     (router["bmm"][0][1], "gate_up_proj.input"),
@@ -620,6 +620,49 @@ def test_joint_early(pinned_yarn, seed, dtype, parameters):
       assert f"native.{end}.router_logits_0" in errors
     for end in (9, 10):
       assert f"export.{end}.selected_0" in errors
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("seed", [789, 854])
+@torch.no_grad()
+def test_joint_early_short(pinned_yarn, seed, monkeypatch):
+  inputs = early_inputs(pinned_yarn, seed, torch.bfloat16, False)
+  model, _, ids, _, pos, mask = inputs
+  cache = indexed.IndexedCache(model.config)
+  model(
+    ids[:, :1], position_ids=pos[:, :1], attention_mask=mask[:, :1], cache=cache, use_cache=True
+  )
+  history = indexed.read_states(cache)
+  cache.check_chunk("native.1", {}, history, 1, 2)
+  decisions, changes = {}, {}
+  replay = indexed.replay_indexed
+  fault = None
+
+  def challenge(*args):
+    trace, outputs = replay(*args)
+    if fault == "support":
+      trace.calls[1][0][3][1, 0, 0, 1] = True
+    elif fault == "score":
+      trace.scores[1][1, 0, 1] = 0
+    elif fault == "missing":
+      trace.scores.pop()
+    return trace, outputs
+
+  for end in range(2, 7):
+    if end == 5 and seed == 854:
+      with monkeypatch.context() as patch:
+        patch.setattr(indexed, "replay_indexed", challenge)
+        for fault, reason in (("support", "support"), ("score", "scores"), ("missing", "missing")):
+          with pytest.raises(ValueError, match=f"export.5.*{reason}"):
+            joint_decode(inputs, EARLY_CASE, end, history, {}, {})
+    errors, history, _, support = joint_decode(inputs, EARLY_CASE, end, history, decisions, changes)
+    assert len(errors) == 27 and len(history) == 6
+    counts = mask[:, :end].sum(-1).clamp_max(3) * mask[:, end - 1]
+    assert torch.equal(support[:, 0, 0].sum(-1), counts)
+  assert decisions == ({("export", 1, 0, 5): "overlap"} if seed == 789 else {})
+  assert not changes
+  native, _, _ = native_request(inputs, (3, 5, 6))
+  assert native == ({("expert", 0, 4): ((4, 5, 6), (4, 6, 7))} if seed == 854 else {})
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -1096,7 +1139,7 @@ def test_joint_released(pinned_yarn, dtype, policy, seed, dropped, boundary, evi
   mixture = trace.mixture
   assert mixture is not None
   for tensor, role in (
-    (trace.ranks[0], "index_scores_0.columns"),
+    (trace.ranks[0], "indexer_0: invalid rank"),
     (mixture.calls["topk"][1][1], "group_ids_1"),
     (mixture.calls["topk"][2][1], "expert_ids_1"),
     (mixture.calls["reduce"][0][1], "sum_1"),

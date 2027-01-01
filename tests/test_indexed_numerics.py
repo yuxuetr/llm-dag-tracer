@@ -290,18 +290,26 @@ class IndexAttention(a.ExportAttention):
     return out
 
   def physical_columns(self, stage, i, mask, *, budget=3):
-    # Each row in these one-token decodes has filled the configured budget.
     rank = self.ranks[i]
+    batch, end = mask.shape
+    width = min(budget, end)
+    # Observe raw topk before V3.2 discards masked scores and pads to the budget.
+    # Derive the compact support from the prefix independently of the score checks.
+    count = mask.sum(-1) * mask[:, -1]
     if (
       rank.dtype != torch.long
-      or rank.shape != (mask.size(0), 1, budget)
+      or rank.shape != (batch, 1, width)
       or (rank < 0).any()
-      or (rank >= mask.sum(1)[:, None, None]).any()
+      or (rank >= end).any()
+      or (rank.sort().values.diff(dim=-1) == 0).any()
     ):
       raise NumericalConflict(f"{stage}.indexer_{i}: invalid rank")
-    end = mask.size(1)
+    keep = rank < count[:, None, None]
+    if not torch.equal(keep[:, 0].sum(-1), count.clamp_max(budget)):
+      raise NumericalConflict(f"{stage}.indexer_{i}: invalid rank")
     physical = torch.arange(end).expand_as(mask).masked_fill(~mask.bool(), end).sort().values
-    return physical[:, None].gather(-1, rank).int()
+    columns = physical[:, None].gather(-1, rank).int().masked_fill(~keep, -1)
+    return torch.nn.functional.pad(columns, (0, budget - width), value=-1)
 
   def check_step(self, stage, history, results, expected, mask, *, block=None):
     if len(self.keys) != 2 or len(self.scores) != 2 or len(self.ranks) != 2:
@@ -871,6 +879,8 @@ def export_precision_step(
       raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
     selected.append(trace.physical_columns(stage, i, prefix, budget=budget))
     assert args[3].shape == (prefix.size(0), 1, 1, prefix.size(1))
+    if args[3][~prefix[:, -1].bool()].any():
+      raise NumericalConflict(f"{stage}.index_scores_{i}.support: visible key on padding")
     supports.append(args[3].expand(-1, 4, -1, -1))
   measured = {**present, "logits": results["logits"]}
   errors = precision_step(
@@ -1160,6 +1170,23 @@ def test_sparse_routed_export(pinned_yarn, monkeypatch):
     patch.setitem(vars(model.config), "mlp_layer_types", ["dense", "dense"])
     with pytest.raises(NumericalConflict, match="mlp_layer_types"):
       a.prepare_export(case, model, "decode", 2, 3, 8)
+
+
+def test_sparse_short_ranks():
+  mask = torch.tensor([[0, 1, 0, 1], [0, 1, 1, 0]])
+  trace = IndexAttention()
+  trace.ranks = [torch.tensor([[[1, 0, 3]], [[2, 3, 1]]])]
+  assert trace.physical_columns("export.4", 0, mask).tolist() == [[[3, 1, -1]], [[-1, -1, -1]]]
+  # Raw top-k indices must be distinct and in range even for discarded scores.
+  for row, damaged in ((0, [1, 2, 3]), (1, [2, 2, 1]), (1, [2, 3, 4]), (1, [-1, 1, 2])):
+    original = trace.ranks[0].clone()
+    trace.ranks[0][row, 0] = torch.tensor(damaged)
+    with pytest.raises(NumericalConflict, match="indexer_0: invalid rank"):
+      trace.physical_columns("export.4", 0, mask)
+    trace.ranks[0] = original
+  trace.ranks[0] = trace.ranks[0][:, :, :2]
+  with pytest.raises(NumericalConflict, match="indexer_0: invalid rank"):
+    trace.physical_columns("export.4", 0, mask)
 
 
 def test_sparse_released_ranks():

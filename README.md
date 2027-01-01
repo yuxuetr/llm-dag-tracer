@@ -2025,7 +2025,11 @@ two changed routing and four had ambiguous reference selections.
 [Changing one BF16 expert set](calibration/verification.md#t1039-results)
 changed a single downstream compact key, latent and rotary slot.
 In exported decode, only later queries that read that slot changed
-logits. These diagnostics use synthetic inputs and weights.
+logits. A [shorter handoff](calibration/verification.md#t1048-results)
+also checks queries with fewer than three keys, including fully
+masked rows. At seed 854 the fifth token picked different experts
+under eager attention and SDPA. These diagnostics use synthetic
+inputs and weights.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

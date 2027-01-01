@@ -34667,3 +34667,23 @@ one's compact key, latent and rotary tensors. All three layer
 zero tensors were identical. A missing compact state, no change,
 a one-slot shift and an extra changed slot each failed on both
 queries.
+
+### T1055 results
+
+Repeat [T1054](#t1054-results) with `-k joint_forced`.
+Both cases first failed at the missing boundary replay. Both
+pass on each build. Capture the actual four native probability
+supports and the broadcast export mask for layer one. Verify
+the six cache tensors before and after each step. Start export
+from each run's saved prefix and carry its returned states.
+
+The [observed logit counts](#single-token-interventions-at-the-first-eviction)
+reproduced exactly in both builds. At length 2048 all columns
+were read. At 2049 the only omitted second-layer column was
+1437. Its three modified slots remained in storage but all
+logits now matched the untouched control on each path. For
+1040 the corresponding differences persisted in 16 native
+and eight exported elements. Swapping the visibility of those
+columns without changing the count failed, as did missing and
+truncated masks. This diagnostic compares each backend with
+itself, with no claim of cross-backend bitwise equivalence.

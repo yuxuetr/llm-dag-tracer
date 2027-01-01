@@ -1603,6 +1603,42 @@ def check_forced_states(original, changed, query):
   assert len(original) == len(changed) == 6
 
 
+def eviction_steps(inputs, cache, history):
+  steps = {}
+  ends = (2048, 2049)
+
+  def capture(module, args, out):
+    states = {name: value.clone() for name, value in indexed.read_states(out.cache).items()}
+    end = states["indexer_1"].size(1)
+    assert end == ends[len(steps)]
+    steps[f"native.{end}"] = (states, out.logits, out.attentions[1] > 0)
+
+  with inputs[0].register_forward_hook(capture):
+    changes, measurements, _ = native_request(
+      inputs, ends, warm=(cache, history), expected_decisions={}
+    )
+  assert not changes and len(measurements) == 32 and len(steps) == 2
+
+  # Start from the saved prefix, never from the cache advanced by native decode.
+  decisions = {}
+  for end in ends:
+    errors, history, logits, support = joint_decode(
+      inputs, "mla_early_index_yarn_wide", end, history, decisions, changes
+    )
+    assert not changes and not decisions and len(errors) == 27
+    steps[f"export.{end}"] = (history, logits, support)
+  return steps
+
+
+def check_eviction_support(stage, end, support):
+  heads = 4 if stage.startswith("native.") else 1
+  expected = torch.ones(1, heads, 1, end, dtype=torch.bool)
+  if end == 2049:
+    expected[..., 1437] = False
+  if support is None or support.dtype != torch.bool or not torch.equal(support, expected):
+    raise a.NumericalConflict(f"{stage}.support: wrong second-layer reads")
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize(
   "query,live,target", [(1437, [6, 8, 10], [6, 7, 8]), (1040, [6, 7, 8], [3, 6, 8])]
@@ -1637,6 +1673,28 @@ def test_joint_forced_prefix(pinned_yarn, query, live, target):
     damaged[name][:, positions] = changed[name][:, query : query + 1]
     with pytest.raises(a.NumericalConflict, match=name):
       check_forced_states(original, damaged, query)
+
+  inputs = model, weights, ids, grid, pos, mask
+  control = eviction_steps(inputs, *baseline[-2:])
+  edited = eviction_steps(inputs, *forced[-2:])
+  expected = {1437: ((21, 0), (20, 0)), 1040: ((19, 16), (24, 8))}
+  for path, counts in zip(("native", "export"), expected[query], strict=True):
+    for end, count in zip((2048, 2049), counts, strict=True):
+      stage = f"{path}.{end}"
+      before, after = control[stage], edited[stage]
+      check_forced_states(before[0], after[0], query)
+      for states, logits, support in (before, after):
+        assert states["indexer_1"].size(1) == end
+        check_eviction_support(stage, end, support)
+        assert bool(support[0, 0, 0, query]) == (count > 0)
+      assert (before[1] != after[1]).sum().item() == count
+      if end == 2049:
+        # Preserve the number of selected keys but swap a reader with the evicted key.
+        bad = support.clone()
+        bad[..., [1040, 1437]] = bad[..., [1437, 1040]]
+        for invalid in (None, bad, support[..., :-1]):
+          with pytest.raises(ValueError, match=f"{stage}.support"):
+            check_eviction_support(stage, end, invalid)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

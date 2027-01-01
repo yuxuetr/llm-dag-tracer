@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P853–P857](#p853p857-design-and-acceptance) — **2/5 tasks complete** (T1104–T1108).
+[P853–P857](#p853p857-design-and-acceptance) — **3/5 tasks complete** (T1104–T1108).
 
 
 [P848–P852](#p848p852-design-and-acceptance) — **5/5 tasks complete** (T1099–T1103).
@@ -8731,9 +8731,9 @@ Avoid new runtime options, protocol changes and field promotions.
 
 ## P855 — Check idle experts and grouped offsets
 
-**Progress** — **0/1 engine tasks complete** (T1106). **P0**
+**Progress** — **1/1 engine tasks complete** (T1106). **P0**
 
-- [ ] **T1106** *(TODO)* T1105. Compare the eleven-expert and compact six-expert banks per row. Check both grouped offsets including empty ranges. Reject missing products, shifted boundaries and incorrect remapping.
+- [x] **T1106** *(DONE)* T1105. Compare the eleven-expert and compact six-expert banks per row. Check both grouped offsets including empty ranges. Reject missing products, shifted boundaries and incorrect remapping. — Both builds passed 29 checks. Removing five idle experts preserved all 24 results. Each grouped product rejected an internal boundary shift. [T1106](calibration/verification.md#t1106-results).
 
 ## P856 — Detect hidden dispatch edits
 

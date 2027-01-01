@@ -33261,3 +33261,33 @@ follow. Scores are stored in FP32 but use the input epsilon.
 All 970 rows per build met the frozen limits. These data cover
 only the three-key synthetic CPU path. The existing FP32
 criteria and the released-budget check remain separate.
+
+### T1023 results
+
+Keep the [T1022](#t1022-results) limits at `c58c3ca` unchanged.
+Run `python tests/check_warnings.py -q tests/test_indexed_numerics.py -k 'sparse_holdout or sparse_precision_limits or sparse_calibration'`
+on both [T946 builds](#t946-results). Removing an exported
+index state originally raised an unqualified KeyError. Check
+the stage and port before cache comparisons and validate the
+three live ranks against each row before gathering. Negative
+controls cover all 97 fields, the next float above selected
+limits, missing state, modified history, nonzero unused slots
+and negative ranks. Clean replays agree after each fault series.
+
+| Seeds 804–806 | Same set throughout | Changed requests | Accepted measurements |
+| --- | ---: | ---: | ---: |
+| BF16 constructor | 1/3 | 804, 806 | 97 |
+| BF16 cast | 0/3 | 804, 805, 806 | 0 |
+| FP16 constructor | 3/3 | none | 291 |
+| FP16 cast | 3/3 | none | 291 |
+
+Both builds matched. Eight of 360 native layer queries changed
+and six others had overlapping intervals. Two of 96 exported
+queries changed, both at layer 1, row 0, query 9 of seed 804.
+Two other export intervals overlapped. No cutoff tied.
+All 385 native and 294 exported measurements on the seven
+matching requests stayed within the frozen limits. The largest
+native index-score relative L2 error was 6.422661 input eps
+in FP16 against a limit of eight. No holdout measurement
+was used to revise a bound. These counts describe this small
+sample and cannot establish a population failure rate.

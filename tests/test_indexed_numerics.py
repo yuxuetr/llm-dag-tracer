@@ -780,6 +780,9 @@ def sparse_precision(pinned, seed, dtype, cast):
         "mla_sparse_yarn_wide", model, stage, tokens, positions, prefix, grid, exported
       )
       assert len(trace.keys) == len(trace.calls) == len(trace.ranks) == 2
+      for port in ("logits", *(f"present_{k}" for k in exported)):
+        if results.get(port) is None:
+          raise ValueError(f"{stage}: missing {port}")
       trace.check_cache(stage, exported, results)
       present = {k: results[f"present_{k}"] for k in exported}
       # At these last two queries each row already has at least three valid keys.
@@ -791,7 +794,15 @@ def sparse_precision(pinned, seed, dtype, cast):
           trace.keys[i], present[f"indexer_{i}"].float()
         ):
           raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
-        selected.append(physical[:, None].gather(-1, trace.ranks[i]).int())
+        rank = trace.ranks[i]
+        if (
+          rank.dtype != torch.long
+          or rank.shape != (2, 1, 3)
+          or (rank < 0).any()
+          or (rank >= prefix.sum(1)[:, None, None]).any()
+        ):
+          raise NumericalConflict(f"{stage}.indexer_{i}: invalid rank")
+        selected.append(physical[:, None].gather(-1, rank).int())
         assert args[3].shape == (2, 1, 1, end)
         supports.append(args[3].expand(-1, 4, -1, -1))
       measured = {**present, "logits": results["logits"]}
@@ -864,4 +875,90 @@ def test_sparse_calibration(pinned_yarn, seed, dtype, cast):
   else:
     assert not changed
     assert len(errors) == 97
+    check_sparse_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sparse_precision_limits(pinned_yarn, dtype, monkeypatch):
+  errors, _ = sparse_precision(pinned_yarn, 801, dtype, False)
+  check_sparse_errors(dtype, errors)
+  for field, row in errors.items():
+    missing = errors.copy()
+    del missing[field]
+    with pytest.raises(ValueError, match="fields"):
+      check_sparse_errors(dtype, missing)
+    for key, bad in (
+      ("device", "cuda"),
+      ("dtype", "torch.float64"),
+      ("absolute", math.nan),
+      ("relative", math.inf),
+      ("absolute", False),
+      ("relative", -1.0),
+    ):
+      with pytest.raises(ValueError, match=field):
+        check_sparse_errors(dtype, {**errors, field: {**row, key: bad}})
+  for field, limit in (
+    ("native.8.indexer_1", 8 if dtype == torch.bfloat16 else 16),
+    ("export.9.indexer_1", 16),
+    ("native.10.index_scores_0", 0.125),
+    ("export.10.sdpa_0.context", 0.5),
+  ):
+    bound = limit * torch.finfo(dtype).eps
+    row = {**errors[field], "absolute": bound}
+    check_sparse_errors(dtype, {**errors, field: row})
+    with pytest.raises(ValueError, match=field):
+      check_sparse_errors(
+        dtype, {**errors, field: {**row, "absolute": math.nextafter(bound, math.inf)}}
+      )
+  with pytest.raises(ValueError, match="uncalibrated"):
+    check_sparse_errors(torch.float32, errors)
+
+  replay = replay_indexed
+
+  def corrupt(*args):
+    trace, results = replay(*args)
+    if fault == "unused":
+      results["present_indexer_0"][0, -1, 0] = 1e-4
+      trace.keys[0] = results["present_indexer_0"].float()
+    elif fault == "missing":
+      del results["present_indexer_1"]
+    elif fault == "history":
+      results["present_indexer_1"][1, 0, 0] += 1
+      trace.keys[1] = results["present_indexer_1"].float()
+    elif fault == "rank":
+      trace.ranks[0][0, 0, 0] = -1
+    return trace, results
+
+  monkeypatch.setitem(globals(), "replay_indexed", corrupt)
+  for fault, reason in (
+    ("unused", "indexer_0: nonzero"),
+    ("history", "indexer_1: changed"),
+    ("missing", "missing present_indexer_1"),
+    ("rank", "indexer_0: invalid rank"),
+  ):
+    with pytest.raises(ValueError, match=reason):
+      sparse_precision(pinned_yarn, 801, dtype, False)
+  fault = None
+  assert sparse_precision(pinned_yarn, 801, dtype, False)[0] == errors
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@pytest.mark.parametrize("seed", range(804, 807))
+def test_sparse_holdout(pinned_yarn, seed, dtype, cast):
+  errors, decisions = sparse_precision(pinned_yarn, seed, dtype, cast)
+  expected = set()
+  if dtype == torch.bfloat16:
+    if seed == 804:
+      expected.update({("native", 1, 0, 9), ("export", 1, 0, 9)})
+    if cast and seed in (804, 805):
+      expected.add(("native", 0, 1, 6))
+    if seed == 806:
+      expected.update({("native", 0, 0, 7), ("native", 1, 0, 7)})
+  assert "tie" not in decisions.values()
+  assert {key for key, status in decisions.items() if status == "changed"} == expected
+  if expected:
+    assert not errors
+  else:
     check_sparse_errors(dtype, errors)

@@ -37403,3 +37403,46 @@ round to 1.3515625 and 1.359375. Reject the V2 distance
 changed only output channel 937 in both builds. The explicit
 orders demonstrate rounding sensitivity. Neither order is
 attributed to a kernel.
+
+### T1117 results
+
+Run the T1114 command with `-k v3_expert_wide_pair`. Append
+a copy of each row, adding 0.125 to input channel zero of
+the copy only. For each buffer type run both rows together
+and then separately on the same bank. On seed 792 row 83
+the FP32 buffer selected eight common experts and the BF16
+buffer selected seven. For the other two cases the counts
+reversed. This exercises all nine IDs as well as an empty
+expert interval. Check both grouped offset vectors and all
+eager update destinations. Reversing just the dispatched
+tokens or just the shared results must fail.
+
+Build the second FP64 reference one expert at a time, then
+gather by original ID. Compare the paired and separate
+products in the pair's slot order. When a single call gives
+a different order, recompute the batched or grouped sum
+in the pair's order. Eager already visits the sorted IDs.
+Replay the separate multipliers in the pair. Require the
+same paired products and verify each reduction exactly.
+Compare routed channels where all eight projections agree,
+then compare parent channels where the shared term also
+agrees.
+
+Both builds gave the same counts. For each kernel there were
+six pairs and 96 multipliers. In selection order the numbers
+of changed FP32 multipliers were 9, 12, 11, 11, 11 and 10.
+All 688,128 down elements and 86,016 shared elements per
+kernel matched between batch shapes. Holding the pair's
+projections fixed, count unequal elements before and after
+substituting the separate factors. Each column uses 86,016
+channels per kernel.
+
+| Kernel | Routed changes | Parent changes | Remaining parent differences after replay |
+| --- | ---: | ---: | ---: |
+| Batched | 16 | 1 | 0 |
+| Grouped | 20 | 1 | 0 |
+| Eager | 13 | 11 | 0 |
+
+For these inputs all parent differences were accounted for
+by the changed gate factors. The regression does not require
+the same count of rounded differences on another CPU.

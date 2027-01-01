@@ -2158,6 +2158,19 @@ with both buffer precisions. Batched and grouped kernels
 can round projections differently. The tests compare each
 to FP64, then reproduce each implementation's reduction
 and shared addition on its own products.
+[Projection exchanges](calibration/verification.md#t1116-results)
+separate the effect of the packed projection from rounding
+in the down projection.
+
+For the [published width](calibration/verification.md#t1114-results)
+of 2,048, select `-k v3_expert_wide` in the same suite.
+Each synthetic BF16 case keeps the 256-way gate and materializes
+nine routed experts plus the shared MLP. The tests compare the
+[official parent](calibration/verification.md#t1115-results)
+with isolated experts, then [replay two tokens](calibration/verification.md#t1117-results)
+with the factors from separate calls. This covers the three
+observed substitutions. Released FP8 weights and activation
+quantization remain outside the numerical comparison.
 
 
 For [routed exports](calibration/verification.md#t939-results), the tests

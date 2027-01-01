@@ -488,10 +488,10 @@ def isolated_expert(config, expert, dtype, cls=DeepseekV2Experts):
   return net.to(dtype), cfg
 
 
-def isolated_projection(net, rows):
-  packed = rows.double() @ net.gate_up_proj[0].double().T
+def isolated_projection(net, rows, index=0):
+  packed = rows.double() @ net.gate_up_proj[index].double().T
   gate, up = packed.chunk(2, -1)
-  return (gate * gate.sigmoid() * up) @ net.down_proj[0].double().T
+  return (gate * gate.sigmoid() * up) @ net.down_proj[index].double().T
 
 
 def isolated_reference(net, x, ids, scales, expert):
@@ -1676,3 +1676,87 @@ def test_v3_expert_exchange(v3_block, seed, index):
       torch.testing.assert_close(output[0], routed + shared, rtol=0, atol=0)
       results.append(output)
     assert (results[0] != results[1]).nonzero().tolist() == [[0, 0, channel]]
+
+
+def verify_pair(parent, rows, active, ids, factors, target, shared64):
+  bank = parent.experts
+  mode = bank.config._experts_implementation
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+
+  def observe(x, picks, weights, ideal, extra):
+    local = torch.searchsorted(active, picks)
+    down, routed = check_active(bank, x, picks, weights, active, local, ideal)
+    shared = parent.shared_experts(x)
+    expected = (ideal * weights.double().unsqueeze(-1)).sum(1), extra
+    dispatch, observed = capture_parent(parent, x, active)
+    check = partial(check_parent, x, picks, weights, routed, shared, expected)
+    check(dispatch, observed)
+    if x.size(0) == 2:
+      with pytest.raises(AssertionError, match="dispatch input"):
+        check([(x.flip(0), picks, weights)], observed)
+      sparse, branch, output = observed
+      with pytest.raises(AssertionError, match="parent shared"):
+        check(dispatch, (sparse, branch.flip(1), output))
+    return down, routed, shared, observed[-1][0]
+
+  down, _, shared, _ = observe(rows, ids, factors, target, shared64)
+  parts = []
+  for i, row in enumerate(rows.split(1)):
+    token = slice(i, i + 1)
+    _, scales, picks = parent.gate(row)
+    _, ideal = align_slots(ids[token], picks, factors[token], target[token])
+    products, routed, extra, output = observe(row, picks, scales, ideal, shared64[token])
+    weights, aligned = align_slots(picks, ids[token], scales, products)
+    # The single-row sum is only comparable in the same slot order. Eager
+    # already visits experts by ascending ID regardless of slot order.
+    if mode != "eager" and not torch.equal(picks, ids[token]):
+      routed = (aligned * weights.unsqueeze(-1)).sum(1).to(row.dtype)
+      output = routed + extra
+    parts.append((weights, aligned, routed, extra, output))
+
+  # Hold the pair's dispatch and projections fixed. Only the gate factors change.
+  weights, products, routed, extra, outputs = (torch.cat(v) for v in zip(*parts, strict=True))
+  projections, replay = check_active(
+    bank, rows, ids, weights, active, torch.searchsorted(active, ids), target
+  )
+  exact(projections, down, msg="fixed pair projections")
+  check_v3_sum(mode, ids, weights, down, target, replay)
+  fixed = (products == down).all(1)
+  assert fixed.any()
+  exact(replay[fixed], routed[fixed], msg="same products")
+  fixed &= shared == extra
+  assert fixed.any()
+  exact((replay + shared)[fixed], outputs[fixed], msg="same shared addition")
+
+
+@torch.no_grad()
+def test_v3_expert_wide_pair(v3_wide):
+  parent, row, active, selections, ideal, isolated, shared64 = v3_wide
+  rows = row.repeat(2, 1)
+  rows[1, 0] += 0.125
+  references = [
+    ideal,
+    {
+      expert: isolated_projection(parent.experts, rows[1:], i)[0]
+      for i, expert in enumerate(active.tolist())
+    },
+  ]
+  shared = torch.cat([shared64, shared_projection(parent.shared_experts, rows[1:])])
+  repeated = []
+  for gate, _, _ in selections:
+    parent.gate = gate
+    _, factors, ids = gate(rows)
+    counts = (active[:, None] == ids.flatten()).sum(1)
+    repeated.append(int((counts == 2).sum()))
+    assert (counts <= 2).all()
+    target = torch.stack(
+      [
+        torch.stack([ref[i] for i in picks.tolist()])
+        for ref, picks in zip(references, ids, strict=True)
+      ]
+    )
+    for mode in isolated:
+      parent.experts.config._experts_implementation = mode
+      verify_pair(parent, rows, active, ids, factors, target, shared)
+  # One policy uses all nine experts, the other leaves one range empty.
+  assert sorted(repeated) == [7, 8]

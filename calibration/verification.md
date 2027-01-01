@@ -37155,3 +37155,153 @@ separate identity projection control rejected a slot swap
 and a stale reduction after one FP16 step within tolerance.
 Both builds passed all 17 checks. No released weights or
 full-width expert activations were measured.
+
+### T1113 results
+
+Recheck offline using Python 3.12.9, PyTorch 2.15.0,
+diffusers 0.43.0 and Transformers 5.26.0 or 5.28.0.dev0
+at clean commit `810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+For each build compare the test IDs from
+`python tests/check_warnings.py --with-generation --collect-only -q`
+with the union of passing IDs from the disjoint runs. The
+single sandbox skip in each build passed separately with
+Gloo on loopback. Each collection matched 7,634 distinct
+passes, up by 52. These include 97 full gate and 110 expert
+tests. The 17 reviewed tensor assignment warnings and one
+legacy weight normalization warning remain. Both builds
+passed 93 Rust tests with CLI enabled and Pyright on src
+and tests. Ruff checked 127 files. The existing macOS SDK
+diagnostics from xcrun remain.
+
+All 75 pinned config digests and 16 archive digests matched.
+Rebuilding the T914 native table from saved graphs reproduced
+the archived bytes. Replaying 74 FP32 and 336 SDPA profiles
+also matched T919 and T957 byte for byte in each environment.
+Across the 69 native passes, 5,197 of 5,673 applicable fields
+remain verified. The other 476 comprise 414 partial compute
+fields, 36 unknown kernel costs, 15 missing header fields,
+five missing context limits, three conflicts and three
+mismatches. V3, R1 and V3.2 each have 82 of 91 verified,
+six partial compute fields, two unknown kernel costs and
+one index total conflict. Across all 75 public releases,
+5,300 of 6,296 applicable fields are verified. Six lack
+a native pass and none has every applicable field verified.
+
+#### Projection order at width eight
+
+Use the ten gate calls per dtype in T1112. Compare
+`ExpertProducts` for batched and grouped calls, undoing
+the grouped sort before comparing each packed projection,
+SiLU product, down vector, routed sum and parent. Both
+builds reproduced these differences.
+
+On BF16 seed 792 row 83 with the FP32 buffer, only expert
+208 channel 937 differed. All eight activation inputs were
+identical. Multiplying those inputs by the corresponding
+row of the down matrix and summing in FP64 gives
+1.3554686903953552, exactly 2⁻²⁴ below the BF16 midpoint
+1.35546875. Summing in FP32 from first to last gives
+1.3554686307907104. Reversing the order reaches the
+midpoint. The casts reproduce the two observed values.
+These orders illustrate the sensitivity of the sum. The
+kernel's internal order was not observed.
+
+| BF16 stage | Batched | Grouped |
+| --- | ---: | ---: |
+| Down | 1.3515625 | 1.359375 |
+| Routed | 0.44140625 | 0.443359375 |
+| Shared | −0.1953125 | −0.1953125 |
+| Parent | 0.24609375 | 0.248046875 |
+
+FP16 differed in ten of 1,280 packed outputs and six of
+640 activation elements. Six of 80 slots had a changed
+activation vector. These were experts 53 and 47 on seed
+792 row 83 and expert 98 on seed 794 row 120 under both
+bias policies. Of the 626 different down elements, 36
+had identical activation vectors.
+
+For each direction, use `SwapProduct` to substitute the
+other implementation's packed projection once, preserving
+the destination slot order. Check the activated input and
+the final reduction, then change the down implementation.
+Counts below are element differences across ten calls.
+The first two transitions may overlap or cancel.
+
+| Starting path | Stage | Change packed | Then change down | Combined | Cancelled |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batched | Down | 586 | 42 | 626 | 0 |
+| Grouped | Down | 598 | 44 | 626 | 8 |
+| Either | Routed | 54 | 10 | 64 | 0 |
+| Either | Parent | 22 | 8 | 30 | 0 |
+
+#### Published-width feasibility check
+
+For BF16 seed 792 row 83, take the two selections from
+the original 256-row calls. Rounding the correction buffer
+replaced expert 208 with 89. The union is 47, 53, 56, 64,
+89, 194, 208, 231 and 247. Evaluate one original ID at a
+time with `DeepseekV32Experts`, setting the local count
+and top-k to one and passing ID zero with unit weight.
+Preserve the 7,168 hidden and 2,048 intermediate dimensions.
+Draw each expert's FP32 matrices in parameter order using
+seed 797 plus original ID and standard deviation
+`1 / sqrt(size(-1))`. Cast to BF16. Use the same procedure
+with seed 809 on a single shared `DeepseekV32MLP`.
+Each module contains 3 × 7,168 × 2,048 = 44,040,192
+parameters. Release the expert before building the next.
+
+Apply the actual FP32 multipliers to the isolated vectors.
+For batched and grouped replay, reduce in slot order and
+cast once. For eager replay, cast each term and accumulate
+in ascending ID order. Add the shared result. Both builds
+agreed. The maximum absolute difference from FP64 was
+0.010345 for any isolated routed projection, 0.010629
+for the shared branch and below 0.020 for the final sums.
+
+| Replay | Changed by buffer cast / 7,168 | Different from batched with FP32 buffer | Different from batched with BF16 buffer |
+| --- | ---: | ---: | ---: |
+| Batched | 7,134 | 0 | 0 |
+| Grouped | 7,134 | 152 | 133 |
+| Eager | 7,130 | 2,803 | 2,848 |
+
+These numbers describe isolated projections and reconstructed
+sums. The next experiment tests dispatch directly.
+
+#### Published-width parent on a compact bank
+
+Repeat the trial on `DeepseekV32MoE`. Construct the original
+parent on meta and retain the full 256-way gate. Replace the
+routed bank with a BF16 `DeepseekV32Experts` containing the
+nine original IDs in ascending order, keeping eight slots
+per token. Fill one slice at a time with the isolated matrices
+above (396,361,728 parameters in the compact bank). Use the
+same full-width shared MLP. Following T1102, remap IDs only
+at the expert pre-hook. Call `check_active`, `capture_parent`
+and `check_parent` on the single row. Compare the slot IDs
+and order with the batch before replaying batch multipliers.
+
+Both builds passed all six calls. Each of the 344,064 down
+elements matched its isolated counterpart. With the FP32
+buffer, substituting the batch multipliers changed one parent
+element for each of batched and grouped, and none for eager.
+With the BF16 buffer the counts were zero, zero and eleven.
+The maximum absolute difference against the independent FP64
+sum with single-row multipliers was below 0.020. Changing
+the buffer still changed 7,134, 7,134 and 7,130 parent
+elements respectively. This experiment measures a single
+synthetic row with a compact expert bank. The original
+FP8 storage, the other 247 experts and the rest of the model
+are outside the numerical comparison.
+
+#### Priorities after T1113
+
+1. Turn the published-width V3.2 trial into a regression for
+   the three BF16 substitutions. Preserve original IDs and
+   test missing experts, incorrect remapping and swapped
+   multipliers at the parent boundary.
+2. Check the FP16 exchanges in both directions on the reduced
+   block. Verify the cancellation control and repeat the BF16
+   channel 937 midpoint with an explicit FP32 summation order.
+3. Compare single-row and paired calls with the same compact
+   bank, including idle expert ranges and shared additions.
+   Keep recomputed gate factors separate from replayed ones.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P838–P842](#p838p842-design-and-acceptance) — **1/5 tasks complete** (T1089–T1093).
+[P838–P842](#p838p842-design-and-acceptance) — **2/5 tasks complete** (T1089–T1093).
 
 
 [P833–P837](#p833p837-design-and-acceptance) — **5/5 tasks complete** (T1084–T1088).
@@ -8554,9 +8554,9 @@ Preserve public matrix grades and protocol boundaries.
 
 ## P839 — Isolate FP16 projection rounding
 
-**Progress** — **0/1 engine tasks complete** (T1090). **P0**
+**Progress** — **1/1 engine tasks complete** (T1090). **P0**
 
-- [ ] **T1090** *(TODO)* T1089. Hold IDs and weights fixed. Cross the two activated inputs with both down products. Check the cast and shared output at each substitution, including controlled gate and up changes. Distinguish overlapping effects.
+- [x] **T1090** *(DONE)* T1089. Hold IDs and weights fixed. Cross the two activated inputs with both down products. Check the cast and shared output at each substitution, including controlled gate and up changes. Distinguish overlapping effects. — Ten tests passed per build. Swapping only activations changed 545 V2 and six Lite output elements. Switching only the down kernel changed one and zero. [T1090](calibration/verification.md#t1090-results).
 
 ## P840 — Expose the BF16 midpoint before reduction
 

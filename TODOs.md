@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P770–P774](#p770p774-design-and-acceptance) — **0/5 tasks complete** (T1021–T1025).
+
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
 [P769](#p769--honor-the-explicit-v32-mlp-schedule) — **1/1 tasks complete** (T1020, before T1019).
@@ -7749,3 +7751,49 @@ Reject missing or invalid schedules and changed assignments.
 **Progress** — **1/1 engine tasks complete** (T1020). **P0**
 
 - [x] **T1020** *(DONE)* T1018. Verify explicit V3.2 dense and sparse schedules in eager replay, separating expert routing from key selection. Repeat the affected regressions before T1019. — All 32 checks passed on both builds, including both conflicting schedules. [T1020](calibration/verification.md#t1020-results).
+
+
+## P770–P774 design and acceptance
+
+Follow the [T1019 priorities](calibration/verification.md#priorities-after-t1019).
+At `68ed393`, the two offline builds reproduce seed 794 BF16
+constructor column 5 replacing column 7 at layer 0, row 1,
+query 8. The native top-k inputs are FP32 even though the six
+states are BF16. Existing FP32 score limits cannot distinguish
+a changed ranking from a wrong physical index. The current MoE
+export observer also counts every top-k as an expert ranking.
+
+Use the T1016 synthetic two-row fixture, three-key budget,
+rounded phase inputs, FP64 arithmetic from the original weights
+and both T946 builds offline. Keep FP32 criteria, production
+interfaces and public field counts independent of this work.
+
+## P770 — Diagnose physical selection at low precision
+
+**Progress** — **0/1 engine tasks complete** (T1021). **P0**
+
+- [ ] **T1021** *(TODO)* T1019. For seeds 789–800 compare full and chunked native selection, physical IDs, masked ranks and all heads. Separate ties, overlapping score intervals and set changes. Check seed 794 with a conditional first-layer replay excluded from verification. Reject missing, duplicate and misplaced IDs.
+
+## P771 — Calibrate sparse native and exported measurements
+
+**Progress** — **0/1 engine tasks complete** (T1022). **P0**
+
+- [ ] **T1022** *(TODO)* T1021. Measure both BF16 and FP16 grid paths on seeds 801–803. Compare five native chunks and two exported steps to independent prefixes. Require exact state history, support and unused slots. Report changed sets separately. Freeze per-path absolute and relative L2 limits by T946 before holdouts.
+
+## P772 — Validate frozen limits on fresh requests
+
+**Progress** — **0/1 engine tasks complete** (T1023). **P0**
+
+- [ ] **T1023** *(TODO)* T1022. Replay seeds 804–806 without retuning. Report the full denominator and changed or ambiguous selections, check missing and corrupt measurements, retain the adjacent FP32 controls.
+
+## P773 — Verify exported routing with indexed attention
+
+**Progress** — **0/1 engine tasks complete** (T1024). **P1**
+
+- [ ] **T1024** *(TODO)* T1023. Replay the T1020 FP32 routed second layer across two actual exports. Distinguish both index selections from all three router rankings. Check independent masks, assignments, batched expert arithmetic, reductions, logits and all six states. Reject isolated selection and handoff faults.
+
+## P774 — Reconcile verification evidence
+
+**Progress** — **0/1 engine tasks complete** (T1025). **P1**
+
+- [ ] **T1025** *(TODO)* T1024. Reconcile both offline test collections and numerical and public baselines. Record the measured scope, unresolved limits and next reproducible gap.

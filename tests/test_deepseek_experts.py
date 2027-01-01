@@ -633,3 +633,73 @@ def test_v2_expert_eager_faults(router_config):
     check()
   trace.linears[2 * i] = packed
   check()
+
+
+def reductions(terms, ids, dtype):
+  def sequential(values):
+    total = torch.zeros_like(values[:, 0])
+    for slot in values.unbind(1):
+      total += slot
+    return total
+
+  rounded = terms.to(dtype)
+  once = terms.sum(1).to(dtype)
+  cast = rounded.float().sum(1).to(dtype)
+  # Rule out a change in FP32 summation order at the precision boundary.
+  torch.testing.assert_close(sequential(rounded.float()).to(dtype), cast, rtol=0, atol=0)
+  order = ids.argsort(1).unsqueeze(-1).expand_as(terms)
+  return once, cast, sequential(rounded), sequential(rounded.gather(1, order))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_v2_expert_rounding_controls(dtype):
+  # Each channel loses half an ULP at one and only one of the three transitions.
+  half = torch.finfo(dtype).eps / 2
+  terms = torch.tensor(
+    [
+      [1 + half, -1, 0, 0, 0, 0],
+      [1, 0, 0, half, -1, 0],
+      [1, -1, half, 0, 0, 0],
+    ],
+    dtype=torch.float32,
+  ).T[None]
+  ids = torch.tensor([[0, 2, 1, 3, 4, 5]])
+  observed = reductions(terms, ids, dtype)
+  expected = torch.tensor(
+    [[half, half, half], [0, half, half], [0, 0, half], [0, 0, 0]], dtype=dtype
+  )
+  torch.testing.assert_close(torch.stack(observed)[:, 0], expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_rounding_paths(router_config, dtype):
+  block, x, ids, scales = sparse_case(router_config, dtype)
+  native, baseline = capture(block, x)
+  block.config._experts_implementation = "eager"
+  with ExpertTerms() as trace:
+    actual = block.experts(x, ids, scales)
+  down = check_eager(block, x, ids, scales, trace, actual)
+  terms = down * scales.unsqueeze(-1)
+  once, cast, sequential, ordered = reductions(terms, ids, dtype)
+  shared = block.shared_experts(x)
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(ordered, actual)
+  exact(ordered + shared, block(x.view(2, 3, -1)).flatten(0, 1))
+
+  # Replace only the down results. Both endpoints now weight the same 36 vectors.
+  block.config._experts_implementation = "batched_mm"
+  with SwapProduct("down", native["down"], down.flatten(0, 1)) as swap:
+    fixed, result = capture(block, x)
+  assert swap.hits == 1
+  exact(fixed["weighted"], terms)
+  exact(once, check_reduction(fixed, down, scales))
+  exact(once + shared, result.flatten(0, 1))
+  if torch.equal(native["selected"], down):
+    exact(result, baseline)
+  # Six additions and one possible cast per term, relative to the sum of magnitudes.
+  target = terms.double().sum(1)
+  bound = 8 * torch.finfo(dtype).eps * terms.double().abs().sum(1)
+  for value in (once, cast, sequential, ordered):
+    assert ((value.double() - target).abs() <= bound).all()

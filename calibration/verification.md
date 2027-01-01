@@ -36416,3 +36416,30 @@ or duplicate a whole update, change either destination,
 reverse the deltas, corrupt only an intermediate accumulator,
 shift slot multipliers or change the packed matrix. The
 original routed output is retained in every control.
+
+### T1096 results
+
+Use `-k rounding` with the T1094 command. Recover all 36
+eager down vectors via T1095 and substitute them at the
+batched down operation. Match the FP32 products exactly.
+For these products the one-cast result matches the batched
+path. The input-dtype sum in expert order matches every eager
+result. Both checks include the final shared addition.
+The intermediate checks cast each product before summing
+in FP32, then add sequentially in the input dtype in slot
+order. Require the FP32 sum of the cast terms to give the
+same final cast as explicit sequential FP32 addition.
+Compare each reduction to summing the fixed products in
+FP64 using eight input epsilons times the sum of absolute
+products as a conservative error bound for these six slots.
+
+The independent control uses three channels and six slots.
+Let h be half the gap from one to the next larger value
+in the input dtype. The first channel loses h on casting
+1 + h before subtracting one. The second adds h to one
+before cancellation in the input dtype. The third cancels
+one first in slot order. Swapping the middle two active
+slots to follow expert IDs puts the small addition before
+cancellation. Each transition therefore changes one distinct
+channel from h to zero in both FP16 and BF16. These controls
+avoid depending on the [host counts](#eager-accumulation-on-the-reduced-blocks).

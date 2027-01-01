@@ -246,12 +246,12 @@ class IndexAttention(a.ExportAttention):
       self.ranks.append(out[1].clone())
     return out
 
-  def physical_columns(self, stage, i, mask):
-    # These single-token three-slot decodes already have three keys per row.
+  def physical_columns(self, stage, i, mask, *, budget=3):
+    # Each row in these one-token decodes has filled the configured budget.
     rank = self.ranks[i]
     if (
       rank.dtype != torch.long
-      or rank.shape != (mask.size(0), 1, 3)
+      or rank.shape != (mask.size(0), 1, budget)
       or (rank < 0).any()
       or (rank >= mask.sum(1)[:, None, None]).any()
     ):
@@ -421,10 +421,8 @@ def test_sparse_score_suffix(pinned_yarn, budget, monkeypatch):
     assert torch.equal(state, keys) and torch.equal(allowed, visible)
 
 
-@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
-@torch.no_grad()
-def test_sparse_released_budget(pinned_yarn, monkeypatch):
-  model, weights, _, grid, _, _ = sparse_inputs(pinned_yarn, 789, 2048)
+def released_prefix(pinned_yarn, monkeypatch, dtype=torch.float32, cast=False):
+  model, weights, _, grid, _, _ = sparse_inputs(pinned_yarn, 789, 2048, dtype, cast)
   use_rounded_phases(monkeypatch, grid)
   ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(789))
   pos = torch.arange(163840 - 2049, 163840)[None]
@@ -445,7 +443,13 @@ def test_sparse_released_budget(pinned_yarn, monkeypatch):
     states = read_states(cache)
     cache.check_chunk(f"history.{end}", history, states, end - start, 2)
     history = {key: value.clone() for key, value in states.items()}
+  return model, weights, ids, pos, mask, grid, cache, history
 
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_sparse_released_budget(pinned_yarn, monkeypatch):
+  model, weights, ids, pos, mask, grid, cache, history = released_prefix(pinned_yarn, monkeypatch)
   exported = history
   for end in (2048, 2049):
     stage = f"budget.{end}"
@@ -722,7 +726,7 @@ def test_sparse_ranking(pinned_yarn, seed, dtype, cast, monkeypatch):
 
 
 def precision_step(
-  stage, history, observed, scores, columns, supports, expected, mask, dtype, decisions
+  stage, history, observed, scores, columns, supports, expected, mask, dtype, decisions, *, budget=3
 ):
   path, end = stage.split(".")
   count = observed["logits"].size(1)
@@ -733,7 +737,7 @@ def precision_step(
     name = f"{stage}.index_scores_{i}"
     target = expected[f"index_scores_{i}"]
     tied, overlap, changed = ranking(
-      name, scores[i], columns[i], supports[i], target, expected[f"visible_{i}"], mask, 3
+      name, scores[i], columns[i], supports[i], target, expected[f"visible_{i}"], mask, budget
     )
     for row, query in (tied | overlap | changed).nonzero().tolist():
       status = "tie" if tied[row, query] else "changed" if changed[row, query] else "overlap"
@@ -756,7 +760,9 @@ def precision_step(
   return errors
 
 
-def export_precision_step(stage, trace, results, exported, expected, prefix, dtype, decisions):
+def export_precision_step(
+  stage, trace, results, exported, expected, prefix, dtype, decisions, *, budget=3
+):
   assert len(trace.keys) == len(trace.calls) == len(trace.ranks) == 2
   for port in ("logits", *(f"present_{k}" for k in exported)):
     if results.get(port) is None:
@@ -770,7 +776,7 @@ def export_precision_step(stage, trace, results, exported, expected, prefix, dty
       trace.keys[i], present[f"indexer_{i}"].float()
     ):
       raise NumericalConflict(f"{stage}.indexer_{i}: wrong index read")
-    selected.append(trace.physical_columns(stage, i, prefix))
+    selected.append(trace.physical_columns(stage, i, prefix, budget=budget))
     assert args[3].shape == (prefix.size(0), 1, 1, prefix.size(1))
     supports.append(args[3].expand(-1, 4, -1, -1))
   measured = {**present, "logits": results["logits"]}
@@ -785,6 +791,7 @@ def export_precision_step(stage, trace, results, exported, expected, prefix, dty
     prefix,
     dtype,
     decisions,
+    budget=budget,
   )
   if all(value == "overlap" for value in decisions.values()):
     errors.update(trace.errors(stage, expected, prefix, dtype, 2, gain=1 + 0.1 * math.log(40)))
@@ -1060,3 +1067,96 @@ def test_sparse_routed_export(pinned_yarn, monkeypatch):
     patch.setitem(vars(model.config), "mlp_layer_types", ["dense", "dense"])
     with pytest.raises(NumericalConflict, match="mlp_layer_types"):
       a.prepare_export(case, model, "decode", 2, 3, 8)
+
+
+def test_sparse_released_ranks():
+  mask = torch.ones(1, 2051, dtype=torch.long)
+  mask[0, [1, 20]] = 0
+  trace = IndexAttention()
+  trace.ranks = [torch.arange(1, 2049).view(1, 1, -1)]
+  columns = trace.physical_columns("export", 0, mask, budget=2048)
+  assert columns.flatten().tolist() == [i for i in range(2, 2051) if i != 20]
+  trace.ranks[0][0, 0, -1] = 2049
+  with pytest.raises(NumericalConflict, match="invalid rank"):
+    trace.physical_columns("export", 0, mask, budget=2048)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype,cast", yarn.LOW_PRECISION)
+@torch.no_grad()
+def test_sparse_released_precision(pinned_yarn, dtype, cast, monkeypatch):
+  model, weights, ids, pos, mask, grid, cache, history = released_prefix(
+    pinned_yarn, monkeypatch, dtype, cast
+  )
+  exported = history
+  decisions = {}
+  for end in (2048, 2049):
+    stage = f"native.{end}"
+    prefix = mask[:, :end]
+    tokens, positions = ids[:, end - 1 : end], pos[:, end - 1 : end]
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
+    with observe_index(model) as (scores, columns):
+      out = model(
+        tokens,
+        cache=cache,
+        attention_mask=prefix,
+        position_ids=positions,
+        use_cache=True,
+        output_attentions=True,
+      )
+    assert out.cache is cache and len(out.attentions) == 2
+    states = read_states(cache)
+    cache.check_chunk(stage, history, states, 1, 2)
+    observed = {
+      **states,
+      "logits": out.logits,
+      "probabilities_0": out.attentions[0],
+      "probabilities_1": out.attentions[1],
+    }
+    native = precision_step(
+      stage,
+      history,
+      observed,
+      scores,
+      columns,
+      [p > 0 for p in out.attentions],
+      expected,
+      prefix,
+      dtype,
+      decisions,
+      budget=2048,
+    )
+    history = {name: value.clone() for name, value in states.items()}
+    stage = f"export.{end}"
+    previous = exported
+    trace, results = replay_indexed(
+      "mla_index_yarn_wide", model, stage, tokens, positions, prefix, grid, previous
+    )
+    step, exported = export_precision_step(
+      stage, trace, results, previous, expected, prefix, dtype, decisions, budget=2048
+    )
+    assert len(native) == 11 and len(step) == 21
+    assert not decisions
+    for i, dropped in enumerate((1712, 1586)):
+      assert torch.equal(columns[i].sort().values, trace.ranks[i].int().sort().values)
+      missing = (~expected[f"visible_{i}"][0, 0]).nonzero().flatten().tolist()
+      assert missing == ([] if end == 2048 else [dropped])
+
+  def check():
+    return export_precision_step(
+      stage, trace, results, previous, expected, prefix, dtype, {}, budget=2048
+    )
+
+  # The other layer has the same support size but a different omitted column.
+  for i in (0, 1):
+    ranks = trace.ranks[i]
+    trace.ranks[i] = trace.ranks[1 - i]
+    with pytest.raises(NumericalConflict, match=f"index_scores_{i}.support"):
+      check()
+    args, kwargs, output = trace.calls[i]
+    trace.calls[i] = ((*args[:3], trace.calls[1 - i][0][3]), kwargs, output)
+    with pytest.raises(NumericalConflict, match=f"index_scores_{i}: wrong winner"):
+      check()
+    trace.ranks[i] = ranks
+    trace.calls[i] = (args, kwargs, output)
+  assert check()[0] == step

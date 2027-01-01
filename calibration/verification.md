@@ -33521,3 +33521,38 @@ paths changed only a native expert on row 1, query 2.
 Both exported steps agreed there. Only two BF16 and six FP16
 holdout requests contributed errors. These limits are specific
 to this small synthetic CPU sample.
+
+### T1029 results
+
+On both offline [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_indexed_numerics.py -k sparse_released`.
+Five new tests failed initially. All six including the adjacent
+FP32 control now pass. Use the [T1018](#t1018-results) 2047-token
+warm-up with seed 789, both low dtypes and both grid paths.
+The two dense MLP layers retain the released 2048-key index
+budget. Check native and exported steps independently against
+FP64 on the same grid. Carry the first export's six outputs
+into the second export.
+
+At token 2048 every physical key remained visible. At token
+2049 layers 0 and 1 excluded zero-based columns 1712 and 1586.
+All 32 layer decisions per build agreed across the two steps,
+two paths and four precision settings. None of the 16 cutoffs
+had tied or overlapping intervals. Swapping just the layers'
+ranks failed on support. Swapping the masks along with the
+ranks failed on score order. A separate 2051-column padded
+control maps the final compact rank to column 2050 and rejects
+the first out-of-range rank.
+
+Record the absolute logit errors returned by `precision_step`
+at both lengths. The maxima across both grids were identical on
+the two builds, rounded below to seven decimal places.
+
+| Input | Native 2048 | Export 2048 | Native 2049 | Export 2049 |
+| --- | ---: | ---: | ---: | ---: |
+| BF16 | 0.0016570 | 0.0019565 | 0.0018638 | 0.0018607 |
+| FP16 | 0.0002768 | 0.0002768 | 0.0002390 | 0.0002203 |
+
+Each step yields 11 native and 21 exported measurements.
+These 256 observations per build are a single-seed control.
+No three-key limits are applied here.

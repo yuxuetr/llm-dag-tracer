@@ -34687,3 +34687,33 @@ and eight exported elements. Swapping the visibility of those
 columns without changing the count failed, as did missing and
 truncated masks. This diagnostic compares each backend with
 itself, with no claim of cross-backend bitwise equivalence.
+
+### T1056 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_eviction_roles`.
+Both builds first failed without the paired selector replay.
+Both passed all 32 comparisons after isolating the key input.
+Reuse the seed 789 tokens and BF16 parameter policy from
+[T1052](#t1052-results). At the last position use the full
+FP64 layer-one input for the query projection and head weights.
+Only the key projection sees a separate tensor. Reproduce the
+unmodified reference keys, scores and selected physical columns
+before any substitution.
+
+| Query and head weights | Key source | Evicted column |
+| --- | --- | --- |
+| Final MoE | Final MoE | 1586 |
+| Final MoE | Early MoE | 1423 |
+| Early MoE | Final MoE | 1963 |
+| Early MoE | Early MoE | 1963 |
+
+For each combination swap seven subsets of the keys between
+schedules and compare all 2,049 scores and key vectors against
+the corresponding columns of the complete runs. Changing only
+the current key changed only score 2048 and never the eviction.
+Changing the query side changed every score. With a final-MoE
+query on early-MoE keys, restoring key 1423 or 1586 changed
+the omitted column from 1423 to 1586. Restoring 1963 alone
+did not. The replay rejected absent scores, a shifted mask
+and an exact tie. The original selector still enforces its
+near-cutoff rejection.

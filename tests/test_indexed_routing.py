@@ -1697,6 +1697,103 @@ def test_joint_forced_prefix(pinned_yarn, query, live, target):
             check_eviction_support(stage, end, invalid)
 
 
+def eviction_controls(model, weights):
+  ids, pos, mask = indexed.released_tokens(789)
+  attn = weights.model.layers[1].self_attn
+  select = a.indexed_selection
+  inputs, controls = [], []
+
+  def capture(module, cfg, x, *args, **kwargs):
+    if module is attn:
+      inputs.append(x.clone())
+    return select(module, cfg, x, *args, **kwargs)
+
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setattr(a, "indexed_selection", capture)
+    for early in (False, True):
+      if early:
+        move_mixture_first(model, weights)
+      result = a.reference(weights, ids, mask, pos, 2048)
+      assert len(inputs) == len(controls) + 1
+      controls.append({k: result[k] for k in ("indexer_1", "index_scores_1", "visible_1")})
+
+  def replay(query, keys):
+    # Keep query and head weights together. Only wk sees the alternate key bank.
+    project = a.project
+
+    def substitute(layer, x):
+      return project(layer, keys if layer is attn.indexer.wk else x)
+
+    with pytest.MonkeyPatch.context() as patch:
+      patch.setattr(a, "project", substitute)
+      compact, scores, visible = select(attn, weights.config, query, pos, mask, start=2048)
+    return compact, scores, visible[:, -1:]
+
+  return inputs, controls, replay
+
+
+def check_eviction_scores(scores, visible, dropped):
+  if scores is None or scores.shape != (1, 1, 2049) or scores.dtype != torch.float64:
+    raise ValueError("missing or invalid index scores")
+  ordered, columns = scores.sort()
+  if not scores.isfinite().all() or ordered[..., 0] == ordered[..., 1]:
+    raise a.NumericalConflict("invalid index cutoff")
+  expected = torch.arange(2049)[None, None] != dropped
+  if (
+    columns[..., 0] != dropped or visible.dtype != torch.bool or not torch.equal(visible, expected)
+  ):
+    raise a.NumericalConflict("wrong physical eviction")
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_eviction_roles(pinned_yarn, monkeypatch):
+  _, model, weights, grid = released_decoder(pinned_yarn, torch.bfloat16, "parameters")
+  indexed.use_rounded_phases(monkeypatch, grid)
+  x, controls, replay = eviction_controls(model, weights)
+  # First index is the query source, second the key source. 0 = final MoE, 1 = early.
+  banks = {}
+  for query in (0, 1):
+    for keys in (0, 1):
+      compact, scores, visible = replay(x[query], x[keys])
+      assert torch.equal(compact, controls[keys]["indexer_1"])
+      assert (scores != controls[keys]["index_scores_1"]).sum() == (0 if query == keys else 2049)
+      dropped = ((1586, 1423), (1963, 1963))[query][keys]
+      check_eviction_scores(scores, visible, dropped)
+      if query == keys:
+        assert torch.equal(visible, controls[query]["visible_1"])
+      banks[query, keys] = scores
+
+  for receiver in (0, 1):
+    donor = 1 - receiver
+    for columns in ([2048], [1586, 1963], [1586], [1423], [1963], [2048, 1423], [2048, 1586]):
+      mixed = x[receiver].clone()
+      mixed[:, columns] = x[donor][:, columns]
+      expected_keys = controls[receiver]["indexer_1"].clone()
+      expected_keys[:, columns] = controls[donor]["indexer_1"][:, columns]
+      for query in (receiver, donor):
+        compact, scores, visible = replay(x[query], mixed)
+        assert torch.equal(compact, expected_keys)
+        expected = banks[query, receiver].clone()
+        expected[..., columns] = banks[query, donor][..., columns]
+        assert torch.equal(scores, expected)
+        changed = (scores != banks[query, receiver])[0, 0].nonzero().flatten().tolist()
+        assert changed == sorted(columns)
+        dropped = 1963 if query else 1586
+        if not query and receiver and not {1423, 1586}.intersection(columns):
+          dropped = 1423
+        check_eviction_scores(scores, visible, dropped)
+
+  with pytest.raises(ValueError, match="scores"):
+    check_eviction_scores(None, visible, dropped)
+  with pytest.raises(a.NumericalConflict, match="eviction"):
+    check_eviction_scores(scores, visible.roll(1, -1), dropped)
+  tied = scores.clone()
+  tied[..., dropped] = scores.sort().values[..., 1]
+  with pytest.raises(a.NumericalConflict, match="cutoff"):
+    check_eviction_scores(tied, visible, dropped)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

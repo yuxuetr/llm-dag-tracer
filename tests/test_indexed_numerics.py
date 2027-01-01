@@ -480,10 +480,14 @@ def released_prefix(pinned_yarn, monkeypatch, dtype=torch.float32, cast=False):
   return model, weights, ids, pos, mask, grid, cache, history
 
 
-def released_history(model, *, observe=None, seed=789):
+def released_tokens(seed):
   ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(seed))
   pos = torch.arange(163840 - 2049, 163840)[None]
-  mask = torch.ones_like(ids)
+  return ids, pos, torch.ones_like(ids)
+
+
+def released_history(model, *, observe=None, seed=789):
+  ids, pos, mask = released_tokens(seed)
   cache = IndexedCache(model.config)
   history = {}
   # Fill the cache from native chunks without holding all 64 heads' scores at once.

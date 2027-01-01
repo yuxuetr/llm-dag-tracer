@@ -34896,3 +34896,31 @@ compact slot and that score. The current key and every MLA
 state were preserved. Missing and extra score changes, absent
 state and independent suffix faults in all six tensors failed.
 No expert or precision grade is inferred from these forced runs.
+
+### T1062 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_live`.
+At length 2049 feed the same native prefix into eager decode
+and the exported early-MoE program. Replay through the six
+past ports, changing only `past_indexer_1` for each slot edit.
+Identify the second indexer's ATen linear calls by their assigned
+weight tensors between reductions. Ignore fake execution. Check
+the keys at the actual dot products against both present states,
+the MLA reads, the physical top-k set and the broadcast SDPA mask.
+
+Untouched runs omitted 1963 on both paths. BF16 matched across
+all three second-layer projection inputs. For FP16, 9 of 20
+query-input elements and 7 of 48 elements in each of the other
+two inputs differed. Use a separate baseline per backend. Supply
+the same final-MoE native donor projections as in T1061 and
+require all six states to remain equal to that backend's control
+before editing the prefix.
+
+The 12 exported single-slot edits per build reproduced the
+[T1061 table](#t1061-results). On each path six edits changed
+the selected set and logits. The other six left logits identical
+despite a changed score. An independent count on the exported
+path found 57 of 128 BF16 logits and 97 of 128 FP16 logits
+changed when the eviction moved. Neither the forced runs nor
+agreement on the selected set resolves the untouched BF16
+interval overlap.

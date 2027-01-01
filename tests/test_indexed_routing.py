@@ -4,6 +4,7 @@ import math
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from functools import partial
+from typing import NamedTuple
 
 import attention_numerics as a
 import pytest
@@ -1735,8 +1736,8 @@ def eviction_controls(model, weights):
   return inputs, controls, replay
 
 
-def check_eviction_scores(scores, visible, dropped):
-  if scores is None or scores.shape != (1, 1, 2049) or scores.dtype != torch.float64:
+def check_eviction_scores(scores, visible, dropped, *, dtype=torch.float64):
+  if scores is None or scores.shape != (1, 1, 2049) or scores.dtype != dtype:
     raise ValueError("missing or invalid index scores")
   ordered, columns = scores.sort()
   if not scores.isfinite().all() or ordered[..., 0] == ordered[..., 1]:
@@ -1887,16 +1888,25 @@ class LiveIndex(TorchFunctionMode):
     self.reductions = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
-    if func is torch.nn.functional.linear:
+    aten = torch.ops.aten
+    if func in (torch.nn.functional.linear, aten.linear.default) and not a.is_fake(args[0]):
       for role, layer in self.layers.items():
-        if args[1] is layer.weight:
+        # Export assigns a copy of the state dict. Bind only the second indexer.
+        if args[1] is layer.weight or (
+          func is aten.linear.default
+          and len(self.reductions) == 1
+          and args[1].dtype == layer.weight.dtype
+          and torch.equal(args[1], layer.weight)
+        ):
           assert role not in self.inputs
           self.original[role] = args[0].clone()
           args = (self.replacement.get(role, args[0]), *args[1:])
           self.inputs[role] = args[0].clone()
-    if func is torch.einsum and args[0] == "bqhd,bkd->bqhk":
-      self.dots.append((args[1].clone(), args[2].clone()))
-    if func is torch.matmul:
+    if func in (torch.einsum, aten.einsum.default) and args[0] == "bqhd,bkd->bqhk":
+      q, keys = args[1:] if func is torch.einsum else args[1]
+      if not a.is_fake(q):
+        self.dots.append((q.clone(), keys.clone()))
+    if func in (torch.matmul, aten.matmul.default) and not a.is_fake(args[0]):
       left, right = args
       if left.shape == (1, 1, 64, 128):
         self.dots.append((left.clone(), right.squeeze(1).transpose(-1, -2).clone()))
@@ -1909,8 +1919,9 @@ class LiveIndex(TorchFunctionMode):
       raise ValueError("missing or repeated index operands")
     query, read = self.dots[1]
     coeff, terms = self.reductions[1]
-    if any(t.dtype != torch.float32 for t in (query, read, coeff, terms, scores)):
-      raise a.NumericalConflict("index scoring precision")
+    for operand in (query, read, coeff, terms, scores):
+      if operand.dtype != torch.float32 or not operand.isfinite().all():
+        raise a.NumericalConflict("invalid FP32 index operand")
     # Seed 789 ends at position 163839 with unit YaRN amplitude and half-split RoPE.
     angle = (self.grid * 163839).repeat(2)
 
@@ -1960,6 +1971,15 @@ def live_index_prefix(model):
   return cache
 
 
+class IndexRun(NamedTuple):
+  trace: LiveIndex
+  scores: torch.Tensor
+  states: dict[str, torch.Tensor]
+  columns: torch.Tensor
+  support: torch.Tensor
+  logits: torch.Tensor
+
+
 def live_index_step(model, cache, replacement=None):
   ids, pos, mask = indexed.released_tokens(789)
   history = indexed.read_states(cache)
@@ -1976,7 +1996,42 @@ def live_index_step(model, cache, replacement=None):
   states = indexed.read_states(work)
   work.check_chunk("native.2049", history, states, 1, 2)
   assert out.cache is work and len(scores) == len(columns) == len(out.attentions) == 2
-  return trace, scores[1], states, columns[1], out.attentions[1] > 0
+  return IndexRun(trace, scores[1], states, columns[1], out.attentions[1] > 0, out.logits)
+
+
+def export_index_step(model, cache, replacement=None):
+  ids, pos, mask = indexed.released_tokens(789)
+  history = indexed.read_states(cache)
+  with LiveIndex(model, replacement) as trace:
+    attention, results = indexed.replay_indexed(
+      "mla_early_index_yarn_wide",
+      model,
+      "export.2049",
+      ids[:, -1:],
+      pos[:, -1:],
+      mask,
+      trace.grid,
+      history,
+    )
+  assert (
+    len(attention.calls)
+    == len(attention.keys)
+    == len(attention.scores)
+    == len(attention.ranks)
+    == 2
+  )
+  attention.check_cache("export.2049", history, results)
+  states = {name: results[f"present_{name}"] for name in history}
+  for i, read in enumerate(attention.keys):
+    name = f"indexer_{i}"
+    torch.testing.assert_close(states[name][:, :-1], history[name], rtol=0, atol=0)
+    torch.testing.assert_close(read, states[name].float(), rtol=0, atol=0)
+  columns = attention.physical_columns("export.2049", 1, mask, budget=2048)
+  support = attention.calls[1][0][3]
+  assert support.shape == (1, 1, 1, 2049)
+  return IndexRun(
+    trace, attention.scores[1], states, columns, support.expand(-1, 4, -1, -1), results["logits"]
+  )
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -1985,7 +2040,7 @@ def live_index_step(model, cache, replacement=None):
 def test_joint_live_heads(pinned_yarn, dtype):
   _, model, _, _ = released_decoder(pinned_yarn, dtype, "parameters")
   cache = live_index_prefix(model)
-  trace, scores, states, columns, support = live_index_step(model, cache)
+  trace, scores, states, columns, support, _ = live_index_step(model, cache)
   keys = states["indexer_1"]
   trace.check(scores, keys)
   assert scores.argmin() == 1586 and scores[..., -1] > scores.min()
@@ -2011,16 +2066,16 @@ def test_joint_live_heads(pinned_yarn, dtype):
     trace.check(scores, keys)
 
 
-def check_live_eviction(run, dropped):
-  trace, scores, states, columns, support = run
+def check_live_eviction(run: IndexRun, dropped: int):
+  trace, scores, states, columns, support, _ = run
   trace.check(scores, states["indexer_1"])
   visible = torch.arange(2049)[None, None] != dropped
-  check_eviction_scores(scores.double(), visible, dropped)
-  indexed.check_columns("live", columns, visible, 2048)
   if support.dtype != torch.bool or not torch.equal(
     support, visible[:, None].expand(-1, 4, -1, -1)
   ):
     raise a.NumericalConflict("live support")
+  check_eviction_scores(scores, support[:, 0], dropped, dtype=torch.float32)
+  indexed.check_columns("live", columns, visible, 2048)
 
 
 def live_index_pair(pinned, dtype):
@@ -2047,47 +2102,47 @@ def test_joint_live_projections(pinned_yarn, dtype):
   ):
     model, cache, baseline = receiver
     other = donor[2]
-    original = baseline[0].inputs
+    original = baseline.trace.inputs
     for roles, dropped in zip(("", "q", "w", "qw"), evictions, strict=True):
-      replacement = {name: other[0].inputs[name] for name in roles}
+      replacement = {name: other.trace.inputs[name] for name in roles}
       unchanged_key = None
       for current in (False, True):
         if current:
-          replacement["k"] = other[0].inputs["k"]
+          replacement["k"] = other.trace.inputs["k"]
         run = live_index_step(model, cache, replacement)
         check_live_eviction(run, dropped)
-        trace, scores, states, _, _ = run
+        trace, scores, states, _, _, _ = run
         for name, value in original.items():
           assert torch.equal(trace.original[name], value)
           assert torch.equal(trace.inputs[name], replacement.get(name, value))
           assert torch.equal(trace.inputs[name], value) == (name not in replacement)
-        for name, before in baseline[2].items():
+        for name, before in baseline.states.items():
           expected = before.clone()
           if name == "indexer_1" and current:
-            expected[:, -1] = other[2][name][:, -1]
+            expected[:, -1] = other.states[name][:, -1]
           torch.testing.assert_close(states[name], expected, rtol=0, atol=0)
         if not current:
-          assert (scores != baseline[1]).sum() == (2049 if roles else 0)
+          assert (scores != baseline.scores).sum() == (2049 if roles else 0)
           unchanged_key = scores
         else:
           assert unchanged_key is not None
           assert (scores != unchanged_key).nonzero().tolist() == [[0, 0, 2048]]
-  trace, scores, states, columns, support = early[2]
+  run = early[2]
   with pytest.raises(a.NumericalConflict, match="support"):
-    check_live_eviction((trace, scores, states, columns, support.roll(1, -1)), 1963)
+    check_live_eviction(run._replace(support=run.support.roll(1, -1)), 1963)
   with pytest.raises(a.NumericalConflict, match="columns"):
-    check_live_eviction((trace, scores, states, columns * 0, support), 1963)
+    check_live_eviction(run._replace(columns=run.columns * 0), 1963)
 
 
-def check_past_key(baseline, run, source, slot):
-  trace, scores, states, _, _ = run
-  if (scores != baseline[1]).nonzero().tolist() != [[0, 0, slot]]:
+def check_past_key(baseline: IndexRun, run: IndexRun, source, slot: int):
+  trace, scores, states, _, _, _ = run
+  if (scores != baseline.scores).nonzero().tolist() != [[0, 0, slot]]:
     raise a.NumericalConflict("wrong score slots")
-  for name, value in baseline[0].inputs.items():
+  for name, value in baseline.trace.inputs.items():
     assert torch.equal(trace.inputs[name], value)
-  if states.keys() != baseline[2].keys() or len(states) != 6:
+  if states.keys() != baseline.states.keys() or len(states) != 6:
     raise ValueError("missing cache state")
-  for name, before in baseline[2].items():
+  for name, before in baseline.states.items():
     expected = before
     if name == "indexer_1":
       assert not torch.equal(before[:, slot], source[:, slot])
@@ -2099,36 +2154,57 @@ def check_past_key(baseline, run, source, slot):
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("export", [False, True], ids=["native", "export"])
 @torch.no_grad()
-def test_joint_live_past_key(pinned_yarn, dtype):
+def test_joint_live_past_key(pinned_yarn, dtype, export):
+  step = export_index_step if export else live_index_step
   final, early = live_index_pair(pinned_yarn, dtype)
-  model, cache, _ = early
+  model, cache, native = early
+  control = step(model, cache)
+  check_live_eviction(control, 1963)
+  differences = {
+    k: (v != native.trace.inputs[k]).sum().item() for k, v in control.trace.inputs.items()
+  }
+  if export and dtype == torch.float16:
+    assert differences == {"q": 9, "k": 7, "w": 7}
+  else:
+    assert not any(differences.values())
   source = indexed.read_states(final[1])["indexer_1"]
   for roles, evictions in (("q", (1586, 1423, 1423)), ("qw", (1586, 1586, 1423))):
-    replacement = {name: final[2][0].inputs[name] for name in roles}
-    baseline = live_index_step(model, cache, replacement)
+    replacement = {name: final[2].trace.inputs[name] for name in roles}
+    baseline = step(model, cache, replacement)
+    original_logits = baseline.logits
     check_live_eviction(baseline, 1423)
+    for name, value in control.trace.inputs.items():
+      assert torch.equal(baseline.trace.original[name], value)
+      assert torch.equal(baseline.trace.inputs[name], replacement.get(name, value))
+    for name, before in control.states.items():
+      torch.testing.assert_close(baseline.states[name], before, rtol=0, atol=0)
     for slot, dropped in zip((1423, 1586, 1963), evictions, strict=True):
       edited = deepcopy(cache)
       edited.layers[1].compressed_states["indexer"][:, slot] = source[:, slot]
-      run = live_index_step(model, edited, replacement)
+      run = step(model, edited, replacement)
+      logits = run.logits
       check_past_key(baseline, run, source, slot)
       check_live_eviction(run, dropped)
-      trace, scores, states, columns, support = run
+      assert logits.shape == original_logits.shape == (1, 1, 128)
+      assert logits.dtype == original_logits.dtype
+      assert logits.isfinite().all() and original_logits.isfinite().all()
+      assert torch.equal(logits, original_logits) == (dropped == 1423)
       with pytest.raises(a.NumericalConflict, match="score slots"):
         check_past_key(baseline, baseline, source, slot)
-      corrupted = scores.clone()
+      corrupted = run.scores.clone()
       corrupted[..., -1] += 1e-4
       with pytest.raises(a.NumericalConflict, match="score slots"):
-        check_past_key(baseline, (trace, corrupted, states, columns, support), source, slot)
+        check_past_key(baseline, run._replace(scores=corrupted), source, slot)
       with pytest.raises(ValueError, match="missing cache state"):
-        check_past_key(baseline, (trace, scores, {}, columns, support), source, slot)
-      for name in states:
-        broken = states.copy()
-        broken[name] = states[name].clone()
+        check_past_key(baseline, run._replace(states={}), source, slot)
+      for name, state in run.states.items():
+        broken = run.states.copy()
+        broken[name] = state.clone()
         broken[name][..., -1, 0] += 1
         with pytest.raises(a.NumericalConflict, match=name):
-          check_past_key(baseline, (trace, scores, broken, columns, support), source, slot)
+          check_past_key(baseline, run._replace(states=broken), source, slot)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

@@ -2046,7 +2046,13 @@ logits disappeared when attention omitted the modified column.
 For seed 789 the [FP64 selector checks](calibration/verification.md#t1057-results)
 separate the query projection, per-head coefficients and keys.
 They compare all 2,049 scores even when the selected columns agree.
-These synthetic checks establish no whole-request precision bound.
+The [live checks](calibration/verification.md#t1059-results) also
+recompute each head term from the rounded operands in BF16 and
+FP16 runs. [Replacing a single stored index key](calibration/verification.md#t1062-results)
+changed only its own score. Across these paired runs, logits
+changed exactly when the selected set changed, on both native
+and exported paths. These synthetic checks establish no
+whole-request precision bound.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

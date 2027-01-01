@@ -210,3 +210,68 @@ def test_full_router_isolated_casts(router_config):
     assert expert_boundary(route, bias, 148, last, first_out) > 1e-6
   with pytest.raises(AssertionError, match="boundary IDs"):
     expert_boundary(original, bias, 148, 140, 66)
+
+
+def classify(before: Route, after: Route) -> tuple[list[int], list[int], list[int]]:
+  groups, experts = map(set, changed(before, after))
+  return sorted(groups - experts), sorted(groups & experts), sorted(experts - groups)
+
+
+@pytest.mark.parametrize("seed", range(791, 797))
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_full_router_seed_changes(router_config, seed, dtype):
+  x, weight, bias = operands(seed)
+  original = reference(x, weight, bias)
+  route = measure(router_config, make_gate(router_config, weight.to(dtype), bias), x.to(dtype))
+  group_only, both, expert_only = classify(original, route)
+  if dtype == torch.float16:
+    assert not group_only and not both
+    assert expert_only == {792: [42], 793: [112], 795: [74]}.get(seed, [])
+  else:
+    assert group_only == ([220] if seed == 794 else [])
+    assert both == ([19, 224, 240, 255], [], [210], [], [214], [120, 170])[seed - 791]
+    assert (
+      expert_only
+      == (
+        [35, 54, 103, 130, 133, 139, 228, 247],
+        [16, 118],
+        [156],
+        [21, 69, 99, 120, 148, 150, 223],
+        [32, 47, 58, 74, 130],
+        [24, 239],
+      )[seed - 791]
+    )
+    if seed == 794:
+      assert original.groups[220].tolist() == [0, 2, 3, 4]
+      assert route.groups[220].tolist() == [1, 2, 3, 4]
+      assert route.experts[220].tolist() == [92, 120, 122, 128, 129, 133, 145, 155]
+
+
+def boundary_bias(boundary: str, gap: float) -> torch.Tensor:
+  # With zero logits, bias alone sets the fourth group and eighth expert margins.
+  bias = torch.zeros(8, 32)
+  bias[:4, :2] = torch.tensor([0.04, 0.03, 0.02, 0.01]).unsqueeze(1)
+  if boundary == "group":
+    bias[4, :2] = 0.01
+    bias[4, 1] -= gap
+  else:
+    bias[0, 2] = 0.01 - gap
+  return bias.flatten()
+
+
+@pytest.mark.parametrize("boundary", ["group", "expert"])
+def test_full_router_ambiguous(router_config, boundary):
+  x, weight, _ = operands(791)
+  x = torch.zeros_like(x[:1])
+  for gap in (5e-7, 2e-6):
+    bias = boundary_bias(boundary, gap)
+    gate = make_gate(router_config, weight, bias)
+    if gap < 1e-6:
+      with pytest.raises(ValueError, match=rf"ambiguous reference {boundary} cutoff at \[0\]"):
+        reference(x, weight, bias)
+      with pytest.raises(ValueError, match=rf"ambiguous deepseek_v32\.{boundary} cutoff at \[0\]"):
+        measure(router_config, gate, x)
+    else:
+      live = measure(router_config, gate, x)
+      assert live.groups.tolist() == [[0, 1, 2, 3]]
+      assert live.experts.tolist() == [[0, 1, 32, 33, 64, 65, 96, 97]]

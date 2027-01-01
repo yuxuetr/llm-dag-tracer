@@ -35721,3 +35721,32 @@ reversed boundary even when the same two IDs are supplied.
 The last three rows use the actual FP32 gate projections and
 bias. At row 85 the input cast removed experts 67 and 80 and
 admitted 176 and 193. The joint cast kept both original sets.
+
+### T1081 results
+
+Run the T1079 command with `-k "seed_changes or ambiguous"`.
+Both installations reproduced these disjoint counts on
+V3.2. Each row compares one live route to the FP64 calculation
+on the original operands. The same 1,536 rows were used for
+both precisions. The FP64 path on the rounded operands agreed
+with all observed group and expert sets.
+
+| Joint cast | Only groups | Both | Only experts | Neither |
+| --- | ---: | ---: | ---: | ---: |
+| FP16 | 0 | 0 | 3 | 1533 |
+| BF16 | 1 | 8 | 25 | 1502 |
+
+At seed 794, BF16 admitted group 1 in place of group 0 at
+row 220. All eight selected experts belonged to groups 2,
+3 and 4 in both runs. This is why subtracting the group count
+from the expert count would undercount changes with stable
+groups. Across the six seeds the largest absolute differences
+from the rounded FP64 controls were 1.66e-5 for logits and
+4.76e-7 for slot weights.
+
+Separate one-row controls with zero logits used just the bias
+to place the fourth group or eighth expert near its competitor.
+A nominal gap of 5e-7 triggered the corresponding live and
+reference errors at row zero. Raising it to 2e-6 recovered
+the expected groups and eight expert IDs. These controls are
+excluded from the table.

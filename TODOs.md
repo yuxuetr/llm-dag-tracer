@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P798–P802](#p798p802-design-and-acceptance) — **2/5 tasks complete** (T1049–T1053).
+[P798–P802](#p798p802-design-and-acceptance) — **3/5 tasks complete** (T1049–T1053).
 
 
 [P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
@@ -8101,9 +8101,9 @@ limits, production changes or public evidence upgrades.
 
 ## P800 — Verify long early routing
 
-**Progress** — **0/1 engine tasks complete** (T1051). **P0**
+**Progress** — **1/1 engine tasks complete** (T1051). **P0**
 
-- [ ] **T1051** *(TODO)* T1050. Compare every prefix assignment for seeds 789–791 in BF16 and FP16. Identify live and reference ambiguities separately, pin the changed positions and test the comparison with damaged observations.
+- [x] **T1051** *(DONE)* T1050. Compare every prefix assignment for seeds 789–791 in BF16 and FP16. Identify live and reference ambiguities separately, pin the changed positions and test the comparison with damaged observations. — Both builds passed 25 cases. The comparable prefixes had 25 expert changes at 6,141 positions. Three ambiguous settings remain excluded. [T1051](calibration/verification.md#t1051-results).
 
 ## P801 — Replay long early exports
 

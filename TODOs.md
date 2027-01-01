@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P828–P832](#p828p832-design-and-acceptance) — **2/5 tasks complete** (T1079–T1083).
+[P828–P832](#p828p832-design-and-acceptance) — **3/5 tasks complete** (T1079–T1083).
 
 
 [P823–P827](#p823p827-design-and-acceptance) — **5/5 tasks complete** (T1074–T1078).
@@ -8441,9 +8441,9 @@ costs unchanged. Revisit any discrepancy on its exact inputs.
 
 ## P830 — Check additional seeds and cutoffs
 
-**Progress** — **0/1 engine tasks complete** (T1081). **P0**
+**Progress** — **1/1 engine tasks complete** (T1081). **P0**
 
-- [ ] **T1081** *(TODO)* T1080. Compare both low precisions over seeds 791–796 by group and expert set. Separate within-group changes and require ambiguous group and expert controls to fail.
+- [x] **T1081** *(DONE)* T1080. Compare both low precisions over seeds 791–796 by group and expert set. Separate within-group changes and require ambiguous group and expert controls to fail. — Across 1,536 V3.2 rows FP16 changed three expert sets and BF16 changed 33. BF16 also changed groups alone once. Both strict cutoff controls passed. [T1081](calibration/verification.md#t1081-results).
 
 ## P831 — Replay exported routers
 

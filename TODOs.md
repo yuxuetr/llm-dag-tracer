@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P823–P827](#p823p827-design-and-acceptance) — **2/5 tasks complete** (T1074–T1078).
+[P823–P827](#p823p827-design-and-acceptance) — **3/5 tasks complete** (T1074–T1078).
 
 
 [P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
@@ -8386,9 +8386,9 @@ the attribution if any of the paired controls diverge.
 
 ## P825 — Separate the past cache states
 
-**Progress** — **0/1 engine tasks complete** (T1076). **P0**
+**Progress** — **1/1 engine tasks complete** (T1076). **P0**
 
-- [ ] **T1076** *(TODO)* T1075. Intervene on every subset at position 1113. Verify expanded keys and values, scores, support, contexts and logits per backend.
+- [x] **T1076** *(DONE)* T1075. Intervene on every subset at position 1113. Verify expanded keys and values, scores, support, contexts and logits per backend. — Both builds checked eight subsets on each path. The index key alone changed just score 1113. The rotary key alone changed 13 exported logits. [T1076](calibration/verification.md#t1076-results).
 
 ## P826 — Trace the rotary-only change
 

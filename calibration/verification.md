@@ -33984,3 +33984,36 @@ two differed. The two native paths agreed on the classification.
 Both live selections were valid for their actual logits. No key
 set differed in the twelve completed settings. These synthetic
 checks cover native execution only, with no new precision limit.
+
+### T1039 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py tests/test_indexed_numerics.py -k 'joint_early or sparse_prefix or joint_released_history_fault or joint_native_faults'`
+on both [T946 builds](#t946-results). The original replay accepted
+a changed layer-one key at chunk end 5, row 0, compact slot 2.
+The router had already changed and the modified value survived
+as history. Copy the incoming compact rows and the read returned
+to each selector. Reconstruct each batch row from the saved valid
+prefix and the new compact inputs, leaving unused slots zero.
+The damaged write and a separately damaged read now fail at
+`native.5.indexer_1`. All 26 selected cases pass in both builds.
+
+For the two BF16 cases in [T1038](#t1038-results), record the input
+to the next layer's first normalization. Compare the constructor
+to both the parameter cast and a single intervention. The cast
+can alter multipliers at other positions too. For the intervention
+only, keep the constructor logits, substitute the one expert set
+from the cast and recompute its normalized multipliers. All first
+layer caches remained identical. In the intervention just one
+residual, compact key, latent and rotary slot changed. Physical
+key support stayed identical in all four heads.
+
+| Seed | Row, query | Compact slot | Changed valid logit positions |
+| --- | --- | --- | --- |
+| 854 | 0, 4 | 2 | 4, 5, 6, 7 |
+| 1020 | 1, 8 | 5 | 8 |
+
+Only the current token and valid subsequent readers of that
+physical slot changed logits. In particular the next token in
+1020 did not select column 8. Padded queries are excluded. These
+are full native synthetic diagnostics, separate from live ranking
+checks and ineligible for numerical calibration.

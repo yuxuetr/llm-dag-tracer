@@ -147,6 +147,45 @@ def check_outputs(stage, observed, expected, mask, *, export=False):
         raise NumericalConflict(f"{field}: wrong visible keys")
 
 
+class IndexedCache(a.ObservedCache):
+  """Check V3.2 compact writes separately from the physical MLA slots."""
+
+  def __init__(self, config):
+    super().__init__(config)
+    self.index_writes = []
+
+  def update_compressed_states(
+    self, states, layer_idx, attention_mask, query_length, *args, **kwargs
+  ):
+    # Each row appends at its prior valid count. The two masks need not agree.
+    offsets = attention_mask[:, -query_length - 1].tolist()
+    incoming = states.clone()
+    read = super().update_compressed_states(
+      states, layer_idx, attention_mask, query_length, *args, **kwargs
+    )
+    self.index_writes.append((layer_idx, offsets, incoming, read.clone()))
+    return read
+
+  def check_chunk(self, stage, history, observed, count, layers):
+    super().check_chunk(stage, history, observed, count, layers)
+    if [i for i, *_ in self.index_writes] != list(range(layers)):
+      raise NumericalConflict(f"{stage}: missing or reordered compact write")
+    for i, offsets, incoming, read in self.index_writes:
+      name = f"indexer_{i}"
+      prior = history.get(name)
+      past = prior.size(1) if prior is not None else 0
+      expected = incoming.new_zeros(incoming.size(0), past + count, incoming.size(-1))
+      for row, start in enumerate(offsets):
+        if start:
+          assert prior is not None
+          expected[row, :start] = prior[row, :start]
+        expected[row, start : start + count] = incoming[row]
+      for role, value in (("read", read), ("write", observed[name])):
+        if value.dtype != expected.dtype or not torch.equal(value, expected):
+          raise NumericalConflict(f"{stage}.{name}: changed compact {role}")
+    self.index_writes.clear()
+
+
 def read_states(cache):
   observed = {}
   for i, layer in enumerate(cache.layers):
@@ -195,7 +234,7 @@ def eager_step(model, cache, history, tokens, positions, mask, expected):
 def test_sparse_prefix(pinned_yarn, budget, seed, monkeypatch):
   model, weights, ids, grid, pos, mask = sparse_inputs(pinned_yarn, seed, budget)
   use_rounded_phases(monkeypatch, grid)
-  cache = a.ObservedCache(model.config)
+  cache = IndexedCache(model.config)
   history = {}
   start = 0
   for end in (3, 5, 8, 9, 10):
@@ -329,7 +368,7 @@ def export_step(case, model, stage, tokens, positions, prefix, grid, history, ex
 def test_sparse_export(pinned_yarn, budget, case, seed, monkeypatch):
   model, weights, ids, grid, pos, mask = sparse_inputs(pinned_yarn, seed, budget)
   use_rounded_phases(monkeypatch, grid)
-  cache = a.ObservedCache(model.config)
+  cache = IndexedCache(model.config)
   history = {}
   start = 0
   for end in (3, 5, 8):
@@ -432,7 +471,7 @@ def released_history(model, *, observe=None):
   ids = torch.randint(2, 127, (1, 2049), generator=torch.Generator().manual_seed(789))
   pos = torch.arange(163840 - 2049, 163840)[None]
   mask = torch.ones_like(ids)
-  cache = a.ObservedCache(model.config)
+  cache = IndexedCache(model.config)
   history = {}
   # Fill the cache from native chunks without holding all 64 heads' scores at once.
   for start in range(0, 2047, 64):
@@ -517,7 +556,7 @@ def test_sparse_mlp_schedule(pinned_yarn, second, first_dense, monkeypatch):
     if second == "sparse":
       model.model.layers[1].mlp.gate.e_score_correction_bias.uniform_(-0.04, 0.04)
   weights = deepcopy(model).double()
-  cache = a.ObservedCache(model.config)
+  cache = IndexedCache(model.config)
   history = {}
   start = 0
   for end in (8, 9, 10):
@@ -816,7 +855,7 @@ def export_precision_step(
 @torch.no_grad()
 def sparse_precision(pinned, seed, dtype, cast):
   model, weights, ids, grid, pos, mask = sparse_inputs(pinned, seed, 3, dtype, cast)
-  cache = a.ObservedCache(model.config)
+  cache = IndexedCache(model.config)
   history, exported, errors, decisions = {}, {}, {}, {}
   start = 0
   for end in (3, 5, 8, 9, 10):
@@ -1033,7 +1072,7 @@ def test_sparse_routed_export(pinned_yarn, monkeypatch):
     block.gate.e_score_correction_bias.uniform_(-0.04, 0.04)
   weights = deepcopy(model).double()
   prefix = mask[:, :8].contiguous()
-  cache = a.ObservedCache(model.config)
+  cache = IndexedCache(model.config)
   expected = a.reference(weights, ids[:, :8], prefix, pos[:, :8], 0)
   history, _ = eager_step(model, cache, {}, ids[:, :8], pos[:, :8], prefix, expected)
   for end in (9, 10):

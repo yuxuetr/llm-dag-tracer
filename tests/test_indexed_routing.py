@@ -157,7 +157,7 @@ def native_request(inputs, ends, *, warm=None):
   model, weights, ids, grid, pos, mask = inputs
   (layer,) = [i for i, kind in enumerate(model.config.mlp_layer_types) if kind == "sparse"]
   block = model.model.layers[layer].mlp
-  cache, history = (a.ObservedCache(model.config), {}) if warm is None else warm
+  cache, history = (indexed.IndexedCache(model.config), {}) if warm is None else warm
   decisions, errors, changes, handoff = {}, {}, {}, {}
   start = history["indexer_0"].size(1) if history else 0
   for end in ends:
@@ -580,6 +580,116 @@ def test_joint_early_faults(pinned_yarn, monkeypatch):
   for fault in ("expert_ids_0", "routed_0"):
     with pytest.raises(ValueError, match=f"native.10.*{fault}"):
       native_request(inputs, (10,))
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_early_cache_fault(pinned_yarn, monkeypatch):
+  inputs = early_inputs(pinned_yarn, 854, torch.bfloat16, False)
+
+  def damage(_, args, out):
+    if out.logits.size(1) == 2:
+      # Row zero's fifth token is the third valid key.
+      out.cache.layers[1].compressed_states["indexer"][0, 2, 0] += 1
+
+  with (
+    inputs[0].register_forward_hook(damage),
+    pytest.raises(ValueError, match="native.5.indexer_1: changed compact write"),
+  ):
+    native_request(inputs, CHUNKS)
+  update = a.ObservedCache.update_compressed_states
+
+  def damaged_read(cache, states, layer, mask, length):
+    read = update(cache, states, layer, mask, length)
+    if layer == 1 and length == 2:
+      read = read.clone()
+      read[0, 2, 0] += 1
+    return read
+
+  with monkeypatch.context() as patch:
+    patch.setattr(a.ObservedCache, "update_compressed_states", damaged_read)
+    with pytest.raises(ValueError, match="native.5.indexer_1: changed compact read"):
+      native_request(inputs, CHUNKS)
+  assert native_request(inputs, CHUNKS)[0] == {("expert", 0, 4): ((4, 5, 6), (4, 6, 7))}
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("seed,row,query,affected", [(854, 0, 4, [4, 5, 6, 7]), (1020, 1, 8, [8])])
+@torch.no_grad()
+def test_joint_early_causality(pinned_yarn, seed, row, query, affected):
+  constructor = early_inputs(pinned_yarn, seed, torch.bfloat16, False)
+  prepared = early_inputs(pinned_yarn, seed, torch.bfloat16, True)
+  mask = constructor[-1].bool()
+
+  def replay(inputs, replacement=None):
+    model, _, ids, _, pos, prefix = inputs
+    first, second = model.model.layers
+    seen = {}
+
+    def gate(module, args, out):
+      logits, weights, picks = out
+      if replacement is not None:
+        # Diagnostic only. Reweight the substituted set using unchanged constructor logits.
+        slot = row * ids.size(1) + query
+        picks, weights = picks.clone(), weights.clone()
+        picks[slot] = replacement
+        scores = logits[slot].sigmoid()[replacement]
+        assert module.norm_topk_prob
+        weights[slot] = scores / scores.sum() * module.routed_scaling_factor
+      seen["ids"] = picks.unflatten(0, ids.shape)
+      seen["gate"] = logits
+      return logits, weights, picks
+
+    def residual(module, args):
+      seen["residual"] = args[0]
+
+    cache = indexed.IndexedCache(model.config)
+    with (
+      first.mlp.gate.register_forward_hook(gate),
+      second.input_layernorm.register_forward_pre_hook(residual),
+    ):
+      out = model(
+        ids,
+        position_ids=pos,
+        attention_mask=prefix,
+        cache=cache,
+        use_cache=True,
+        output_attentions=True,
+      )
+    states = indexed.read_states(cache)
+    cache.check_chunk("intervention", {}, states, ids.size(1), 2)
+    return {**seen, **states, "logits": out.logits, "support": out.attentions[1] > 0}
+
+  baseline, rounded = replay(constructor), replay(prepared)
+  target = rounded["ids"][row, query]
+  changed = replay(constructor, target)
+  assert torch.equal(changed["gate"], baseline["gate"])
+  assert torch.equal(changed["ids"].sort(-1).values, rounded["ids"].sort(-1).values)
+  assert torch.equal(changed["support"], baseline["support"])
+  slot = int(mask[row, :query].sum())
+  for result in (rounded, changed):
+    for role in ("indexer", "kv_latent", "k_rope"):
+      assert torch.equal(result[f"{role}_0"], baseline[f"{role}_0"])
+    for field, index in (
+      ("ids", query),
+      ("residual", query),
+      ("indexer_1", slot),
+      ("kv_latent_1", query),
+      ("k_rope_1", query),
+      ("logits", query),
+    ):
+      delta = (result[field] != baseline[field]).flatten(1, -2).any(-1)
+      assert delta[row, index], field
+      if result is changed:
+        if field == "logits":
+          delta &= mask
+        assert delta.nonzero().tolist() == [
+          [row, i] for i in (affected if field == "logits" else [index])
+        ], field
+  # The current residual changes even if the current key was not selected.
+  reads = baseline["support"][row, :, :, query].any(0) & mask[row]
+  reads[query] = True
+  assert reads.nonzero().flatten().tolist() == affected
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

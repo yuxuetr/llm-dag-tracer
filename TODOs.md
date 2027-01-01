@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P858–P862](#p858p862-design-and-acceptance) — **0/5 tasks complete** (T1109–T1113).
+[P858–P862](#p858p862-design-and-acceptance) — **1/5 tasks complete** (T1109–T1113).
 
 
 [P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
@@ -8776,9 +8776,9 @@ No protocol, runtime or public field changes are planned.
 
 ## P858 — Verify every backbone gate
 
-**Progress** — **0/1 engine tasks complete** (T1109). **P0**
+**Progress** — **1/1 engine tasks complete** (T1109). **P0**
 
-- [ ] **T1109** *(TODO)* T1108. Check layer names, roles, dimensions and dtypes for all 259 matrices and their correction buffers. Separate extra prediction layers. Reject a changed dtype and a missing buffer. Replay rounded matrices widened to FP32.
+- [x] **T1109** *(DONE)* T1108. Check layer names, roles, dimensions and dtypes for all 259 matrices and their correction buffers. Separate extra prediction layers. Reject a changed dtype and a missing buffer. Replay rounded matrices widened to FP32. — Both builds passed seven checks for 259 BF16 backbone matrices, 174 FP32 buffers and three extra prediction layers. [T1109](calibration/verification.md#t1109-results).
 
 ## P859 — Separate selection and normalization
 

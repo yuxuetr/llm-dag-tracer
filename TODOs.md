@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P775–P779](#p775p779-design-and-acceptance) — **3/5 tasks complete** (T1026–T1030).
+[P775–P779](#p775p779-design-and-acceptance) — **4/5 tasks complete** (T1026–T1030).
 
 [P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
 
@@ -7837,9 +7837,9 @@ Preserve FP32 checks, T1022 limits and public field accounting.
 
 ## P778 — Verify the two released-budget exports
 
-**Progress** — **0/1 engine tasks complete** (T1029). **P1**
+**Progress** — **1/1 engine tasks complete** (T1029). **P1**
 
-- [ ] **T1029** *(TODO)* T1028. Carry 2047 native tokens into exported tokens 2048 and 2049 on seed 789. Check BF16 and FP16 on both grid paths against native and FP64, including compact ranks, layer-specific exclusions, overlap and negative controls. Report observations separately from three-key limits.
+- [x] **T1029** *(DONE)* T1028. Carry 2047 native tokens into exported tokens 2048 and 2049 on seed 789. Check BF16 and FP16 on both grid paths against native and FP64, including compact ranks, layer-specific exclusions, overlap and negative controls. Report observations separately from three-key limits. — All 32 decisions per build agreed, including both exclusions. The 256 measurements remain separate from short-path bounds. [T1029](calibration/verification.md#t1029-results).
 
 ## P779 — Reconcile evidence and next priorities
 

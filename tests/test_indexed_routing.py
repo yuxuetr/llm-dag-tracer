@@ -1717,12 +1717,15 @@ def eviction_controls(model, weights):
       assert len(inputs) == len(controls) + 1
       controls.append({k: result[k] for k in ("indexer_1", "index_scores_1", "visible_1")})
 
-  def replay(query, keys):
-    # Keep query and head weights together. Only wk sees the alternate key bank.
+  def replay(query, keys, *, head_input=None):
     project = a.project
+    indexer = attn.indexer
+    mixer = getattr(indexer, "selector", indexer).weights_proj
 
     def substitute(layer, x):
-      return project(layer, keys if layer is attn.indexer.wk else x)
+      if layer is mixer and head_input is not None:
+        return project(layer, head_input[:, -1:])
+      return project(layer, keys if layer is indexer.wk else x)
 
     with pytest.MonkeyPatch.context() as patch:
       patch.setattr(a, "project", substitute)
@@ -1792,6 +1795,76 @@ def test_joint_eviction_roles(pinned_yarn, monkeypatch):
   tied[..., dropped] = scores.sort().values[..., 1]
   with pytest.raises(a.NumericalConflict, match="cutoff"):
     check_eviction_scores(tied, visible, dropped)
+
+
+def index_head_terms(weights, grid, source):
+  """Recompute the last index query and physical keys without the selector helpers."""
+  attn = weights.model.layers[1].self_attn
+  indexer = attn.indexer
+  mixer = getattr(indexer, "selector", indexer).weights_proj
+  cfg = weights.config
+  assert cfg.rope_parameters["mscale"] == cfg.rope_parameters["mscale_all_dim"] == 1
+  _, pos, _ = indexed.released_tokens(789)
+  phase = (pos[0, :, None].float() * grid.float()).double().repeat(1, 2)
+
+  def rotate(x, angle):
+    part, rest = x.split((cfg.qk_rope_head_dim, cfg.index_head_dim - cfg.qk_rope_head_dim), -1)
+    rotated = part * angle.cos() + yarn.v32.rotate_half(part) * angle.sin()
+    return torch.cat((rotated, rest), -1)
+
+  token = source[0, -1]
+  latent = attn.q_a_proj(token)
+  norm = torch.nn.functional.rms_norm(latent, latent.shape, attn.q_a_layernorm.weight, eps=1e-6)
+  query = indexer.wq_b(norm).reshape(cfg.index_n_heads, cfg.index_head_dim)
+  keys = indexer.k_norm(indexer.wk(source[0]))
+  return rotate(query, phase[-1]), mixer(token), rotate(keys, phase)
+
+
+def compare_head_scores(scores, query, coefficients, keys):
+  heads, width = query.shape
+  if coefficients is None or coefficients.shape != (heads,) or coefficients.dtype != torch.float64:
+    raise ValueError("invalid index head weights")
+  # Accumulate unscaled head contributions by column before applying the two gains.
+  direct = (keys @ query.T).clamp_min(0) @ coefficients / math.sqrt(heads * width)
+  if not torch.allclose(direct, scores[0, 0], rtol=0, atol=torch.finfo(torch.float64).eps):
+    raise a.NumericalConflict("inconsistent index head scores")
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_eviction_heads(pinned_yarn, monkeypatch):
+  _, model, weights, grid = released_decoder(pinned_yarn, torch.bfloat16, "parameters")
+  indexed.use_rounded_phases(monkeypatch, grid)
+  x, controls, replay = eviction_controls(model, weights)
+  # Query projection, head weights, key bank. Index 0 is final MoE and 1 is early.
+  evicted = {
+    (0, 0): (1586, 1423),
+    (0, 1): (1586, 1423),
+    (1, 0): (1586, 1586),
+    (1, 1): (1963, 1963),
+  }
+  terms = [index_head_terms(weights, grid, source) for source in x]
+  for q in (0, 1):
+    for w in (0, 1):
+      for k in (0, 1):
+        keys, scores, visible = replay(x[q], x[k], head_input=x[w])
+        assert torch.equal(keys, controls[k]["indexer_1"])
+        if q != w:
+          assert (scores != controls[k]["index_scores_1"]).all()
+        dropped = evicted[q, w][k]
+        check_eviction_scores(scores, visible, dropped)
+        compare_head_scores(scores, terms[q][0], terms[w][1], terms[k][2])
+
+  # A single corrupted non-contender still passes the selection check.
+  damaged = scores.clone()
+  damaged[..., -1] += 1e-6
+  check_eviction_scores(damaged, visible, dropped)
+  query, coefficients, compact = terms[1]
+  with pytest.raises(a.NumericalConflict, match="head scores"):
+    compare_head_scores(damaged, query, coefficients, compact)
+  for invalid in (None, coefficients[:-1], coefficients.roll(1), coefficients.float()):
+    with pytest.raises(ValueError, match="head"):
+      compare_head_scores(scores, query, invalid, compact)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

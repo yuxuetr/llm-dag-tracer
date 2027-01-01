@@ -34717,3 +34717,38 @@ the omitted column from 1423 to 1586. Restoring 1963 alone
 did not. The replay rejected absent scores, a shifted mask
 and an exact tie. The original selector still enforces its
 near-cutoff rejection.
+
+### T1057 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_eviction`.
+The new test failed before the independent head calculation
+existed. Both tests now pass in both offline environments.
+
+Use the two T1056 inputs independently for the query projection,
+the per-head coefficients and the keys. The locked implementation
+keeps `weights_proj` on the indexer. The source checkout keeps
+it on the selector. Keep the same projection weights in both
+cases. Only their inputs vary. The omitted columns are
+
+| Query | Coefficients | Final-MoE keys | Early-MoE keys |
+| --- | --- | --- | --- |
+| Final | Final | 1586 | 1423 |
+| Final | Early | 1586 | 1423 |
+| Early | Final | 1586 | 1586 |
+| Early | Early | 1963 | 1963 |
+
+For each physical key, sum the 64 products of a coefficient
+and a rectified dot product, then divide by the square root
+of 64 × 128. Compute projections with the modules, functional
+RMS normalization, the indexer's LayerNorm and Transformers'
+half rotation at the rounded angles. This avoids the reference
+selector's complex rotation, per-head scaling and reduction order.
+
+The maximum absolute difference over 16,392 FP64 scores per
+build was 1.562e-17 or less. Require at most one FP64 machine
+epsilon in absolute error for this synthetic calculation.
+The narrowest gap between the two lowest scores was 1.3347e-4.
+Changing the last score by 1e-6 preserved the eviction and
+failed the direct comparison. Missing, truncated, reordered
+and FP32 coefficients failed as well. These FP64 interventions
+do not measure the live BF16 kernel.

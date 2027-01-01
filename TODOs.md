@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P770–P774](#p770p774-design-and-acceptance) — **1/5 tasks complete** (T1021–T1025).
+[P770–P774](#p770p774-design-and-acceptance) — **2/5 tasks complete** (T1021–T1025).
 
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
@@ -7776,9 +7776,9 @@ interfaces and public field counts independent of this work.
 
 ## P771 — Calibrate sparse native and exported measurements
 
-**Progress** — **0/1 engine tasks complete** (T1022). **P0**
+**Progress** — **1/1 engine tasks complete** (T1022). **P0**
 
-- [ ] **T1022** *(TODO)* T1021. Measure both BF16 and FP16 grid paths on seeds 801–803. Compare five native chunks and two exported steps to independent prefixes. Require exact state history, support and unused slots. Report changed sets separately. Freeze per-path absolute and relative L2 limits by T946 before holdouts.
+- [x] **T1022** *(DONE)* T1021. Measure both BF16 and FP16 grid paths on seeds 801–803. Compare five native chunks and two exported steps to independent prefixes. Require exact state history, support and unused slots. Report changed sets separately. Freeze per-path absolute and relative L2 limits by T946 before holdouts. — Ten of 12 requests contributed 970 measurements per build. Both BF16 runs of seed 803 changed selection. [T1022](calibration/verification.md#t1022-results).
 
 ## P772 — Validate frozen limits on fresh requests
 

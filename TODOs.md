@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P823–P827](#p823p827-design-and-acceptance) — **4/5 tasks complete** (T1074–T1078).
+[P823–P827](#p823p827-design-and-acceptance) — **5/5 tasks complete** (T1074–T1078).
 
 
 [P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
@@ -8398,6 +8398,6 @@ the attribution if any of the paired controls diverge.
 
 ## P827 — Reconcile offline evidence
 
-**Progress** — **0/1 engine tasks complete** (T1078). **P1**
+**Progress** — **1/1 engine tasks complete** (T1078). **P1**
 
-- [ ] **T1078** *(TODO)* T1077. Reconcile the full collections, Rust tests, numerical replays and public matrix in both environments. Record limits and prioritize reproducible next steps.
+- [x] **T1078** *(DONE)* T1077. Reconcile the full collections, Rust tests, numerical replays and public matrix in both environments. Record limits and prioritize reproducible next steps. — Each build passed 7,427 Python and 93 Rust tests. Archives matched. Separate FP16 casts changed two router decisions hidden by the joint cast at seed 791. [T1078](calibration/verification.md#t1078-results).

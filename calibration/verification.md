@@ -35912,3 +35912,21 @@ Lite ranks all 64 directly despite the two grouping fields
 being one. Faults include missing and extra rankings, summed
 group scores, wrong group and expert IDs, negative infinity
 masking, reordered slots and renormalized weights.
+
+### T1085 results
+
+Repeat the T1084 command. The original export check failed
+all eight new export cases because it required the V3
+correction buffer. V2 and Lite export one weight and no
+buffers. Export a private copy on zeros, replay the actual
+operands and check both FP32 inputs to the linear operator.
+Check the global softmax input and output and every ranking
+operand and ID. Both builds reproduced eager outputs exactly
+at all three precisions on seed 793.
+
+The BF16 controls remove one recorded ranking, reorder slot
+weights, change an exported weight in place and switch the
+exported softmax to the row axis. Each failed at its own
+check. The eager weight remained unchanged. The explicit
+ranking count check also avoids relying on the framework's
+generic sequence length error for missing evidence.

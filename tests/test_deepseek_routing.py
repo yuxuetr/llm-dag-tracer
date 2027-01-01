@@ -122,6 +122,7 @@ class Rankings(TorchFunctionMode):
     self.calls = []
     self.projections = []
     self.biases = []
+    self.softmaxes = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
@@ -130,6 +131,8 @@ class Rankings(TorchFunctionMode):
     aten = torch.ops.aten
     if func in (torch.topk, torch.Tensor.topk, aten.topk.default):
       self.calls.append((args[0], out[1]))
+    elif func is aten.softmax.int:
+      self.softmaxes.append((args[0], out))
     elif func is aten.linear.default:
       self.projections.append(args[:2])
     elif func is aten.add.Tensor and isinstance(args[1], torch.Tensor):
@@ -156,26 +159,36 @@ def export_gate(gate, x):
   # Export shares storage with its module. Keep the eager control independent.
   program = torch.export.export(deepcopy(gate), (torch.zeros_like(x),), strict=False)
   assert program.graph_signature.parameters == ("weight",)
-  assert program.graph_signature.buffers == ("e_score_correction_bias",)
+  buffers = () if isinstance(gate, DeepseekV2TopkRouter) else ("e_score_correction_bias",)
+  assert program.graph_signature.buffers == buffers
   graph = program.module()
   torch.testing.assert_close(graph.get_parameter("weight"), gate.weight, rtol=0, atol=0)
-  torch.testing.assert_close(
-    graph.get_buffer("e_score_correction_bias"), gate.e_score_correction_bias, rtol=0, atol=0
-  )
+  for name in buffers:
+    torch.testing.assert_close(graph.get_buffer(name), gate.get_buffer(name), rtol=0, atol=0)
   return graph
 
 
 def replay(cfg, gate, graph, x, calls, eager) -> Route:
   with Rankings() as trace:
     output = graph(x.clone())
-  assert len(trace.projections) == len(trace.biases) == 1, "export operands"
+  assert len(trace.projections) == 1, "export projection"
   activation, weight = trace.projections[0]
   torch.testing.assert_close(activation, x.float(), rtol=0, atol=0, msg="projection input")
   torch.testing.assert_close(weight, gate.weight.float(), rtol=0, atol=0, msg="projection weight")
-  torch.testing.assert_close(
-    trace.biases[0], gate.e_score_correction_bias, rtol=0, atol=0, msg="selection bias"
-  )
-  live = check_live(cfg, gate, x, trace.calls, output)
+  if cfg.model_type == "deepseek_v2":
+    assert len(trace.softmaxes) == 1 and not trace.biases, "V2 export operands"
+    logits = output[0]
+    torch.testing.assert_close(
+      trace.softmaxes[0], (logits, logits.softmax(-1)), rtol=0, atol=0, msg="global softmax"
+    )
+    live, _ = check_v2(gate, x, trace.calls, output)
+  else:
+    assert len(trace.biases) == 1 and not trace.softmaxes, "V3 export operands"
+    torch.testing.assert_close(
+      trace.biases[0], gate.e_score_correction_bias, rtol=0, atol=0, msg="selection bias"
+    )
+    live = check_live(cfg, gate, x, trace.calls, output)
+  assert len(trace.calls) == len(calls), "ranking inputs missing or extra"
   torch.testing.assert_close(trace.calls, calls, rtol=0, atol=0, msg="ranking inputs and IDs")
   torch.testing.assert_close(output, eager, rtol=0, atol=0, msg="export outputs")
   return live
@@ -450,6 +463,7 @@ def test_full_router_v2_native(router_config, dtype):
   with Rankings() as trace:
     output = gate(inputs)
   live = check_v2(gate, inputs, trace.calls, output)
+  replay(router_config, gate, export_gate(gate, inputs), inputs, trace.calls, output)
   original = v2_selection(x.double() @ weight.double().T)
   rounded = v2_selection(inputs.double() @ gate.weight.double().T)
   changes = compare_v2(original, rounded, live)
@@ -497,3 +511,29 @@ def test_full_router_v2_faults(router_config):
   normalized = scales / scales.sum(-1, keepdim=True) * gate.routed_scaling_factor
   with pytest.raises(AssertionError, match="slot weights"):
     check_v2(gate, x, calls, (logits, normalized, ids))
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+def test_full_router_v2_export_faults(router_config):
+  x, weight = v2_operands(router_config, 793)
+  x = x.bfloat16()
+  gate = make_v2_gate(router_config, weight.bfloat16())
+  graph = export_gate(gate, x)
+  with Rankings() as trace:
+    eager = gate(x)
+  calls = trace.calls
+  replay(router_config, gate, graph, x, calls, eager)
+  with pytest.raises(AssertionError, match="ranking inputs"):
+    replay(router_config, gate, graph, x, calls[:-1], eager)
+  with pytest.raises(AssertionError, match="export outputs"):
+    replay(router_config, gate, graph, x, calls, (eager[0], eager[1].roll(1, 1), eager[2]))
+  graph.get_parameter("weight")[0, 0] += 0.5
+  with pytest.raises(AssertionError, match="projection weight"):
+    replay(router_config, gate, graph, x, calls, eager)
+  assert torch.equal(gate.weight, weight.bfloat16())
+  graph.get_parameter("weight").copy_(gate.weight)
+  softmax = next(node for node in graph.graph.nodes if node.target is torch.ops.aten.softmax.int)
+  softmax.update_arg(1, 0)
+  graph.recompile()
+  with pytest.raises(AssertionError, match="global softmax"):
+    replay(router_config, gate, graph, x, calls, eager)

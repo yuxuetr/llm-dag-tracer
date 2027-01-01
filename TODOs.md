@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P808–P812](#p808p812-design-and-acceptance) — **4/5 tasks complete** (T1059–T1063).
+[P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
 
 
 [P803–P807](#p803p807-design-and-acceptance) — **5/5 tasks complete** (T1054–T1058).
@@ -8229,6 +8229,6 @@ archive comparisons disagree.
 
 ## P812 — Reconcile offline evidence
 
-**Progress** — **0/1 engine tasks complete** (T1063). **P1**
+**Progress** — **1/1 engine tasks complete** (T1063). **P1**
 
-- [ ] **T1063** *(TODO)* T1062. Run both suites and archive comparisons. Recount release fields, document the limits of synthetic findings and prioritize reproducible gaps.
+- [x] **T1063** *(DONE)* T1062. Run both suites and archive comparisons. Recount release fields, document the limits of synthetic findings and prioritize reproducible gaps. — Both builds passed 7,405 Python and 93 Rust tests. Archives matched. The two attention outputs isolated the observed logit differences. [T1063](calibration/verification.md#t1063-results).

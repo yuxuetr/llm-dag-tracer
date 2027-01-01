@@ -35,6 +35,9 @@ def check_declaration(name: str, raw: dict, cfg) -> None:
       "model_type": "deepseek_v2",
       "hidden_size": 2048 if lite else 5120,
       "n_routed_experts": 64 if lite else 160,
+      "n_shared_experts": 2,
+      "moe_intermediate_size": 1408 if lite else 1536,
+      "hidden_act": "silu",
       "n_group": 1 if lite else 8,
       "topk_group": 1 if lite else 3,
       "num_experts_per_tok": 6,
@@ -44,6 +47,7 @@ def check_declaration(name: str, raw: dict, cfg) -> None:
       "routed_scaling_factor": 1.0 if lite else 16.0,
     }
     assert "num_experts" not in raw and cfg.num_experts == cfg.n_routed_experts
+    assert "mlp_bias" not in raw and cfg.mlp_bias is False
   else:
     assert cfg.num_local_experts == cfg.n_routed_experts
     expected = {

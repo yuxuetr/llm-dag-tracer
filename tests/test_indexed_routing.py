@@ -2839,11 +2839,13 @@ def test_joint_expert_channels(pinned_yarn):
 
 
 class ExpertProducts(TorchFunctionMode):
-  """Record the two products and the intervening operations at one sparse token."""
+  """Record the two products and the intervening operations for one sparse block."""
 
-  def __init__(self):
+  def __init__(self, *, tokens=1, slots=3, width=24, hidden=48):
     super().__init__()
     self.calls = {}
+    self.activation_shape = (tokens * slots, width)
+    self.selected_shape = (tokens, slots, hidden)
 
   def record(self, **values):
     for name, value in values.items():
@@ -2859,7 +2861,7 @@ class ExpertProducts(TorchFunctionMode):
     x = args[0]
     aten = torch.ops.aten
     grouped_mm = getattr(torch, "_grouped_mm", None)
-    if func in (grouped_mm, aten.bmm.default):
+    if func in (grouped_mm, torch.bmm, aten.bmm.default):
       name = "down" if "packed" in self.calls else "packed"
       if func is grouped_mm:
         self.record(**{name + "_offsets": options["offs"]})
@@ -2867,14 +2869,14 @@ class ExpertProducts(TorchFunctionMode):
       else:
         weight, x, vector = x, args[1].squeeze(-1), out.squeeze(-1)
       self.record(**{name + "_input": x, name + "_bank": weight, name: vector})
-    elif func in (torch.nn.functional.silu, aten.silu.default) and x.shape == (3, 24):
+    elif func in (torch.nn.functional.silu, aten.silu.default) and x.shape == self.activation_shape:
       self.record(gate=x, silu=out)
     elif func in (torch.Tensor.mul, aten.mul.Tensor):
-      if x.shape == (3, 24):
+      if x.shape == self.activation_shape:
         self.record(factor=x, up=args[1], activated=out)
-      elif x.shape == (1, 3, 48):
+      elif x.shape == self.selected_shape:
         self.record(selected=x, scales=args[1], weighted=out)
-    elif func in (torch.Tensor.sum, aten.sum.dim_IntList) and x.shape == (1, 3, 48):
+    elif func in (torch.Tensor.sum, aten.sum.dim_IntList) and x.shape == self.selected_shape:
       self.record(terms=x, reduced=out)
     return out
 

@@ -36142,3 +36142,37 @@ assert sum(terms.flip(0)).bfloat16().item() == 0.1162109375
 3. Check the BF16 boundary with positive and negative controls
    before the output cast. Keep exact CPU observations scoped
    to these builds and avoid inferring kernel costs from them.
+
+### T1089 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py`
+offline on both T1088 builds. The eight new tests and three adjacent
+V2 and V3.2 controls passed on each. The configuration pairs bind
+the original widths, two shared experts and SiLU. Both declarations
+omit the MLP bias flag and both effective configs disable it.
+
+The [T1088 draw](#from-the-gate-to-the-expert-outputs) exercises
+36 slots for each model and precision. V2 uses 34 distinct experts
+with two receiving two tokens each. Lite uses 31 with five repeats
+in FP32 and FP16, then 30 with six repeats in BF16. Integer counts
+reproduce all 160 or 64 cumulative offsets, including empty groups.
+The recorder checks each gathered input and matrix, SiLU and up
+operands, inverse permutation, FP32 multipliers, terms and sum.
+Missing entries and rolled offsets, vectors, slot assignments,
+weights and sums all failed. Omitting the shared result or
+renormalizing the weights also failed.
+
+The first FP64 check isolates each product using its observed
+inputs. Its absolute allowance is 1e-5 plus one dtype epsilon
+times the reference magnitude. The second gathers the matrices
+by token and slot and evaluates both MLPs through the final sum
+in FP64 on the rounded inputs and parameters with fixed FP32
+routing weights. All three native modes passed. The largest
+observed absolute errors across routed, shared and full results
+were below 4.3e-6, 0.009 and 0.054 for FP32, FP16 and BF16.
+The fixture bounds are 2e-5, 0.012 and 0.075 respectively.
+Within each path the sum of the cast routed result and the
+shared output must match the block exactly. Eager uses per-expert
+casts with indexed accumulation, so only the batched and grouped
+paths are checked for one FP32 reduction before casting.
+These are synthetic blocks of width eight per expert.

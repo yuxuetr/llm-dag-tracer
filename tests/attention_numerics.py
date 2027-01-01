@@ -352,23 +352,30 @@ def dense(mlp, x: Tensor) -> Tensor:
   return project(mlp.down_proj, F.silu(project(mlp.gate_proj, x)) * project(mlp.up_proj, x))
 
 
-def ranked(scores: Tensor, count: int, name: str) -> Tensor:
+def ranked(scores: Tensor, count: int, name: str, *, valid: Tensor | None = None) -> Tensor:
   values, indices = scores.sort(dim=-1, descending=True)
-  if (values[..., count - 1] - values[..., count] <= 1e-6).any():
+  ambiguous = values[..., count - 1] - values[..., count] <= 1e-6
+  if valid is not None:
+    if valid.dtype != torch.bool or valid.shape != ambiguous.shape:
+      raise ValueError(f"{name}: invalid query mask")
+    ambiguous &= valid
+  if ambiguous.any():
     raise ValueError(f"ambiguous {name} cutoff")
   return indices[..., :count]
 
 
-def mixture(mlp, cfg, x: Tensor, *, include_selected: bool = False) -> dict[str, Tensor]:
+def mixture(
+  mlp, cfg, x: Tensor, *, include_selected: bool = False, valid: Tensor | None = None
+) -> dict[str, Tensor]:
   logits = x @ mlp.gate.weight.T
   scores = logits.sigmoid()
   choice = scores + mlp.gate.e_score_correction_bias
   width = cfg.n_routed_experts // cfg.n_group
   groups = choice.unflatten(-1, (cfg.n_group, width))
   strength = groups.sort(dim=-1).values[..., -2:].sum(-1)
-  winners = ranked(strength, cfg.topk_group, "group")
+  winners = ranked(strength, cfg.topk_group, "group", valid=valid)
   candidates = (winners.unsqueeze(-1) * width + torch.arange(width)).flatten(-2)
-  picks = ranked(choice.gather(-1, candidates), cfg.num_experts_per_tok, "expert")
+  picks = ranked(choice.gather(-1, candidates), cfg.num_experts_per_tok, "expert", valid=valid)
   ids = candidates.gather(-1, picks).sort(dim=-1).values
   weights = scores.gather(-1, ids)
   if cfg.norm_topk_prob:
@@ -479,7 +486,7 @@ def reference(
       else (cfg.model_type == "deepseek_v3" and i >= cfg.first_k_dense_replace)
     )
     if routed:
-      terms = mixture(layer.mlp, cfg, x, include_selected=include_sdpa)
+      terms = mixture(layer.mlp, cfg, x, include_selected=include_sdpa, valid=mask.bool())
       expected.update({f"{name}_{i}": value[:, start:] for name, value in terms.items()})
       hidden = hidden + terms["moe"]
     else:
@@ -706,7 +713,7 @@ def eager_prefix(
   return errors, cache_states(observed)
 
 
-def check_router(stage, block, x, logits, calls):
+def check_router(stage, block, x, logits, calls, *, valid):
   """Check the three live rankings before comparing any IDs with the FP64 path."""
   if len(calls) < 3:
     raise ValueError(f"{stage}: missing MoE topk")
@@ -716,6 +723,21 @@ def check_router(stage, block, x, logits, calls):
   def exact(role, actual, target):
     if actual.dtype != target.dtype or not torch.equal(actual, target):
       raise NumericalConflict(f"{stage}.{role}: misaligned expert dispatch")
+
+  def check_picks(name, values, count, picks):
+    target = ranked(values, count, f"{stage}.{name}", valid=valid)
+    role = f"{name}_ids_1"
+    if (
+      picks.dtype != torch.long
+      or picks.shape != target.shape
+      or (picks < 0).any()
+      or (picks >= values.size(-1)).any()
+      or (picks.sort(-1).values.diff(dim=-1) == 0).any()
+    ):
+      raise NumericalConflict(f"{stage}.{role}: invalid ranks")
+    # Ties on padding can choose different IDs. Every slot must still be a winner.
+    actual = values.gather(-1, picks).sort(-1, descending=True).values
+    exact(role, actual, values.gather(-1, target))
 
   cfg = block.config
   (grouped, leaders), (strength, winners), (candidates, chosen) = calls
@@ -736,18 +758,16 @@ def check_router(stage, block, x, logits, calls):
     raise NumericalConflict(f"{stage}.group_leaders_1: invalid group ranks")
   exact("group_leaders_1", grouped.gather(-1, leaders).sort(-1).values, best)
   exact("group_scores_1", strength, best.sum(-1))
-  group_ids = ranked(strength, cfg.topk_group, f"{stage}.group").sort(-1).values
-  exact("group_ids_1", winners.sort(-1).values, group_ids)
+  check_picks("group", strength, cfg.topk_group, winners)
   allowed = torch.zeros_like(strength, dtype=torch.bool).scatter_(1, winners, True)
   masked = groups.masked_fill(~allowed.unsqueeze(-1), -torch.inf)
   exact("candidate_scores_1", candidates, masked.flatten(1))
-  ids = ranked(candidates, cfg.num_experts_per_tok, f"{stage}.expert").sort(-1).values
-  exact("expert_ids_1", chosen.sort(-1).values, ids)
+  check_picks("expert", candidates, cfg.num_experts_per_tok, chosen)
   # Preserve slot order through normalization, then align measurements by expert ID.
   weights = scores.gather(1, chosen)
   if cfg.norm_topk_prob:
     weights = weights / weights.sum(-1, keepdim=True)
-  return group_ids, chosen, weights * cfg.routed_scaling_factor
+  return winners.sort(-1).values, chosen, weights * cfg.routed_scaling_factor
 
 
 class ExportMixture(TorchFunctionMode):
@@ -808,7 +828,7 @@ class ExportMixture(TorchFunctionMode):
       ):
         self.calls["add"].append((args[0], args[1], result))
 
-  def dispatch(self, stage, block, expected, dtype):
+  def dispatch(self, stage, block, expected, mask, dtype):
     for name, count in self.counts:
       # The full decoder consumes the combined branch in a second residual add.
       if name == "add" and "logits" in expected:
@@ -824,8 +844,13 @@ class ExportMixture(TorchFunctionMode):
 
     x, logits = self.calls["projection"][0]
     exact("router_logits_1", self.calls["router"][0], logits)
-    group_ids, chosen, weights = check_router(stage, block, x, logits, self.calls["topk"])
     batch, length, k = expected["expert_ids_1"].shape
+    valid = mask[:, -length:].bool()
+    if valid.shape != (batch, length):
+      raise ValueError(f"{stage}: invalid query mask")
+    group_ids, chosen, weights = check_router(
+      stage, block, x, logits, self.calls["topk"], valid=valid.flatten()
+    )
     tokens = batch * length
     if chosen.shape != (tokens, k) or logits.shape != (tokens, block.config.n_routed_experts):
       raise NumericalConflict(f"{stage}.router_logits_1: wrong routing geometry")
@@ -870,11 +895,10 @@ class ExportMixture(TorchFunctionMode):
     return {k: v.unflatten(0, (batch, length)) for k, v in observed.items()}
 
   def errors(self, stage, block, expected, mask, dtype) -> dict:
-    observed = self.dispatch(stage, block, expected, dtype)
-    for name in ("group_ids_1", "expert_ids_1"):
-      actual = observed[name]
-      if actual.dtype != expected[name].dtype or not torch.equal(actual, expected[name]):
-        raise NumericalConflict(f"{stage}.{name}: misaligned expert dispatch")
+    observed = self.dispatch(stage, block, expected, mask, dtype)
+    compare_tokens(
+      f"{stage}.group_ids_1", observed["group_ids_1"], expected["group_ids_1"], mask, dtype
+    )
     return {
       f"{stage}.{name}": compare_tokens(f"{stage}.{name}", actual, expected[name], mask, dtype)
       for name, actual in observed.items()

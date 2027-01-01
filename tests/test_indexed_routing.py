@@ -52,7 +52,9 @@ def routed_inputs(pinned, seed, dtype, cast):
 
 
 @contextmanager
-def native_route(stage, block, tokens):
+def native_route(stage, block, tokens, valid):
+  if valid.shape != tokens.shape:
+    raise ValueError(f"{stage}: invalid query mask")
   observed, rankings, projected = {}, [], []
 
   class RouterCalls(TorchFunctionMode):
@@ -74,7 +76,12 @@ def native_route(stage, block, tokens):
   if "dispatch" not in observed:
     raise ValueError(f"{stage}: missing dispatch")
   groups, chosen, scales = a.check_router(
-    stage, block, x.flatten(0, 1), observed["router_logits_1"].flatten(0, 1), rankings
+    stage,
+    block,
+    x.flatten(0, 1),
+    observed["router_logits_1"].flatten(0, 1),
+    rankings,
+    valid=valid.flatten(),
   )
   ids, order = chosen.sort(-1)
   torch.testing.assert_close(ids, observed.pop("dispatch"), atol=0, rtol=0)
@@ -120,7 +127,7 @@ def native_request(inputs, ends):
       expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], start, include_sdpa=True)
     with (
       indexed.observe_index(model) as (scores, columns),
-      native_route(stage, block, tokens) as observed,
+      native_route(stage, block, tokens, prefix[:, start:].bool()) as observed,
     ):
       out = model(
         tokens,
@@ -179,7 +186,7 @@ def test_joint_native_faults(pinned_yarn, monkeypatch):
   inputs = routed_inputs(pinned_yarn, 800, torch.bfloat16, False)
   check = a.check_router
 
-  def damaged(stage, block, x, logits, calls):
+  def damaged(stage, block, x, logits, calls, *, valid):
     calls = deepcopy(calls)
     if fault == "missing":
       calls.pop()
@@ -193,7 +200,7 @@ def test_joint_native_faults(pinned_yarn, monkeypatch):
       block.gate.e_score_correction_bias = block.gate.e_score_correction_bias.bfloat16()
     else:
       calls[fault][1].fill_(0)
-    return check(stage, block, x, logits, calls)
+    return check(stage, block, x, logits, calls, valid=valid)
 
   with monkeypatch.context() as patch:
     patch.setattr(a, "check_router", damaged)
@@ -264,7 +271,7 @@ def joint_request(pinned, seed, dtype, cast):
     errors.update(step)
     if trace.mixture is None:
       raise ValueError(f"{stage}: missing expert dispatch")
-    observed = trace.mixture.dispatch(stage, model.model.layers[1].mlp, expected, dtype)
+    observed = trace.mixture.dispatch(stage, model.model.layers[1].mlp, expected, prefix, dtype)
     errors.update(route_errors(stage, observed, expected, prefix, dtype, exported))
   exported.update({key: value for key, value in decisions.items() if value != "overlap"})
   return {} if native or exported else errors, native, exported
@@ -353,7 +360,9 @@ def test_joint_export_key_reversal(pinned_yarn, monkeypatch):
   monkeypatch.setattr(a, "indexed_selection", replace)
   conditioned = a.reference(*args, include_sdpa=True)
   assert trace.mixture is not None
-  observed = trace.mixture.dispatch("export.9", model.model.layers[1].mlp, expected, model.dtype)
+  observed = trace.mixture.dispatch(
+    "export.9", model.model.layers[1].mlp, expected, prefix, model.dtype
+  )
   for field in ("group_ids_1", "expert_ids_1"):
     assert torch.equal(observed[field], conditioned[field])
     assert not torch.equal(observed[field], expected[field])
@@ -428,6 +437,77 @@ def test_joint_calibration(pinned_yarn, seed, dtype, cast):
     return
   assert not native and not exported
   check_joint_errors(dtype, errors)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("seed,dtype", [(954, torch.bfloat16), (985, torch.float16)])
+@torch.no_grad()
+def test_joint_masked_cutoff(pinned_yarn, seed, dtype):
+  inputs = routed_inputs(pinned_yarn, seed, dtype, False)
+  full, _, _ = native_request(inputs, (10,))
+  chunks, _, _ = native_request(inputs, CHUNKS)
+  assert full == chunks == {}
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_valid_cutoff(pinned_yarn):
+  from llm_dag_tracer.meta_loader import _cast_floating_params_inplace
+
+  inputs = routed_inputs(pinned_yarn, 866, torch.bfloat16, False)
+  _cast_floating_params_inplace(inputs[0], torch.bfloat16)
+  with pytest.raises(ValueError, match="ambiguous native.10.expert cutoff"):
+    native_request(inputs, (10,))
+
+
+@torch.no_grad()
+def test_joint_padding_does_not_relax_rank_checks():
+  # Equal scores on padding permit multiple correct top sets but never duplicates.
+  scores = torch.tensor([[0.0, 1.0, 1.0], [3.0, 1.0, 2.0]])
+  valid = torch.tensor([False, True])
+  assert a.ranked(scores, 1, "group", valid=valid)[1].item() == 0
+  with pytest.raises(ValueError, match="ambiguous"):
+    a.ranked(scores, 1, "group", valid=~valid)
+  for bad in (valid[:1], valid[:, None], valid.int()):
+    with pytest.raises(ValueError, match="mask"):
+      a.ranked(scores, 1, "group", valid=bad)
+
+  # Test a real router with all 12 scores tied on the ignored row.
+  with torch.random.fork_rng(devices=[]):
+    block = AutoModelForCausalLM.from_config(a.config(CASE)).model.layers[1].mlp
+  x = torch.zeros(1, 48)
+  logits = torch.zeros(1, 12)
+  groups = torch.full((1, 4, 3), 0.5)
+  leaders = torch.tensor([[[1, 2]]]).expand(1, 4, 2)
+  winners = torch.tensor([[2, 3]])
+  chosen = torch.tensor([[9, 10, 11]])
+  candidates = groups.flatten(1).clone()
+  candidates[:, :6] = -torch.inf
+  calls = [(groups, leaders), (torch.ones(1, 4), winners), (candidates, chosen)]
+
+  def check():
+    return a.check_router("padding", block, x, logits, calls, valid=valid[:1])
+
+  assert torch.equal(check()[1], chosen)
+  for i, role in ((1, "group"), (2, "expert")):
+    ids = calls[i][1]
+    original = ids.clone()
+    for wrong in (-1, 12, ids[0, 1].item()):
+      ids[0, 0] = wrong
+      with pytest.raises(ValueError, match=role):
+        check()
+    ids.copy_(original)
+  chosen[0, 0] = 0
+  with pytest.raises(ValueError, match="expert_ids"):
+    check()
+  chosen[0, 0] = 9
+  assert torch.equal(check()[1], chosen)
+
+  block.double()
+  padded = valid[:1, None]
+  a.mixture(block, block.config, x.double()[None], valid=padded)
+  with pytest.raises(ValueError, match="ambiguous group"):
+    a.mixture(block, block.config, x.double()[None], valid=~padded)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

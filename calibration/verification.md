@@ -33655,3 +33655,56 @@ to reproduce the pre-fix observation.
 3. Check a routed second layer at the 2048-key boundary. T1029
    measured only the two dense MLPs on one seed. Do not extend
    short-request precision bounds to that path.
+
+### T1031 results
+
+On both offline [T946 builds](#t946-results) run
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'cutoff or joint_padding'`.
+Seeds 954 and 985 failed the full native call before the fix.
+The valid-query mask now scopes the 1e-6 cutoff rule for both
+live and FP64 group and expert decisions. The reference uses
+the whole prefix, and native and export checks use their own
+query suffix. On padding, equally scored alternatives are
+allowed, but ranks must still be unique, in range and among
+the actual highest scores. All dispatch operands remain checked.
+
+Both previously rejected seeds matched FP64 selections in full
+and five chunks. Seed 866 still rejected the close expert cutoff
+on a valid query. The synthetic exact-tie control rejects duplicate
+and out-of-range IDs, an ineligible expert and bad mask shapes
+or dtypes. The same FP64 tie on a valid row still fails.
+
+Repeat the [T1030 parameter-only experiment](#t1030-results)
+with `native_route("full", block, ids, mask.bool())`.
+Count a changed output vector once per valid token if any
+logit changed. The paired results matched across both builds.
+
+| Input | Paired requests | Valid tokens | Changed group sets | Changed expert sets | Changed output vectors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 239/240 | 3585 | 2 | 7 | 205 |
+| FP16 | 240/240 | 3600 | 1 | 1 | 211 |
+
+The same eight requests changed experts. The remaining exclusion
+is a valid ambiguity. This compares synthetic execution policies,
+without using checkpoint values. The three-key calibration and
+public matrix are unchanged.
+
+Recollect both suites and reconcile [T1030](#t1030-results) with
+the 101 joint and indexed MoE tests and 226 adjacent routing
+tests rerun after the mask fix. The union matches all 7,260
+collected IDs per build. Both numerical reports again matched
+T919 and T957 byte for byte. Full Pyright and both Ruff checks
+passed. No Rust or production code changed.
+
+#### Priorities after T1031
+
+1. Preserve the prepared parameter and buffer dtypes through
+   replay. Test the eight changed seeds, seed 866 and stable
+   controls in native chunks and both exported steps. Distinguish
+   the three precision policies and verify each against the
+   pinned 58-gate inventory before deriving numerical limits.
+2. Combine the released 2048-key budget with a routed layer.
+   Start with the dense [T1029 control](#t1029-results) and
+   report ranks, assignments and state handoffs separately.
+   Collect independent calibration and holdout evidence before
+   proposing bounds for that path.

@@ -979,13 +979,13 @@ def check_parent(rows, original, weights, routed, shared, expected, dispatch, ob
   sparse, extra, output = observed
   exact(sparse, routed, msg="parent routed")
   exact(extra, shared.unsqueeze(0), msg="parent shared")
-  check_block(output, routed, shared, expected, shape=(1, 2))
+  check_block(output, routed, shared, expected, shape=(1, rows.size(0)))
 
 
-@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.fixture(scope="module", params=[torch.float16, torch.bfloat16])
 @torch.no_grad()
-def test_v2_expert_active_parent(router_config, dtype):
+def active_parent(router_config, request):
+  dtype = request.param
   small, x, ids, scales = sparse_case(router_config, dtype)
   repeated, rows, _ = repeated_inputs(x, ids, scales)
   with torch.device("meta"):
@@ -995,24 +995,33 @@ def test_v2_expert_active_parent(router_config, dtype):
   with routing.Rankings() as trace:
     gate = parent.gate(rows)
   routing.check_v2(parent.gate, rows, trace.calls, gate)
-  _, weights, original = gate
+  _, _, original = gate
   selected = ids[(ids == repeated).any(1)]
   assert torch.equal(original.sort(1).values, selected.sort(1).values)
-  active, local = original.unique(sorted=True, return_inverse=True)
-  parent.experts, cfg, target = active_bank(router_config, rows, original, active)
+  active = original.unique(sorted=True)
+  parent.experts, _, target = active_bank(router_config, rows, original, active)
   parent.shared_experts = published_shared(router_config, dtype)
-  shared = parent.shared_experts(rows)
   shared64 = sum(shared_reference(parent.shared_experts, rows, router_config.moe_intermediate_size))
+  return parent, rows, active, target, shared64
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_active_parent(active_parent):
+  parent, rows, active, target, shared64 = active_parent
+  _, weights, original = parent.gate(rows)
+  local = torch.searchsorted(active, original)
+  shared = parent.shared_experts(rows)
   expected = (target * weights.double().unsqueeze(-1)).sum(1), shared64
   for mode in ("batched_mm", "grouped_mm", "eager"):
-    cfg._experts_implementation = mode
+    parent.experts.config._experts_implementation = mode
     _, routed = check_active(parent, rows, original, weights, active, local, target)
     dispatch, observed = capture_parent(parent, rows, active)
     check = partial(check_parent, rows, original, weights, routed, shared, expected)
     check(dispatch, observed)
     with pytest.raises(ValueError, match="dispatch count"):
       check([], observed)
-    normalized = weights / weights.sum(1, keepdim=True) * router_config.routed_scaling_factor
+    normalized = weights / weights.sum(1, keepdim=True) * parent.config.routed_scaling_factor
     with pytest.raises(AssertionError, match="dispatch weights"):
       check([(rows, original, normalized)], observed)
     sparse, extra, output = observed
@@ -1020,6 +1029,40 @@ def test_v2_expert_active_parent(router_config, dtype):
       check(dispatch, (sparse, extra.flip(1), output))
     with pytest.raises(AssertionError, match="shared addition"):
       check(dispatch, (sparse, extra, routed.unsqueeze(0)))
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_single_parent(active_parent):
+  parent, rows, active, target, shared64 = active_parent
+  _, weights, original = parent.gate(rows)
+  local = torch.searchsorted(active, original)
+  shared = parent.shared_experts(rows)
+  for mode in ("batched_mm", "grouped_mm", "eager"):
+    parent.experts.config._experts_implementation = mode
+    down, _ = check_active(parent, rows, original, weights, active, local, target)
+    parts = []
+    for i, row in enumerate(rows.split(1)):
+      slot = slice(i, i + 1)
+      _, factors, ids = parent.gate(row)
+      torch.testing.assert_close(ids, original[slot], rtol=0, atol=0, msg="single-row IDs")
+      products, result = check_active(parent, row, ids, factors, active, local[slot], target[slot])
+      single = capture_parent(parent, row, active)
+      reference = (target[slot] * factors.double().unsqueeze(-1)).sum(1), shared64[slot]
+      check_parent(row, ids, factors, result, shared[slot], reference, *single)
+      parts.append((factors, products, result, single[1][2][0]))
+
+    scales, products, results, outputs = (torch.cat(v) for v in zip(*parts, strict=True))
+    exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+    exact(products, down, msg="fixed projections")
+    terms = down * scales.unsqueeze(-1)
+    fixed = (
+      reductions(terms, local, rows.dtype)[-1] if mode == "eager" else terms.sum(1).to(rows.dtype)
+    )
+    replay = parent.experts(rows, local, scales)
+    exact(replay, fixed, msg="fixed-product reduction")
+    exact(replay, results, msg="single-row weights")
+    exact(replay + shared, outputs, msg="single-row sum")
 
 
 def cutoff_sums(pair, solo, down):

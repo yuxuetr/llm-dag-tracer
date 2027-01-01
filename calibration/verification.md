@@ -36817,3 +36817,24 @@ remaining slots does not change the value. Missing the
 new expert or doubling its weight fails separately. These
 checks concern synthetic projections and leave strict model
 coverage unchanged.
+
+### T1105 results
+
+Use the T1104 command with `-k parent`. The eight parent tests
+passed in both builds. The old two-row shape assertion rejected
+all four single-row cases before the change. The expected
+sequence length now comes from the input, and the official
+parent still receives one sequence per call.
+
+The [two-row inputs](#t1102-results) share their eleven-expert
+bank and FP64 targets across the two tests. For each of two
+models, two dtypes and three implementations the test collects
+two separate gate and parent calls. All 24 single-row calls
+preserved slot IDs, down vectors and shared outputs. Combining
+the single-row factors with the fixed pair projections gave
+the exact routed and final results of both separate calls.
+The eager replay casts and adds in expert order. The other
+paths reduce FP32 terms by slot before casting. This verifies
+the [row-count diagnostic](#same-experts-with-a-different-number-of-rows)
+without requiring a particular number of FP32 changes across
+CPU libraries. No decoder cache or released weights are used.

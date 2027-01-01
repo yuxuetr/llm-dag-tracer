@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P858–P862](#p858p862-design-and-acceptance) — **3/5 tasks complete** (T1109–T1113).
+[P858–P862](#p858p862-design-and-acceptance) — **4/5 tasks complete** (T1109–T1113).
 
 
 [P853–P857](#p853p857-design-and-acceptance) — **5/5 tasks complete** (T1104–T1108).
@@ -8794,9 +8794,9 @@ No protocol, runtime or public field changes are planned.
 
 ## P861 — Verify grouped and eager parent calls
 
-**Progress** — **0/1 engine tasks complete** (T1112). **P1**
+**Progress** — **1/1 engine tasks complete** (T1112). **P1**
 
-- [ ] **T1112** *(TODO)* T1111. Compare grouped and eager dispatch to batched dispatch with the same operands. Check offsets, accumulation order, shared projections and parent addition. Ensure an internal edit is visible even if the final cast hides it.
+- [x] **T1112** *(DONE)* T1111. Compare grouped and eager dispatch to batched dispatch with the same operands. Check offsets, accumulation order, shared projections and parent addition. Ensure an internal edit is visible even if the final cast hides it. — Both builds passed 110 expert tests. Sixty parent calls per build matched their own products and all six hidden edits were detected. [T1112](calibration/verification.md#t1112-results).
 
 ## P862 — Reconcile the evidence
 

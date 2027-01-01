@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P798–P802](#p798p802-design-and-acceptance) — **1/5 tasks complete** (T1049–T1053).
+[P798–P802](#p798p802-design-and-acceptance) — **2/5 tasks complete** (T1049–T1053).
 
 
 [P797](#p797--handle-masked-and-underfilled-index-selections) — **1/1 tasks complete** (T1048).
@@ -8095,9 +8095,9 @@ limits, production changes or public evidence upgrades.
 
 ## P799 — Isolate the attention context
 
-**Progress** — **0/1 engine tasks complete** (T1050). **P0**
+**Progress** — **1/1 engine tasks complete** (T1050). **P0**
 
-- [ ] **T1050** *(TODO)* T1049. Follow the context difference through projection, residual, gate and dispatch. Swap the affected context both ways and preserve all neighboring tokens. Check the stable seed and chunk controls.
+- [x] **T1050** *(DONE)* T1049. Follow the context difference through projection, residual, gate and dispatch. Swap the affected context both ways and preserve all neighboring tokens. Check the stable seed and chunk controls. — Six cases passed per build. Four substitutions reproduced the donor path at one token and preserved every neighbor. [T1050](calibration/verification.md#t1050-results).
 
 ## P800 — Verify long early routing
 

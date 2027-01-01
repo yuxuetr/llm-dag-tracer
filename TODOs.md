@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P787–P791](#p787p791-design-and-acceptance) — **2/5 tasks complete** (T1038–T1042).
+[P787–P791](#p787p791-design-and-acceptance) — **3/5 tasks complete** (T1038–T1042).
 
 
 [P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
@@ -7970,9 +7970,9 @@ out of any matched set. Do not transfer three-key precision limits.
 
 ## P789 — Expand prefix coverage
 
-**Progress** — **0/1 engine tasks complete** (T1040). **P1**
+**Progress** — **1/1 engine tasks complete** (T1040). **P1**
 
-- [ ] **T1040** *(TODO)* T1039. Replay independent seeds through 32 native chunks. Check causal support, router decisions and all six carried states. Record strict eligibility and exact disagreements with the unsliced reference. Challenge missing or invalid observations.
+- [x] **T1040** *(DONE)* T1039. Replay independent seeds through 32 native chunks. Check causal support, router decisions and all six carried states. Record strict eligibility and exact disagreements with the unsliced reference. Challenge missing or invalid observations. — 17 of 18 prefixes completed, with 44 group and 139 expert differences across 34,799 positions. No complete prefix matched throughout. [T1040](calibration/verification.md#t1040-results).
 
 ## P790 — Sample eviction and handoff
 

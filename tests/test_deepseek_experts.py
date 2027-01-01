@@ -195,7 +195,7 @@ class SwapProduct(TorchFunctionMode):
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
     if (
-      func not in (torch.bmm, getattr(torch, "_grouped_mm", None))
+      func not in (torch.bmm, torch.ops.aten.bmm.default, getattr(torch, "_grouped_mm", None))
       or out.shape[:2] != self.baseline.shape
     ):
       return out
@@ -325,3 +325,124 @@ def test_v2_expert_bf16_midpoint(router_config):
   assert sums[0] == pytest.approx(0.38926822, abs=1e-5)
   assert sums[1] == pytest.approx(0.38953197, abs=1e-5)
   assert all(a < b for a, b in pairwise(sums))
+
+
+def export_block(block, x):
+  example = torch.zeros_like(x).view(2, 3, -1)
+  program = torch.export.export(deepcopy(block), (example,), strict=False)
+  assert set(program.graph_signature.parameters) == set(dict(block.named_parameters()))
+  assert not program.graph_signature.buffers
+  return program.module()
+
+
+def check_export(block, graph, x, ids, scales, native):
+  for name, weight in block.named_parameters():
+    other = graph.get_parameter(name)
+    assert weight.data_ptr() != other.data_ptr(), name
+    torch.testing.assert_close(other, weight, rtol=0, atol=0, msg=name)
+  with routing.Rankings() as trace:
+    calls, output = capture(graph, x)
+  assert len(trace.softmaxes) == 1 and len(trace.projections) == 4, "projection count"
+  shared_mlp = block.shared_experts
+  rows = x.view(2, 3, -1)
+  active = torch.nn.functional.silu(shared_mlp.gate_proj(rows)) * shared_mlp.up_proj(rows)
+  for actual, (name, inputs, weight) in zip(
+    trace.projections,
+    (
+      ("router", x.float(), block.gate.weight.float()),
+      ("shared gate", rows, shared_mlp.gate_proj.weight),
+      ("shared up", rows, shared_mlp.up_proj.weight),
+      ("shared down", active, shared_mlp.down_proj.weight),
+    ),
+    strict=True,
+  ):
+    torch.testing.assert_close(actual, (inputs, weight), rtol=0, atol=0, msg=name)
+  logits, scores = trace.softmaxes[0]
+  torch.testing.assert_close(scores, logits.softmax(-1), rtol=0, atol=0, msg="softmax")
+  routing.check_v2(block.gate, x, trace.calls, (logits, scales, ids))
+
+  # Require exact native intermediates even where a one-step change vanishes in the sum.
+  eager, expected = native
+  for key in ("packed", "down"):
+    torch.testing.assert_close(calls[key], eager[key], rtol=0, atol=0, msg=f"{key} product")
+  routed = check_products(block, x, ids, scales, calls, False)
+  assert calls.keys() == eager.keys()
+  torch.testing.assert_close(calls, eager, rtol=0, atol=0)
+  assert len(trace.additions) == 1, "shared addition"
+  left, right = trace.additions[0]
+  shared = block.shared_experts(x)
+  torch.testing.assert_close(left, routed.view_as(output), rtol=0, atol=0, msg="routed cast")
+  torch.testing.assert_close(right, shared.view_as(output), rtol=0, atol=0, msg="shared operand")
+  torch.testing.assert_close(output, expected, rtol=0, atol=0, msg="export output")
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_export(router_config, dtype):
+  block, x, ids, scales = sparse_case(router_config, dtype)
+  graph = export_block(block, x)
+  native = capture(block, x)
+  check_export(block, graph, x, ids, scales, native)
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_export_faults(router_config):
+  block, x, ids, scales = sparse_case(router_config, torch.bfloat16)
+  graph = export_block(block, x)
+  native = capture(block, x)
+  bank = graph.get_parameter("experts.down_proj")
+  inactive = int((~torch.isin(torch.arange(bank.size(0)), ids)).nonzero()[0].item())
+  bank[inactive, 0, 0] += 1
+  assert torch.equal(graph(x.view(2, 3, -1)), native[1])
+  with pytest.raises(AssertionError, match="experts.down_proj"):
+    check_export(block, graph, x, ids, scales, native)
+  bank.copy_(block.get_parameter("experts.down_proj"))
+
+  aten = torch.ops.aten
+  _, gate, up, _ = (n for n in graph.graph.nodes if n.target is aten.linear.default)
+  original_weight = up.args[1]
+  up.update_arg(1, gate.args[1])
+  graph.recompile()
+  with pytest.raises(AssertionError, match="shared up"):
+    check_export(block, graph, x, ids, scales, native)
+  up.update_arg(1, original_weight)
+  graph.recompile()
+
+  # Both reduction axes have size six. A shape check alone accepts the wrong sum.
+  for op, index, replacement, error in (
+    (aten.softmax.int, 1, 0, "softmax"),
+    (aten.sum.dim_IntList, 1, [0], "reduced"),
+    (aten.add.Tensor, 1, None, "shared"),
+  ):
+    (node,) = (n for n in graph.graph.nodes if n.target is op)
+    original = node.args[index]
+    node.update_arg(index, node.args[0] if replacement is None else replacement)
+    graph.recompile()
+    with pytest.raises(AssertionError, match=error):
+      check_export(block, graph, x, ids, scales, native)
+    node.update_arg(index, original)
+    graph.recompile()
+  check_export(block, graph, x, ids, scales, native)
+
+
+@pytest.mark.parametrize("router_config", ["V2"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_export_hidden_delta(router_config):
+  block, x, ids, scales = sparse_case(router_config, torch.bfloat16)
+  graph = export_block(block, x)
+  native = capture(block, x)
+  calls, output = native
+  i, low, high = midpoint(block, x, ids, calls, 4508)
+  down = calls["down"].clone()
+  down[i, 4508] = high if down[i, 4508] == low else low
+  with SwapProduct("down", calls["down"], down) as swap:
+    assert torch.equal(graph(x.view(2, 3, -1)), output)
+  assert swap.hits == 1
+  with (
+    pytest.raises(AssertionError, match="down product"),
+    SwapProduct("down", calls["down"], down) as swap,
+  ):
+    check_export(block, graph, x, ids, scales, native)
+  assert swap.hits == 1

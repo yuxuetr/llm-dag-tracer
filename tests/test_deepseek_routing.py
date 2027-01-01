@@ -125,7 +125,7 @@ class Rankings(TorchFunctionMode):
     super().__init__()
     self.calls = []
     self.projections = []
-    self.biases = []
+    self.additions = []
     self.softmaxes = []
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
@@ -140,7 +140,7 @@ class Rankings(TorchFunctionMode):
     elif func is aten.linear.default:
       self.projections.append(args[:2])
     elif func is aten.add.Tensor and isinstance(args[1], torch.Tensor):
-      self.biases.append(args[1])
+      self.additions.append(args[:2])
     return out
 
 
@@ -180,16 +180,16 @@ def replay(cfg, gate, graph, x, calls, eager) -> Route:
   torch.testing.assert_close(activation, x.float(), rtol=0, atol=0, msg="projection input")
   torch.testing.assert_close(weight, gate.weight.float(), rtol=0, atol=0, msg="projection weight")
   if cfg.model_type == "deepseek_v2":
-    assert len(trace.softmaxes) == 1 and not trace.biases, "V2 export operands"
+    assert len(trace.softmaxes) == 1 and not trace.additions, "V2 export operands"
     logits = output[0]
     torch.testing.assert_close(
       trace.softmaxes[0], (logits, logits.softmax(-1)), rtol=0, atol=0, msg="global softmax"
     )
     live, _ = check_v2(gate, x, trace.calls, output)
   else:
-    assert len(trace.biases) == 1 and not trace.softmaxes, "V3 export operands"
+    assert len(trace.additions) == 1 and not trace.softmaxes, "V3 export operands"
     torch.testing.assert_close(
-      trace.biases[0], gate.e_score_correction_bias, rtol=0, atol=0, msg="selection bias"
+      trace.additions[0][1], gate.e_score_correction_bias, rtol=0, atol=0, msg="selection bias"
     )
     live = check_live(cfg, gate, x, trace.calls, output)
   assert len(trace.calls) == len(calls), "ranking inputs missing or extra"

@@ -2106,6 +2106,20 @@ lists those rows separately. For example, switching from a
 batch to a [single row](calibration/verification.md#t1086-results)
 changed three V2 experts inside that ambiguity range.
 
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py`
+to follow the [V2 and Lite blocks](calibration/verification.md#t1089-results)
+through dispatch, both expert products, the weighted sum and
+shared addition. These synthetic blocks preserve the full gate
+but reduce the intermediate width to eight per expert. The tests
+[exchange FP16 projections](calibration/verification.md#t1090-results)
+with fixed routing and [replay exported blocks](calibration/verification.md#t1092-results)
+on two sequences of three tokens. In the [BF16 example](calibration/verification.md#t1091-results),
+changing one down projection by a single representable step
+changes the FP32 sum while the final output stays identical.
+These checks cover the sampled operations and give no
+accuracy estimate for released weights.
+
+
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and
 expert IDs, both inputs to each batched product and the FP32 multipliers

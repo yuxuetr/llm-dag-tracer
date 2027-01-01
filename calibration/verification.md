@@ -36241,3 +36241,27 @@ target token and channel. The checker rejected the adjacent
 channel, missing down input and a stale slot at step one
 even though its output still matched. Steps beyond the
 two adjacent results are controlled perturbations.
+
+### T1092 results
+
+The T1089 command now includes nine export cases. Both builds
+passed all 20 block tests plus three adjacent gate export controls.
+Use a private copy for each zero-input export and replay the
+nonzero T1088 inputs through the resulting batched graph.
+All six model and precision pairs matched native batched
+execution exactly. Each comparison covers independent storage
+for all six parameter tensors, router and shared projection
+operands, rankings, the two expert products, activation, FP32
+terms and sum, the routed cast, shared operand and final output.
+
+On both blocks, changing an unused down weight left the sampled
+output unchanged but failed the parameter check. Connecting the
+shared gate weight to the up projection failed at the up operand.
+Changing the softmax dimension, summing over tokens instead of
+slots or doubling the routed contribution also failed. The two
+possible sums have the same shape on this input. Restoring the
+graph restored the pass. Substituting the other adjacent BF16
+value from T1091 in the exported V2 down product preserved the
+complete output tensor. Exact comparison at the down product
+rejected the substitution. The grouped and eager paths were
+tested natively only.

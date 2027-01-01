@@ -2244,12 +2244,15 @@ class LiveContexts(TorchFunctionMode):
       self.record(query=x, key=args[1], value=args[2], mask=args[3], **options)
       return self.context(out)
     elif func is torch.matmul and x.shape == (1, 4, 1, 192):
-      self.record(query=x, key=args[1].transpose(-1, -2))
+      self.record(query=x, key=args[1].transpose(-1, -2), dots=out)
     elif x.shape == (1, 4, 1, 2049):
       if func is torch.Tensor.mul:
         self.record(scale=args[1])
       elif func is torch.Tensor.add:
         self.record(mask=args[1])
+      elif func is torch.nn.functional.softmax:
+        assert options["dim"] == -1 and options["dtype"] == torch.float32
+        self.record(scores=x, softmax=out)
       elif func is torch.matmul:
         self.record(probabilities=x, value=args[1])
         return self.context(out)
@@ -2448,6 +2451,108 @@ def test_joint_context_swaps(pinned_yarn, dtype):
       wrong[layers[0]] = source[1 - layers[0]]["context"]
       with pytest.raises(a.NumericalConflict, match="projected"):
         check_context_reads(model, run, step, calls, wrong)
+
+
+def normalized_scores(scores, layer):
+  scores = scores.double().clone()
+  scores[..., (1712, 1963)[layer]] = -torch.inf
+  weights = (scores - scores.amax(-1, keepdim=True)).exp()
+  return weights / weights.sum(-1, keepdim=True)
+
+
+def local_attention(call, layer):
+  """Condition the reference on this call's rounded inputs, including the cached prefix."""
+  dots = (call["query"].double() * call["key"].double()).sum(-1).unsqueeze(-2)
+  gain = 1 + 0.1 * math.log(40)
+  probability = normalized_scores(dots * (gain**2 / math.sqrt(192)), layer)
+  return dots, probability @ call["value"].double()
+
+
+def eager_rounding(call, layer):
+  for role in ("dots", "scores", "softmax", "probabilities", "context"):
+    if call.get(role) is None:
+      raise ValueError(f"layer {layer}: missing {role}")
+
+  def exact(role, expected):
+    observed = call[role]
+    if observed.dtype != expected.dtype or not torch.equal(observed, expected):
+      raise a.NumericalConflict(f"layer {layer}: wrong {role}")
+
+  dtype = call["query"].dtype
+  reference, target = local_attention(call, layer)
+  # Allow FP32 summation error before the final cast, including near cancellation.
+  eps = torch.finfo(torch.float32).eps
+  u = eps / 2
+  magnitude = call["query"].double().abs() @ call["key"].double().abs().transpose(-1, -2)
+  radius = magnitude * (192 * u / (1 - 192 * u))
+  dots = call["dots"]
+  if (
+    dots.shape != reference.shape
+    or dots.dtype != dtype
+    or not (
+      (dots >= (reference - radius).to(dtype)) & (dots <= (reference + radius).to(dtype))
+    ).all()
+  ):
+    raise a.NumericalConflict(f"layer {layer}: wrong dots")
+  scaled = (dots.double() * call["scale"]).to(dtype)
+  exact("scores", scaled + call["mask"])
+  probability = normalized_scores(call["scores"], layer)
+  soft = call["softmax"]
+  # Seed 789, both builds. Twice the observed maximum relative error in FP32 eps.
+  limit = 5 if dtype == torch.bfloat16 else 7
+  if (
+    soft.shape != probability.shape
+    or soft.dtype != torch.float32
+    or not ((soft.double() - probability).abs() <= limit * eps * probability).all()
+  ):
+    raise a.NumericalConflict(f"layer {layer}: wrong softmax")
+  exact("probabilities", soft.to(dtype))
+  v = call["value"].double()
+  from_scores = probability @ v
+  from_softmax = soft.double() @ v
+  weighted = call["probabilities"].double() @ v
+  exact("context", weighted.to(dtype))
+  return {
+    "scores": from_scores - target,
+    "softmax": from_softmax - from_scores,
+    "storage": weighted - from_softmax,
+    "sum": call["context"].double() - weighted,
+  }
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_context_rounding(pinned_yarn, dtype):
+  model, cache = context_prefix(pinned_yarn, dtype)
+  run, calls = context_step(model, cache, live_index_step)
+  check_context_reads(model, run, live_index_step, calls)
+  for i, call in enumerate(calls):
+    effects = eager_rounding(call, i)
+    assert effects.keys() == {"scores", "softmax", "storage", "sum"}
+    for delta in effects.values():
+      assert delta.shape == (1, 4, 1, 128) and delta.dtype == torch.float64
+      assert delta.isfinite().all() and delta.abs().max() > 0
+    _, target = local_attention(call, i)
+    torch.testing.assert_close(
+      sum(effects.values()), call["context"].double() - target, atol=1e-15, rtol=0
+    )
+    assert (
+      effects["sum"].abs().max() > effects["storage"].abs().max() > effects["scores"].abs().max()
+    )
+    for role in ("dots", "scores", "softmax", "probabilities", "context"):
+      broken = call.copy()
+      x = broken.pop(role)
+      with pytest.raises(ValueError, match=f"missing {role}"):
+        eager_rounding(broken, i)
+      broken[role] = x.clone()
+      broken[role][0, 1, 0, 5] += 0.001 if role in ("probabilities", "softmax") else 0.1
+      with pytest.raises(a.NumericalConflict, match=role):
+        eager_rounding(broken, i)
+    masked = call["softmax"].clone()
+    masked[..., (1712, 1963)[i]] = 1e-20
+    with pytest.raises(a.NumericalConflict, match="softmax"):
+      eager_rounding({**call, "softmax": masked}, i)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

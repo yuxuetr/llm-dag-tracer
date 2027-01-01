@@ -35052,3 +35052,43 @@ state intact. All paths kept the same physical support and
 token 66. Both substitutions together aligned every logit.
 A forced output can have different operands from the donor,
 so compare the original operator result separately.
+
+### T1066 results
+
+Run `-k joint_context_rounding` as in [T1064](#t1064-results).
+Use the observed rounded eager query, key and value. Multiply and
+sum 192 channels in FP64, apply the YaRN scale, exclude the
+independently checked physical column, subtract the maximum,
+normalize exponentials and form the FP64 weighted sum.
+
+Check the live dot against both ends of the FP64 result plus
+or minus `γ192 × sum(abs(q * k))`, rounded to the input dtype.
+Here `γn = n u / (1 − n u)` and u is the FP32 unit roundoff.
+This permits FP32 accumulation before storage. Seven first-layer
+and five second-layer FP16 dots out of 8,196 per layer differed
+from rounding FP64 directly. BF16 had none. All stored scores
+matched scaling of the live dots followed by masking. The largest
+pointwise relative softmax errors versus FP64 on those scores
+were 2.3222 and 3.1788 FP32 epsilons for BF16 and FP16 inputs
+respectively (rounded up). Double and round up for local checks
+at 5 and 7 epsilons. Require exactly zero behind the mask.
+The probabilities entering the last matmul matched the FP32
+output cast to the input dtype. The contexts matched casting
+the FP64 product of these stored probabilities and values.
+
+Maximum absolute effects on the context, using fixed values and
+changing one stage at a time in computation order, agreed on
+both builds. The last column includes output rounding.
+
+| Input | Layer | Scores | FP32 softmax | Probability cast | Weighted sum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 0 | 2.5805e-7 | 2.2413e-9 | 1.1279e-5 | 5.5525e-5 |
+| BF16 | 1 | 2.6213e-7 | 7.1328e-9 | 1.0350e-5 | 1.2010e-4 |
+| FP16 | 0 | 1.8453e-8 | 2.7836e-9 | 1.3006e-6 | 6.5057e-6 |
+| FP16 | 1 | 1.8344e-8 | 9.6351e-9 | 1.1646e-6 | 1.2867e-5 |
+
+The signed effects sum to the observed context error. Their
+maxima can occur at different coordinates. Missing or changed
+intermediates and a nonzero masked probability failed. All
+comparisons here are specific to these two eager calls per
+cast, independent of full-prefix precision grading.

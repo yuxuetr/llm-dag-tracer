@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P792–P796](#p792p796-design-and-acceptance) — **4/5 tasks complete** (T1043–T1047).
+[P792–P796](#p792p796-design-and-acceptance) — **5/5 tasks complete** (T1043–T1047).
 
 
 [P787–P791](#p787p791-design-and-acceptance) — **5/5 tasks complete** (T1038–T1042).
@@ -8038,6 +8038,6 @@ production casts, public evidence grades or protocol changes.
 
 ## P796 — Reconcile the evidence
 
-**Progress** — **0/1 engine tasks complete** (T1047). **P1**
+**Progress** — **1/1 engine tasks complete** (T1047). **P1**
 
-- [ ] **T1047** *(TODO)* T1046. Reconcile both offline suites with the saved numerical and public-field evidence. Document scope, exclusions and next priorities with reproducible checks.
+- [x] **T1047** *(DONE)* T1046. Reconcile both offline suites with the saved numerical and public-field evidence. Document scope, exclusions and next priorities with reproducible checks. — Both builds passed 7,377 Python and 93 Rust cases. Archived results matched. Short masked exports and early 2048-key evictions need separate checks. [T1047](calibration/verification.md#t1047-results).

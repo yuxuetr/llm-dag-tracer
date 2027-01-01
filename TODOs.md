@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P786](#p786--verify-warm-up-routing) — **0/1 tasks complete** (T1037).
+
 [P781–P785](#p781p785-design-and-acceptance) — **5/5 tasks complete** (T1032–T1036).
 
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
@@ -7914,3 +7916,18 @@ public fields and checkpoint byte accounting unchanged.
 **Progress** — **1/1 engine tasks complete** (T1036). **P1**
 
 - [x] **T1036** *(DONE)* T1035. Reconcile both offline collections and public and numerical baselines. Document the measured scope, unresolved gaps and next reproducible priorities. — Both builds passed 7,323 Python and 93 Rust tests. All three baselines matched. The warm-up exposed an ambiguous FP16 decision at query 819. [T1036](calibration/verification.md#t1036-results).
+
+
+## P786 — Verify warm-up routing
+
+At `71cfce3`, [T1036](calibration/verification.md#t1036-results)
+showed that boundary agreement coexists with earlier differences.
+Use the same paired weights and token sequence. Observe live ranks
+and dispatch per chunk. Compare the joined groups and experts to
+the unsliced FP64 reference. Identify the first ambiguous position
+without changing the cutoff or admitting an incomplete request.
+Keep this check separate from the two token boundary result.
+
+**Progress** — **0/1 engine tasks complete** (T1037). **P0**
+
+- [ ] **T1037** *(TODO)* T1036. Lock all 2,047 valid positions across 32 chunks for five settings and the FP16 constructor exclusion at query 819. Check exact change locations and reject missing evidence.

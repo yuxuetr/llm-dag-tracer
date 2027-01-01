@@ -71,7 +71,7 @@ def prepared_inputs(pinned, seed, dtype, *, case=CASE):
 
 
 @contextmanager
-def native_route(stage, block, tokens, valid):
+def native_route(stage, block, tokens, valid, *, layer=1):
   if valid.shape != tokens.shape:
     raise ValueError(f"{stage}: invalid query mask")
   observed, rankings, projected = {}, [], []
@@ -79,7 +79,11 @@ def native_route(stage, block, tokens, valid):
   class RouterCalls(TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
       out = func(*args, **(kwargs or {}))
-      if projected and "expert_ids_1" not in observed and func in (torch.topk, torch.Tensor.topk):
+      if (
+        projected
+        and f"expert_ids_{layer}" not in observed
+        and func in (torch.topk, torch.Tensor.topk)
+      ):
         rankings.append((args[0], out[1]))
       return out
 
@@ -87,7 +91,7 @@ def native_route(stage, block, tokens, valid):
     stack.enter_context(
       block.gate.register_forward_pre_hook(lambda _, args: projected.append(args[0]))
     )
-    a.observe_mixture(stack, block, tokens, observed)
+    a.observe_mixture(stack, block, tokens, observed, layer=layer)
     yield observed
   if len(projected) != 1:
     raise ValueError(f"{stage}: missing or repeated gate")
@@ -98,37 +102,41 @@ def native_route(stage, block, tokens, valid):
     stage,
     block,
     x.flatten(0, 1),
-    observed["router_logits_1"].flatten(0, 1),
+    observed[f"router_logits_{layer}"].flatten(0, 1),
     rankings,
     valid=valid.flatten(),
+    layer=layer,
   )
   ids, order = chosen.sort(-1)
   torch.testing.assert_close(ids, observed.pop("dispatch"), atol=0, rtol=0)
+  actual = observed.get(f"expert_ids_{layer}")
+  if actual is None or not torch.equal(ids.unflatten(0, tokens.shape), actual):
+    raise ValueError(f"{stage}.expert_ids_{layer}: inconsistent router observation")
   torch.testing.assert_close(
-    scales.gather(1, order), observed["expert_weights_1"].flatten(0, 1), atol=0, rtol=0
+    scales.gather(1, order), observed[f"expert_weights_{layer}"].flatten(0, 1), atol=0, rtol=0
   )
-  observed["group_ids_1"] = groups.unflatten(0, tokens.shape)
+  observed[f"group_ids_{layer}"] = groups.unflatten(0, tokens.shape)
 
 
-def route_errors(stage, observed, expected, mask, dtype, changes):
+def route_errors(stage, observed, expected, mask, dtype, changes, *, layer=1):
   fields = {
-    "group_ids_1",
-    "expert_ids_1",
-    "router_logits_1",
-    "expert_weights_1",
-    "routed_1",
-    "shared_1",
-    "moe_1",
+    f"group_ids_{layer}",
+    f"expert_ids_{layer}",
+    f"router_logits_{layer}",
+    f"expert_weights_{layer}",
+    f"routed_{layer}",
+    f"shared_{layer}",
+    f"moe_{layer}",
   }
   if stage.startswith("export."):
-    fields.add("selected_1")
+    fields.add(f"selected_{layer}")
   for field in sorted(fields):
     if observed.get(field) is None:
       raise ValueError(f"{stage}.{field}: missing route measurement")
-  valid = mask[:, -observed["expert_ids_1"].size(1) :].bool()
+  valid = mask[:, -observed[f"expert_ids_{layer}"].size(1) :].bool()
   start = mask.size(1) - valid.size(1)
   for role in ("group", "expert"):
-    field = f"{role}_ids_1"
+    field = f"{role}_ids_{layer}"
     actual, target = observed[field], expected[field]
     assert actual.shape == target.shape and actual.dtype == target.dtype == torch.long
     for row, q in ((actual != target).any(-1) & valid).nonzero().tolist():
@@ -140,14 +148,15 @@ def route_errors(stage, observed, expected, mask, dtype, changes):
   errors = {
     f"{stage}.{field}": a.compare_tokens(f"{stage}.{field}", value, expected[field], mask, dtype)
     for field, value in observed.items()
-    if not field.endswith("_ids_1")
+    if not field.endswith(f"_ids_{layer}")
   }
   return {} if changes else errors
 
 
 def native_request(inputs, ends, *, warm=None):
   model, weights, ids, grid, pos, mask = inputs
-  block = model.model.layers[1].mlp
+  (layer,) = [i for i, kind in enumerate(model.config.mlp_layer_types) if kind == "sparse"]
+  block = model.model.layers[layer].mlp
   cache, history = (a.ObservedCache(model.config), {}) if warm is None else warm
   decisions, errors, changes, handoff = {}, {}, {}, {}
   start = history["indexer_0"].size(1) if history else 0
@@ -160,7 +169,7 @@ def native_request(inputs, ends, *, warm=None):
       expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], start, include_sdpa=True)
     with (
       indexed.observe_index(model) as (scores, columns),
-      native_route(stage, block, tokens, prefix[:, start:].bool()) as observed,
+      native_route(stage, block, tokens, prefix[:, start:].bool(), layer=layer) as observed,
     ):
       out = model(
         tokens,
@@ -194,7 +203,9 @@ def native_request(inputs, ends, *, warm=None):
         budget=model.config.index_topk,
       )
     )
-    errors.update(route_errors(stage, observed, expected, prefix, model.dtype, changes))
+    errors.update(
+      route_errors(stage, observed, expected, prefix, model.dtype, changes, layer=layer)
+    )
     history = {k: v.clone() for k, v in states.items()}
     if end == 8:
       handoff = history
@@ -220,7 +231,7 @@ def test_joint_native_faults(pinned_yarn, monkeypatch):
   inputs = routed_inputs(pinned_yarn, 800, torch.bfloat16, False)
   check = a.check_router
 
-  def damaged(stage, block, x, logits, calls, *, valid):
+  def damaged(stage, block, x, logits, calls, **kwargs):
     calls = deepcopy(calls)
     if fault == "missing":
       calls.pop()
@@ -234,7 +245,7 @@ def test_joint_native_faults(pinned_yarn, monkeypatch):
       block.gate.e_score_correction_bias = block.gate.e_score_correction_bias.bfloat16()
     else:
       calls[fault][1].fill_(0)
-    return check(stage, block, x, logits, calls, valid=valid)
+    return check(stage, block, x, logits, calls, **kwargs)
 
   with monkeypatch.context() as patch:
     patch.setattr(a, "check_router", damaged)
@@ -505,6 +516,72 @@ def test_joint_calibration(pinned_yarn, seed, dtype, cast):
   check_joint_errors(dtype, errors)
 
 
+def early_inputs(pinned, seed, dtype, parameters):
+  inputs = (
+    prepared_inputs(pinned, seed, dtype)
+    if parameters
+    else routed_inputs(pinned, seed, dtype, False)
+  )
+  # Reinitializing in a different order would also change the attention weights.
+  for model in inputs[:2]:
+    first, last = model.model.layers
+    first.mlp, last.mlp = last.mlp, first.mlp
+    model.config.mlp_layer_types = ["sparse", "dense"]
+  return inputs
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("seed", [789, 819, 854, 1020])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("parameters", [False, True])
+@torch.no_grad()
+def test_joint_early(pinned_yarn, seed, dtype, parameters):
+  inputs = early_inputs(pinned_yarn, seed, dtype, parameters)
+  expected = {}
+  if dtype == torch.bfloat16:
+    if seed == 854 and not parameters:
+      expected["expert", 0, 4] = ((4, 5, 6), (4, 6, 7))
+    if seed == 1020 and parameters:
+      expected["group", 1, 8] = ((0, 1), (1, 3))
+      expected["expert", 1, 8] = ((1, 4, 5), (4, 5, 11))
+  for ends in ((10,), CHUNKS):
+    if seed == 819:
+      with pytest.raises(ValueError, match="ambiguous index cutoff"):
+        native_request(inputs, ends)
+      continue
+    changes, errors, _ = native_request(inputs, ends)
+    assert changes == expected
+    if changes:
+      assert not errors
+    else:
+      assert len(errors) == 16 * len(ends)
+      for end in ends:
+        assert f"native.{end}.router_logits_0" in errors
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_early_faults(pinned_yarn, monkeypatch):
+  inputs = early_inputs(pinned_yarn, 1020, torch.bfloat16, True)
+  observe = a.observe_mixture
+
+  def broken(stack, block, tokens, observed, **kwargs):
+    observe(stack, block, tokens, observed, **kwargs)
+
+    def damage(*args):
+      if fault == "expert_ids_0":
+        observed[fault].zero_()
+      else:
+        del observed[fault]
+
+    stack.enter_context(block.register_forward_hook(damage))
+
+  monkeypatch.setattr(a, "observe_mixture", broken)
+  for fault in ("expert_ids_0", "routed_0"):
+    with pytest.raises(ValueError, match=f"native.10.*{fault}"):
+      native_request(inputs, (10,))
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 def test_joint_gate_inventory(pinned_yarn):
   cfg = pinned_yarn
@@ -728,10 +805,10 @@ def test_joint_policy_missing_after_change(pinned_yarn, monkeypatch):
   inputs = prepared_inputs(pinned_yarn, 1017, torch.bfloat16)
   compare = route_errors
 
-  def missing(stage, observed, *args):
+  def missing(stage, observed, *args, **kwargs):
     if stage == "native.10":
       del observed["routed_1"]
-    return compare(stage, observed, *args)
+    return compare(stage, observed, *args, **kwargs)
 
   monkeypatch.setitem(globals(), "route_errors", missing)
   with pytest.raises(ValueError, match="native.10.*routed_1"):

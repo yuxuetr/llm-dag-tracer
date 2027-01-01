@@ -33953,3 +33953,34 @@ and baseline replay results are from T1036.
 2. Sample independent seeds for the 2048-key path. Report eligibility
    for the whole prefix and the two boundary steps separately before
    proposing any precision limits. Preserve the current exclusions.
+
+### T1038 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_early or joint_native_faults or joint_policy_missing'`
+on both offline [T946 builds](#t946-results). Previously even a
+valid early gate failed because the observer looked for a gate
+on the dense second layer. All 17 new cases failed before the
+change. All 19 selected cases now pass with layer-specific names.
+The schedule must identify exactly one sparse layer in this fixture.
+Both a corrupted recorded expert set and a missing routed branch
+are rejected at layer zero.
+
+Swap the MLPs and set the schedule to `["sparse", "dense"]` in
+both models. Screen BF16 seeds 789–1028 in the locked build by
+comparing sorted emitted expert IDs at valid queries before and
+after rounding only the gate weight. Nine of 240 seeds differed.
+In both builds seed 819 has an ambiguous FP64 index cutoff and
+is excluded. Retain 789, 854 and 1020 for strict comparisons.
+For each seed compare BF16 and FP16, constructor and parameter
+cast, in a single forward and chunks ending at 3, 5, 8, 9, 10.
+
+| Seed | BF16 policy | Row, query | FP64 groups → observed | FP64 experts → observed |
+| --- | --- | --- | --- | --- |
+| 854 | Constructor | 0, 4 | Unchanged | 4,5,6 → 4,6,7 |
+| 1020 | Parameter cast | 1, 8 | 0,1 → 1,3 | 1,4,5 → 4,5,11 |
+
+Of 16 settings per build, four were excluded, ten matched and
+two differed. The two native paths agreed on the classification.
+Both live selections were valid for their actual logits. No key
+set differed in the twelve completed settings. These synthetic
+checks cover native execution only, with no new precision limit.

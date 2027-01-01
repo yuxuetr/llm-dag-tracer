@@ -519,41 +519,43 @@ def compare_tokens(
   if dtype == torch.float32:
     return compare(field, actual, target, dtype)
   # The router operates in FP32 on rounded inputs. Keep the input dtype for limits.
-  router = field.endswith((".router_logits_1", ".expert_weights_1"))
+  router = field.rsplit("_", 1)[0].endswith((".router_logits", ".expert_weights"))
   measure(field, actual, target, torch.float32 if router else dtype)
   return precision_error(actual, target, field)
 
 
-def observe_mixture(stack: ExitStack, block, tokens: Tensor, observed: dict[str, Tensor]):
+def observe_mixture(
+  stack: ExitStack, block, tokens: Tensor, observed: dict[str, Tensor], *, layer: int = 1
+):
   """Observe the one routed layer in the two-layer fixture."""
 
   def gate(module, args, result):
-    if "expert_ids_1" in observed:
+    if f"expert_ids_{layer}" in observed:
       raise NumericalConflict("duplicate router call")
     logits, weights, indices = result
     ids, order = indices.sort(dim=-1)
-    observed["router_logits_1"] = logits.unflatten(0, tokens.shape)
-    observed["expert_ids_1"] = ids.unflatten(0, tokens.shape)
-    observed["expert_weights_1"] = weights.gather(1, order).unflatten(0, tokens.shape)
+    observed[f"router_logits_{layer}"] = logits.unflatten(0, tokens.shape)
+    observed[f"expert_ids_{layer}"] = ids.unflatten(0, tokens.shape)
+    observed[f"expert_weights_{layer}"] = weights.gather(1, order).unflatten(0, tokens.shape)
 
   def dispatch(module, args):
     if "dispatch" in observed:
       raise NumericalConflict("duplicate expert dispatch")
-    if len(args) != 3 or "expert_ids_1" not in observed:
+    if len(args) != 3 or f"expert_ids_{layer}" not in observed:
       raise ValueError("missing router or dispatch inputs")
     _, indices, weights = args
     ids, order = indices.sort(dim=-1)
     for field, actual in (("ids", ids), ("weights", weights.gather(1, order))):
-      chosen = observed[f"expert_{field}_1"].flatten(0, 1)
+      chosen = observed[f"expert_{field}_{layer}"].flatten(0, 1)
       if actual.dtype != chosen.dtype or not torch.equal(actual, chosen):
         raise NumericalConflict(f"dispatch.{field}: inputs differ from router")
     observed["dispatch"] = ids
 
   def branch(module, args, y):
     if module is block.experts:
-      observed["routed_1"] = y.unflatten(0, tokens.shape)
+      observed[f"routed_{layer}"] = y.unflatten(0, tokens.shape)
     else:
-      field = "shared_1" if module is block.shared_experts else "moe_1"
+      field = f"shared_{layer}" if module is block.shared_experts else f"moe_{layer}"
       if field in observed:
         raise NumericalConflict(f"duplicate {field} call")
       observed[field] = y
@@ -715,7 +717,7 @@ def eager_prefix(
   return errors, cache_states(observed)
 
 
-def check_router(stage, block, x, logits, calls, *, valid):
+def check_router(stage, block, x, logits, calls, *, valid, layer=1):
   """Check the three live rankings before comparing any IDs with the FP64 path."""
   if len(calls) < 3:
     raise ValueError(f"{stage}: missing MoE topk")
@@ -728,7 +730,7 @@ def check_router(stage, block, x, logits, calls, *, valid):
 
   def check_picks(name, values, count, picks):
     target = ranked(values, count, f"{stage}.{name}", valid=valid)
-    role = f"{name}_ids_1"
+    role = f"{name}_ids_{layer}"
     if (
       picks.dtype != torch.long
       or picks.shape != target.shape
@@ -743,12 +745,12 @@ def check_router(stage, block, x, logits, calls, *, valid):
 
   cfg = block.config
   (grouped, leaders), (strength, winners), (candidates, chosen) = calls
-  exact("router_logits_1", logits, F.linear(x.float(), block.gate.weight.float()))
+  exact(f"router_logits_{layer}", logits, F.linear(x.float(), block.gate.weight.float()))
   scores = logits.sigmoid()
   # The constructor preserves FP32 bias even when the decoder inputs are BF16.
   choice = scores + block.gate.e_score_correction_bias
   groups = choice.unflatten(-1, (cfg.n_group, -1))
-  exact("group_inputs_1", grouped, groups)
+  exact(f"group_inputs_{layer}", grouped, groups)
   best = groups.sort(-1).values[..., -2:]
   if (
     leaders.dtype != torch.long
@@ -757,13 +759,13 @@ def check_router(stage, block, x, logits, calls, *, valid):
     or (leaders >= groups.size(-1)).any()
     or (leaders[..., 0] == leaders[..., 1]).any()
   ):
-    raise NumericalConflict(f"{stage}.group_leaders_1: invalid group ranks")
-  exact("group_leaders_1", grouped.gather(-1, leaders).sort(-1).values, best)
-  exact("group_scores_1", strength, best.sum(-1))
+    raise NumericalConflict(f"{stage}.group_leaders_{layer}: invalid group ranks")
+  exact(f"group_leaders_{layer}", grouped.gather(-1, leaders).sort(-1).values, best)
+  exact(f"group_scores_{layer}", strength, best.sum(-1))
   check_picks("group", strength, cfg.topk_group, winners)
   allowed = torch.zeros_like(strength, dtype=torch.bool).scatter_(1, winners, True)
   masked = groups.masked_fill(~allowed.unsqueeze(-1), -torch.inf)
-  exact("candidate_scores_1", candidates, masked.flatten(1))
+  exact(f"candidate_scores_{layer}", candidates, masked.flatten(1))
   check_picks("expert", candidates, cfg.num_experts_per_tok, chosen)
   # Preserve slot order through normalization, then align measurements by expert ID.
   weights = scores.gather(1, chosen)

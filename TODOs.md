@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P813–P817](#p813p817-design-and-acceptance) — **1/5 tasks complete** (T1064–T1068).
+[P813–P817](#p813p817-design-and-acceptance) — **2/5 tasks complete** (T1064–T1068).
 
 
 [P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
@@ -8267,9 +8267,9 @@ changes the observed operators or control outcomes.
 
 ## P814 — Isolate context propagation
 
-**Progress** — **0/1 engine tasks complete** (T1065). **P0**
+**Progress** — **1/1 engine tasks complete** (T1065). **P0**
 
-- [ ] **T1065** *(TODO)* T1064. Swap each context separately and both together in each direction. Check dispatch, projection inputs, all six states, scores, support and logits.
+- [x] **T1065** *(DONE)* T1064. Swap each context separately and both together in each direction. Check dispatch, projection inputs, all six states, scores, support and logits. — Both builds reproduced twelve swaps. The first context aligned FP16 state and scores. Both aligned every logit. [T1065](calibration/verification.md#t1065-results).
 
 ## P815 — Attribute eager rounding
 

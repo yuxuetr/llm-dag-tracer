@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P848–P852](#p848p852-design-and-acceptance) — **0/5 tasks complete** (T1099–T1103).
+
+
 [P843–P847](#p843p847-design-and-acceptance) — **5/5 tasks complete** (T1094–T1098).
 
 
@@ -8632,3 +8635,57 @@ alone excludes the sparse sum. Preserve public field grades.
 **Progress** — **1/1 engine tasks complete** (T1098). **P1**
 
 - [x] **T1098** *(DONE)* T1097. Reconcile complete test collections, Rust, pinned configurations, numerical archives and native fields. Measure remaining limitations and prioritize the next reproducible checks. — Each build passed 7,544 Python and 93 Rust tests. All replays matched. Reversing eleven local experts changed eager addition order with every down vector fixed. [T1098](calibration/verification.md#t1098-results).
+
+
+## P848–P852 design and acceptance
+
+The [T1098 probes](calibration/verification.md#priorities-after-t1098)
+show that one isolated expert misses eleven of the twelve
+routed occurrences on the chosen two rows. Reversing the bank
+can change eager sums even with identical down vectors. Two
+half-width projections can also change the shared output.
+That probe adds the shared output manually, leaving the
+official parent call unchecked at published widths.
+
+Use the existing offline V2 and Lite fixtures, FP16 and BF16,
+and the three official CPU implementations. Keep full router
+dimensions. Allocate only the eleven active experts, seeded
+by the original IDs. Check both token rows against independent
+FP64 calculations on the rounded inputs. Keep the native
+slot multipliers exact and separate changes to the order of
+addition from changes to its operands. For the parent, remap
+IDs only as the experts receive them. Recheck the gate on
+the actual two-row batch since its arithmetic can depend on
+batch shape. Test missing and corrupted observations as well
+as restored controls in both environments. No new protocol,
+checkpoint or public field promotion follows from these probes.
+
+## P848 — Verify twelve routed occurrences
+
+**Progress** — **0/1 engine tasks complete** (T1099). **P0**
+
+- [ ] **T1099** *(TODO)* T1098. Bind all twelve live slots to eleven original IDs, their FP32 weights and published-width synthetic matrices. Check each down vector and routed sum. Reject missing slots, bad inverse mappings and misplaced weights.
+
+## P849 — Verify reversed local expert numbering
+
+**Progress** — **0/1 engine tasks complete** (T1100). **P0**
+
+- [ ] **T1100** *(TODO)* T1099. Reverse the expert bank and local IDs together. Match slot products and every eager update in both orders. Replay reductions on fixed vectors and reject a reversal without the matching matrices.
+
+## P850 — Isolate shared down projection rounding
+
+**Progress** — **0/1 engine tasks complete** (T1101). **P0**
+
+- [ ] **T1101** *(TODO)* T1100. Hold the observed activation fixed. Compare full and split FP64 products, one final cast, rounded partials and native split projections. Use controls that distinguish arithmetic from lost or swapped slices.
+
+## P851 — Rejoin the official MoE parent
+
+**Progress** — **0/1 engine tasks complete** (T1102). **P1**
+
+- [ ] **T1102** *(TODO)* T1101. Run the official parent with the original gate, compact active bank and published shared width. Bind both operands and output to the two-row call. Detect missing dispatch, changed normalization and omitted shared output.
+
+## P852 — Reconcile coverage and prioritize remaining gaps
+
+**Progress** — **0/1 engine tasks complete** (T1103). **P1**
+
+- [ ] **T1103** *(TODO)* T1102. Reconcile both Python collections, Rust, archived numerical profiles, pinned configurations and native fields. Record limitations and rank the next checks from measured results.

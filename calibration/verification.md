@@ -34852,3 +34852,24 @@ Both dtypes omitted 1586. Adding 1e-4 to the last score left the
 selected set unchanged and failed the reduction check. A shifted
 key read, missing reduction, permuted coefficients and changed
 head term were also rejected.
+
+### T1060 results
+
+Use the T1059 command with `-k joint_live_projections`. Both
+builds passed the two casts. Keep a distinct model and a checked
+prefix per MLP order. Record all three original linear inputs
+in the second indexer even on forced runs. Substitute only the
+requested inputs before projection. Check all six states against
+the receiving control, each selected column and the nonzero
+probabilities on all four attention heads.
+
+Each build checked 32 replays (two casts × two directions ×
+eight input combinations) plus four untouched controls. In
+query/weight order unchanged, query only, weights only, both,
+the omitted columns were 1586, 1586, 1586, 1963 with the final
+MoE and 1963, 1423, 1586, 1423 with the early MoE. Each nonempty
+query/weight substitution changed all 2,049 scores with the
+current key held fixed. In all 16 pairs changing the current
+key alone changed exactly the final score and compact key,
+preserving the eviction. Shifted support and duplicate columns
+failed independently. These are forced synthetic paths.

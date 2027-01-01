@@ -1870,7 +1870,7 @@ def test_joint_eviction_heads(pinned_yarn, monkeypatch):
 class LiveIndex(TorchFunctionMode):
   """Observe the last V3.2 query at the projection and FP32 scoring boundaries."""
 
-  def __init__(self, model):
+  def __init__(self, model, replacement=None):
     super().__init__()
     index = model.model.layers[1].self_attn.indexer
     self.index = index
@@ -1880,6 +1880,8 @@ class LiveIndex(TorchFunctionMode):
       "w": getattr(index, "selector", index).weights_proj,
       "k": index.wk,
     }
+    self.replacement = replacement or {}
+    self.original = {}
     self.inputs = {}
     self.dots = []
     self.reductions = []
@@ -1889,6 +1891,8 @@ class LiveIndex(TorchFunctionMode):
       for role, layer in self.layers.items():
         if args[1] is layer.weight:
           assert role not in self.inputs
+          self.original[role] = args[0].clone()
+          args = (self.replacement.get(role, args[0]), *args[1:])
           self.inputs[role] = args[0].clone()
     if func is torch.einsum and args[0] == "bqhd,bkd->bqhk":
       self.dots.append((args[1].clone(), args[2].clone()))
@@ -1956,11 +1960,11 @@ def live_index_prefix(model):
   return cache
 
 
-def live_index_step(model, cache):
+def live_index_step(model, cache, replacement=None):
   ids, pos, mask = indexed.released_tokens(789)
   history = indexed.read_states(cache)
   work = deepcopy(cache)
-  with indexed.observe_index(model) as (scores, columns), LiveIndex(model) as trace:
+  with indexed.observe_index(model) as (scores, columns), LiveIndex(model, replacement) as trace:
     out = model(
       ids[:, -1:],
       cache=work,
@@ -2005,6 +2009,74 @@ def test_joint_live_heads(pinned_yarn, dtype):
   heads[..., 0, -1] += 1e-3
   with pytest.raises(a.NumericalConflict, match="head terms"):
     trace.check(scores, keys)
+
+
+def check_live_eviction(run, dropped):
+  trace, scores, states, columns, support = run
+  trace.check(scores, states["indexer_1"])
+  visible = torch.arange(2049)[None, None] != dropped
+  check_eviction_scores(scores.double(), visible, dropped)
+  indexed.check_columns("live", columns, visible, 2048)
+  if support.dtype != torch.bool or not torch.equal(
+    support, visible[:, None].expand(-1, 4, -1, -1)
+  ):
+    raise a.NumericalConflict("live support")
+
+
+def live_index_pair(pinned, dtype):
+  _, final, weights, _ = released_decoder(pinned, dtype, "parameters")
+  early = deepcopy(final)
+  move_mixture_first(early, weights)
+  pair = []
+  for model, dropped in ((final, 1586), (early, 1963)):
+    cache = live_index_prefix(model)
+    run = live_index_step(model, cache)
+    check_live_eviction(run, dropped)
+    pair.append((model, cache, run))
+  return pair
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_live_projections(pinned_yarn, dtype):
+  final, early = live_index_pair(pinned_yarn, dtype)
+  for receiver, donor, evictions in (
+    (final, early, (1586, 1586, 1586, 1963)),
+    (early, final, (1963, 1423, 1586, 1423)),
+  ):
+    model, cache, baseline = receiver
+    other = donor[2]
+    original = baseline[0].inputs
+    for roles, dropped in zip(("", "q", "w", "qw"), evictions, strict=True):
+      replacement = {name: other[0].inputs[name] for name in roles}
+      unchanged_key = None
+      for current in (False, True):
+        if current:
+          replacement["k"] = other[0].inputs["k"]
+        run = live_index_step(model, cache, replacement)
+        check_live_eviction(run, dropped)
+        trace, scores, states, _, _ = run
+        for name, value in original.items():
+          assert torch.equal(trace.original[name], value)
+          assert torch.equal(trace.inputs[name], replacement.get(name, value))
+          assert torch.equal(trace.inputs[name], value) == (name not in replacement)
+        for name, before in baseline[2].items():
+          expected = before.clone()
+          if name == "indexer_1" and current:
+            expected[:, -1] = other[2][name][:, -1]
+          torch.testing.assert_close(states[name], expected, rtol=0, atol=0)
+        if not current:
+          assert (scores != baseline[1]).sum() == (2049 if roles else 0)
+          unchanged_key = scores
+        else:
+          assert unchanged_key is not None
+          assert (scores != unchanged_key).nonzero().tolist() == [[0, 0, 2048]]
+  trace, scores, states, columns, support = early[2]
+  with pytest.raises(a.NumericalConflict, match="support"):
+    check_live_eviction((trace, scores, states, columns, support.roll(1, -1)), 1963)
+  with pytest.raises(a.NumericalConflict, match="columns"):
+    check_live_eviction((trace, scores, states, columns * 0, support), 1963)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

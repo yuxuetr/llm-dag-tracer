@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P843–P847](#p843p847-design-and-acceptance) — **3/5 tasks complete** (T1094–T1098).
+[P843–P847](#p843p847-design-and-acceptance) — **4/5 tasks complete** (T1094–T1098).
 
 
 [P838–P842](#p838p842-design-and-acceptance) — **5/5 tasks complete** (T1089–T1093).
@@ -8623,9 +8623,9 @@ alone excludes the sparse sum. Preserve public field grades.
 
 ## P846 — Check both shared widths
 
-**Progress** — **0/1 engine tasks complete** (T1097). **P1**
+**Progress** — **1/1 engine tasks complete** (T1097). **P1**
 
-- [ ] **T1097** *(TODO)* T1096. Confirm the official shared MLP uses twice the published width. Check each half against an independent FP64 contribution on the repeated inputs, including a missing half and a swapped down slice.
+- [x] **T1097** *(DONE)* T1096. Confirm the official shared MLP uses twice the published width. Check each half against an independent FP64 contribution on the repeated inputs, including a missing half and a swapped down slice. — Both builds passed 42 expert tests. V2 and Lite shared MLPs matched both FP64 halves and rejected missing or swapped slices. [T1097](calibration/verification.md#t1097-results).
 
 ## P847 — Reconcile verification coverage
 

@@ -267,9 +267,9 @@ def test_sparse_prefix(pinned_yarn, budget, seed, monkeypatch):
 class IndexAttention(a.ExportAttention):
   """Observe compact keys at the two supported V3.2 scoring operators."""
 
-  def __init__(self, *, routed=False):
+  def __init__(self, *, routed_layer=None):
     super().__init__()
-    self.mixture = a.ExportMixture() if routed else None
+    self.mixture = a.ExportMixture(layer=routed_layer) if routed_layer is not None else None
     self.keys = []
     self.scores = []
     self.ranks = []
@@ -281,8 +281,8 @@ class IndexAttention(a.ExportAttention):
       self.keys.append(args[1].squeeze(1).transpose(-1, -2).clone())
     if func is aten.einsum.default and args[0] == "bqhd,bkd->bqhk" and not a.is_fake(out):
       self.keys.append(args[1][1].clone())
-    # In this two-layer schedule the only MoE follows the second SDPA.
-    if self.mixture is not None and len(self.calls) == 2:
+    # The next layer reads its compact keys before ranking. Its topk belongs to the indexer.
+    if self.mixture is not None and len(self.calls) == len(self.keys) == self.mixture.layer + 1:
       self.mixture.observe(func, args, out)
     elif func is aten.topk.default and not a.is_fake(args[0]):
       self.scores.append(args[0].clone())
@@ -332,7 +332,7 @@ class IndexAttention(a.ExportAttention):
       for row, length in enumerate(mask[:, :-1].sum(1).tolist()):
         if not torch.equal(read[row, :length], history[name][row, :length]):
           raise NumericalConflict(f"{stage}.{name}: changed compact history")
-    if "expert_ids_1" in expected:
+    if "expert_ids_0" in expected or "expert_ids_1" in expected:
       if self.mixture is None or block is None:
         raise ValueError(f"{stage}: missing expert dispatch")
       self.mixture.errors(stage, block, expected, mask, torch.float32)
@@ -350,7 +350,8 @@ def replay_indexed(case, model, stage, tokens, positions, prefix, grid, history)
     "position_ids": positions,
     **{f"past_{k}": v for k, v in history.items()},
   }
-  with IndexAttention(routed=case in a.ROUTED_INDEX) as attention:
+  layer = model.config.mlp_layer_types.index("sparse") if case in a.ROUTED_INDEX else None
+  with IndexAttention(routed_layer=layer) as attention:
     outputs = a.replay_program(prepared, inputs, stage, 128)
   results = dict(zip(prepared.output_names, outputs, strict=True))
   assert len(results) == len(outputs) == 7

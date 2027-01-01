@@ -34180,3 +34180,22 @@ the declared order, change a meta weight dtype, truncate a
 correction buffer, remove a rotary buffer and round a correction
 after assignment. All five changes must fail for both schedules.
 The neighboring final-layer cases include three and 2048 keys.
+
+### T1044 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py tests/test_indexed_numerics.py -k 'joint_early_dispatch or joint_export_constructor or sparse_routed_export or joint_export_after_change'`.
+Both builds initially counted five index selections and no
+router rankings for seed 789. The first SDPA is followed by
+three MoE rankings before the second index read. Observe the
+routed block after its SDPA while the number of compact key
+reads still equals the number of attention calls. Use the
+validated schedule for the layer and all diagnostic names.
+
+Five cases passed per build. For the early BF16 step, require
+27 measurements and six outputs carried forward. Remove and
+duplicate each of nine types of observation, then change the
+second index ranks, winning groups, expert IDs, each batched
+product input, sum and residual operand separately. The live
+checks rejected all 25 faults. The original records reproduced
+the original errors. The final-layer controls retain their
+original labels and checks.

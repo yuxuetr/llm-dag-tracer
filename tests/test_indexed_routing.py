@@ -293,6 +293,55 @@ def test_joint_export_constructor(pinned_yarn):
   assert check()["export.9.expert_ids_1"] == 0
 
 
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_early_dispatch(pinned_yarn, monkeypatch):
+  inputs = early_inputs(pinned_yarn, 789, torch.bfloat16, False)
+  model, weights, ids, grid, pos, mask = inputs
+  _, _, history = native_request(inputs, CHUNKS[:3])
+  prefix = mask[:, :9].contiguous()
+  indexed.use_rounded_phases(monkeypatch, grid)
+  expected = a.reference(weights, ids[:, :9], prefix, pos[:, :9], 8, include_sdpa=True)
+  trace, results = indexed.replay_indexed(
+    EARLY_CASE, model, "export.9", ids[:, 8:9], pos[:, 8:9], prefix, grid, history
+  )
+  assert len(trace.scores) == len(trace.ranks) == 2
+  assert trace.mixture is not None
+  router = trace.mixture.calls
+  check = partial(
+    joint_export_step, "export.9", model, trace, results, history, expected, prefix, {}, {}
+  )
+  errors, states = check()
+  assert "export.9.selected_0" in errors and len(errors) == 27 and len(states) == 6
+  for name, records in router.items():
+    last = records.pop()
+    with pytest.raises(ValueError, match=f"missing MoE {name}"):
+      check()
+    records.extend((last, last))
+    with pytest.raises(a.NumericalConflict, match=f"extra MoE {name}"):
+      check()
+    records.pop()
+  for tensor, reason in (
+    (trace.ranks[1], "index_scores_1.columns"),
+    (router["topk"][1][1], "group_ids_0"),
+    (router["topk"][2][1], "expert_ids_0"),
+    (router["bmm"][0][1], "gate_up_proj.input"),
+    (router["bmm"][1][1], "down_proj.input"),
+    (router["reduce"][0][1], "sum_0"),
+  ):
+    original = tensor.clone()
+    tensor.zero_()
+    with pytest.raises(a.NumericalConflict, match=reason):
+      check()
+    tensor.copy_(original)
+  residual, combined, out = router["add"][1]
+  router["add"][1] = (residual, torch.zeros_like(combined), out)
+  with pytest.raises(a.NumericalConflict, match="residual_0"):
+    check()
+  router["add"][1] = (residual, combined, out)
+  assert check()[0] == errors
+
+
 def joint_export_step(stage, model, trace, results, history, expected, prefix, decisions, changes):
   errors, states = indexed.export_precision_step(
     stage,
@@ -307,8 +356,11 @@ def joint_export_step(stage, model, trace, results, history, expected, prefix, d
   )
   if trace.mixture is None:
     raise ValueError(f"{stage}: missing expert dispatch")
-  observed = trace.mixture.dispatch(stage, model.model.layers[1].mlp, expected, prefix, model.dtype)
-  errors.update(route_errors(stage, observed, expected, prefix, model.dtype, changes))
+  layer = trace.mixture.layer
+  observed = trace.mixture.dispatch(
+    stage, model.model.layers[layer].mlp, expected, prefix, model.dtype
+  )
+  errors.update(route_errors(stage, observed, expected, prefix, model.dtype, changes, layer=layer))
   return errors, states
 
 

@@ -798,8 +798,9 @@ class ExportMixture(TorchFunctionMode):
     ("add", 1),
   )
 
-  def __init__(self):
+  def __init__(self, *, layer=1):
     super().__init__()
+    self.layer = layer
     self.calls = {name: [] for name, _ in self.counts}
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
@@ -841,6 +842,7 @@ class ExportMixture(TorchFunctionMode):
         self.calls["add"].append((args[0], args[1], result))
 
   def dispatch(self, stage, block, expected, mask, dtype):
+    layer = self.layer
     for name, count in self.counts:
       # The full decoder consumes the combined branch in a second residual add.
       if name == "add" and "logits" in expected:
@@ -855,17 +857,17 @@ class ExportMixture(TorchFunctionMode):
         raise NumericalConflict(f"{stage}.{role}: misaligned expert dispatch")
 
     x, logits = self.calls["projection"][0]
-    exact("router_logits_1", self.calls["router"][0], logits)
-    batch, length, k = expected["expert_ids_1"].shape
+    exact(f"router_logits_{layer}", self.calls["router"][0], logits)
+    batch, length, k = expected[f"expert_ids_{layer}"].shape
     valid = mask[:, -length:].bool()
     if valid.shape != (batch, length):
       raise ValueError(f"{stage}: invalid query mask")
     group_ids, chosen, weights = check_router(
-      stage, block, x, logits, self.calls["topk"], valid=valid.flatten()
+      stage, block, x, logits, self.calls["topk"], valid=valid.flatten(), layer=layer
     )
     tokens = batch * length
     if chosen.shape != (tokens, k) or logits.shape != (tokens, block.config.n_routed_experts):
-      raise NumericalConflict(f"{stage}.router_logits_1: wrong routing geometry")
+      raise NumericalConflict(f"{stage}.router_logits_{layer}: wrong routing geometry")
     ids, order = chosen.sort(-1)
     for i, name in enumerate(("gate_up_proj", "down_proj")):
       indices = self.calls["index"][i]
@@ -882,39 +884,44 @@ class ExportMixture(TorchFunctionMode):
     gate, up = packed.squeeze(-1).chunk(2, -1)
     exact("down_proj.input", activated, (F.silu(gate) * up).unsqueeze(-1))
     projected, scales = self.calls["scale"][0]
-    exact("selected_1", projected, down.squeeze(-1).unflatten(0, (tokens, k)))
-    exact("expert_weights_1", scales, weights.unsqueeze(-1))
+    exact(f"selected_{layer}", projected, down.squeeze(-1).unflatten(0, (tokens, k)))
+    exact(f"expert_weights_{layer}", scales, weights.unsqueeze(-1))
     weighted, reduced = self.calls["reduce"][0]
-    exact("weighted_1", weighted, projected * scales)
-    exact("sum_1", reduced, weighted.sum(1))
+    exact(f"weighted_{layer}", weighted, projected * scales)
+    exact(f"sum_{layer}", reduced, weighted.sum(1))
     routed, shared, combined = self.calls["add"][0]
-    exact("routed_1", routed, reduced.to(dtype).unflatten(0, (batch, length)))
-    exact("shared_1", shared, self.calls["shared"][-1])
-    exact("moe_1", combined, routed + shared)
+    exact(f"routed_{layer}", routed, reduced.to(dtype).unflatten(0, (batch, length)))
+    exact(f"shared_{layer}", shared, self.calls["shared"][-1])
+    exact(f"moe_{layer}", combined, routed + shared)
     if "logits" in expected:
-      exact("residual_1", self.calls["add"][1][1], combined)
+      exact(f"residual_{layer}", self.calls["add"][1][1], combined)
     selected = projected.gather(1, order.unsqueeze(-1).expand_as(projected))
     observed = {
-      "group_ids_1": group_ids,
-      "expert_ids_1": ids,
-      "router_logits_1": logits,
-      "expert_weights_1": scales.squeeze(-1).gather(1, order),
-      "selected_1": selected.flatten(1),
-      "routed_1": routed.flatten(0, 1),
-      "shared_1": shared.flatten(0, 1),
-      "moe_1": combined.flatten(0, 1),
+      f"group_ids_{layer}": group_ids,
+      f"expert_ids_{layer}": ids,
+      f"router_logits_{layer}": logits,
+      f"expert_weights_{layer}": scales.squeeze(-1).gather(1, order),
+      f"selected_{layer}": selected.flatten(1),
+      f"routed_{layer}": routed.flatten(0, 1),
+      f"shared_{layer}": shared.flatten(0, 1),
+      f"moe_{layer}": combined.flatten(0, 1),
     }
     return {k: v.unflatten(0, (batch, length)) for k, v in observed.items()}
 
   def errors(self, stage, block, expected, mask, dtype) -> dict:
+    layer = self.layer
     observed = self.dispatch(stage, block, expected, mask, dtype)
     compare_tokens(
-      f"{stage}.group_ids_1", observed["group_ids_1"], expected["group_ids_1"], mask, dtype
+      f"{stage}.group_ids_{layer}",
+      observed[f"group_ids_{layer}"],
+      expected[f"group_ids_{layer}"],
+      mask,
+      dtype,
     )
     return {
       f"{stage}.{name}": compare_tokens(f"{stage}.{name}", actual, expected[name], mask, dtype)
       for name, actual in observed.items()
-      if name != "group_ids_1"
+      if name != f"group_ids_{layer}"
     }
 
 

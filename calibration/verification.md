@@ -37340,3 +37340,34 @@ eager in each row.
 
 These are BF16 synthetic operands. The check excludes the
 other 247 experts per row, released FP8 data and model logits.
+
+### T1115 results
+
+Run the T1114 command with
+`-k 'v3_expert_wide_parent or v3_expert_bank_identity'`.
+On the reduced V3.2 block, replace inactive ID 255 by 254.
+All eight selected IDs still resolve. Both builds previously
+accepted this table in BF16 and FP16. Validate the length,
+type, range and strict ordering of the original IDs before
+the lookup. Removing the idle tail must also fail. Restore
+the original bank and require identical dispatch and output.
+
+For each T1114 token run the full gate again on the single
+row with the FP32 and BF16 correction buffers. Compare the
+selected sets with the 256-row call. Match by ID before
+replaying its FP32 factors. Use the single-row gate for the
+official parent and check all consumed multipliers, the
+compact bank's grouped offsets or eager updates, routed
+output, shared output and final addition. For the replay,
+hold the live slot order and projections fixed. Apply the
+aligned batch factors, verifying the exact sum for each
+kernel separately. Remove a selected expert, rotate local
+IDs, or rotate just the dispatched weights or IDs to verify
+each check fails at the corresponding boundary.
+
+The three kernels and two buffer precisions give 18 valid
+single-token parent calls per build. The 18 × 8 × 7,168 =
+1,032,192 dispatched down elements matched the isolated
+projections from the same kernel in both builds. Each
+buffer replacement changed the parent. Neither slot order nor the
+number of rounded channel differences is prescribed.

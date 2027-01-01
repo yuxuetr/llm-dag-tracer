@@ -976,12 +976,22 @@ def test_v2_expert_shared_rounding(router_config, dtype):
 def capture_parent(block, rows, active):
   gate, dispatch, sparse, shared = [], [], [], []
 
-  def rebase(_, args):
+  def rebase(experts, args):
     x, ids, weights = args
     dispatch.append(args)
     if active is None:
       return
-    # Keep the original softmax denominator and all candidate groups.
+    # Search and eager accumulation require strictly increasing original IDs,
+    # including idle rows that this invocation would never look up.
+    if (
+      active.shape != (experts.num_experts,)
+      or active.dtype != ids.dtype
+      or not (active[1:] > active[:-1]).all()
+      or active[0] < 0
+      or active[-1] >= block.config.n_routed_experts
+    ):
+      raise ValueError("invalid expert bank IDs")
+    # Keep the full gate's normalization and candidate groups.
     local = torch.searchsorted(active, ids)
     assert (local < active.numel()).all() and torch.equal(active[local], ids), "inactive expert"
     return x, local, weights
@@ -1535,3 +1545,66 @@ def test_v3_expert_wide_projections(v3_wide):
   torch.testing.assert_close(
     shared.double(), shared64, rtol=0, atol=4 * torch.finfo(row.dtype).eps, msg="shared projection"
   )
+
+
+@torch.no_grad()
+def test_v3_expert_bank_identity(v3_block):
+  x, (gate, _), _ = routing.bias_pair(v3_block.config, 792, v3_block.experts.down_proj.dtype)
+  v3_block.gate = gate
+  v3_block.config._experts_implementation = "batched_mm"
+  row = x[83:84]
+  active = torch.arange(256)
+  baseline = capture_parent(v3_block, row, active)
+  # Neither of the last two experts is selected. Every live ID still maps correctly.
+  assert baseline[0][0][1].max() < 254
+  duplicate = active.clone()
+  duplicate[-1] = duplicate[-2]
+  for wrong in (duplicate, active[:-1]):
+    with pytest.raises(ValueError, match="expert bank"):
+      capture_parent(v3_block, row, wrong)
+  torch.testing.assert_close(capture_parent(v3_block, row, active), baseline, rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_v3_expert_wide_parent(v3_wide):
+  parent, row, active, selections, ideal, isolated, shared64 = v3_wide
+  shared = parent.shared_experts(row)
+  outputs = {}
+  for gate, batch_weights, batch_ids in selections:
+    parent.gate = gate
+    _, factors, ids = gate(row)
+    assert torch.equal(ids.sort(1).values, batch_ids.sort(1).values)
+    target = torch.stack([ideal[i] for i in ids[0].tolist()])[None]
+    local = torch.searchsorted(active, ids)
+    expected = (target * factors.double().unsqueeze(-1)).sum(1), shared64
+    # Exclude one selected ID without changing the number or order of bank rows.
+    missing = active.clone()
+    assert active[-1] in ids
+    missing[-1] += 1
+    with pytest.raises(AssertionError, match="inactive expert"):
+      capture_parent(parent, row, missing)
+    with pytest.raises(AssertionError, match="original IDs"):
+      check_active(parent.experts, row, ids, factors, active, local.roll(1, 1), target)
+
+    for mode, products in isolated.items():
+      parent.experts.config._experts_implementation = mode
+      down, routed = check_active(parent.experts, row, ids, factors, active, local, target)
+      exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+      exact(down, products[local], msg="isolated projections")
+      dispatch, observed = capture_parent(parent, row, active)
+      check = partial(check_parent, row, ids, factors, routed, shared, expected)
+      check(dispatch, observed)
+      with pytest.raises(AssertionError, match="dispatch weights"):
+        check([(row, ids, factors.roll(1, 1))], observed)
+      with pytest.raises(AssertionError, match="dispatch IDs"):
+        check([(row, ids.roll(1, 1), factors)], observed)
+      # Replay the 256-row multipliers only after restoring the live slot order.
+      batch = products[torch.searchsorted(active, batch_ids)]
+      weights, aligned = align_slots(batch_ids, ids, batch_weights, batch)
+      exact(aligned, down, msg="batch projections")
+      replay = parent.experts(row, local, weights)
+      check_v3_sum(mode, ids, weights, down, target, replay)
+      output = observed[-1]
+      if mode in outputs:
+        assert not torch.equal(outputs[mode], output)
+      outputs[mode] = output

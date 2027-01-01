@@ -770,3 +770,120 @@ def test_full_router_widened_matrix(router_config, dtype):
     output = gate(x)
   check_live(router_config, gate, x, trace.calls, output)
   torch.testing.assert_close(widened(x), output, rtol=0, atol=0)
+
+
+def bias_pair(cfg, seed: int, dtype):
+  x, weight, bias = operands(seed)
+  x = x.to(dtype)
+  gate = make_gate(cfg, weight.to(dtype), bias)
+  cast = deepcopy(gate).to(dtype)
+  torch.testing.assert_close(cast.weight, gate.weight, rtol=0, atol=0)
+  torch.testing.assert_close(cast.e_score_correction_bias, bias.to(dtype), rtol=0, atol=0)
+  assert not torch.equal(cast.e_score_correction_bias.float(), bias)
+
+  def run(module):
+    with Rankings() as trace:
+      output = module(x)
+    live = check_live(cfg, module, x, trace.calls, output)
+    ideal = reference(x, module.weight, module.e_score_correction_bias)
+    assert changed(ideal, live) == ([], [])
+    return live.groups, output
+
+  groups, before = run(gate)
+  other, after = run(cast)
+  assert torch.equal(groups, other)
+  return x, (gate, before), (cast, after)
+
+
+def check_normalization(before, after):
+  logits, _, ids = before
+  torch.testing.assert_close(after[0], logits, rtol=0, atol=0, msg="fixed logits")
+  scores = logits.sigmoid()
+  ordered = ids.sort(1).values
+  common = scores.gather(1, ordered).sum(1, keepdim=True)
+
+  def aligned(selection):
+    _, factors, picks = selection
+    if picks.shape != factors.shape or picks.shape != (len(scores), 8):
+      raise ValueError("missing slots")
+    values = scores.gather(1, picks)
+    denom = values.sum(1, keepdim=True)
+    torch.testing.assert_close(
+      factors, values / denom * 2.5, rtol=0, atol=0, msg="normalized factors"
+    )
+    order = picks.argsort(1)
+    shared = (values / common * 2.5).gather(1, order)
+    return denom.squeeze(1), factors.gather(1, order), shared
+
+  left, weights, canonical = aligned(before)
+  right, other, control = aligned(after)
+  picks = after[2]
+  stable = (ordered == picks.sort(1).values).all(1)
+  reordered = stable & (ids != picks).any(1)
+  different = stable & (weights != other).any(1)
+  assert torch.equal(canonical[stable], control[stable])
+  assert torch.equal(different, stable & (left != right))
+  return stable, reordered, different
+
+
+def input_only_margin(logits, bias, row: int, last: int, out: int) -> float:
+  choice = logits[row].sigmoid() + bias
+  strength = choice.view(8, 32).sort(-1).values[:, -2:].sum(-1)
+  groups = a.ranked(strength, 4, "input group")
+  eligible = torch.isin(torch.arange(256) // 32, groups)
+  values, order = choice.masked_fill(~eligible, -torch.inf).sort(descending=True)
+  assert set(order[7:9].tolist()) == {last, out}
+  return (values[7] - values[8]).item()
+
+
+@pytest.mark.parametrize("seed", range(791, 797))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_full_router_bias_rounding(router_config, seed, dtype):
+  _, (_, before), (_, after) = bias_pair(router_config, seed, dtype)
+  stable, reordered, different = check_normalization(before, after)
+  changed_ids = {792: [83, 199], 794: [120]} if dtype == torch.bfloat16 else {}
+  assert (~stable).nonzero().flatten().tolist() == changed_ids.get(seed, [])
+  assert not (different & ~reordered).any()
+
+
+def test_full_router_bias_alignment(router_config):
+  _, (_, before), _ = bias_pair(router_config, 791, torch.bfloat16)
+  logits, _, ids = before
+  # Force a permutation even on a backend that returns identical slot orders.
+  picks = ids.roll(1, 1)
+  selected = logits.sigmoid().gather(1, picks)
+  factors = selected / selected.sum(1, keepdim=True) * 2.5
+  after = logits, factors, picks
+  stable, reordered, _ = check_normalization(before, after)
+  assert stable.all() and reordered.all()
+  with pytest.raises(AssertionError, match="normalized factors"):
+    check_normalization(before, (logits, factors.roll(1, 1), picks))
+  with pytest.raises(ValueError, match="missing slots"):
+    check_normalization(before, (logits, factors[:, :-1], picks[:, :-1]))
+  check_normalization(before, after)
+
+
+@pytest.mark.parametrize("seed,row,last,out", [(792, 42, 202, 228), (794, 172, 22, 230)])
+def test_full_router_input_only_cutoffs(router_config, seed, row, last, out):
+  x, weight, bias = operands(seed)
+  original = reference(x, weight, bias)
+  assert expert_boundary(original, bias, row, last, out) > 1e-6
+  inputs = x.half()
+  gate = make_gate(router_config, weight, bias)
+  with Rankings() as trace:
+    output = gate(inputs)
+  rounded = inputs.double() @ weight.double().T
+  # Check which stage crosses the cutoff. The two competing IDs may swap.
+  gap = input_only_margin(rounded, bias, row, last, out)
+  assert gap == pytest.approx(4.502928057e-7 if seed == 792 else 1.605398605e-6, abs=1e-13)
+  if gap <= 1e-6:
+    with pytest.raises(ValueError, match=rf"reference expert cutoff at \[{row}\]"):
+      reference(inputs, weight, bias)
+  else:
+    reference(inputs, weight, bias)
+  live_gap = input_only_margin(output[0], bias, row, last, out)
+  if live_gap <= 1e-6:
+    with pytest.raises(ValueError, match=rf"deepseek_v32\.expert cutoff at \[{row}\]"):
+      check_live(router_config, gate, inputs, trace.calls, output)
+  else:
+    check_live(router_config, gate, inputs, trace.calls, output)

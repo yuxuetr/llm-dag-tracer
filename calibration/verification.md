@@ -37040,3 +37040,42 @@ the headers passed. On V3.2 seed 791, widening an already
 rounded BF16 or FP16 matrix before the call preserved logits,
 IDs and factors exactly on 256 synthetic rows each. No
 checkpoint values were loaded.
+
+### T1110 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py -k 'bias_rounding or bias_alignment or input_only_cutoffs'`.
+Both builds passed 15 tests. With seeds 791–796, the FP64
+rankings on each pair of operands agreed with the observed
+groups and expert sets. Casting the correction buffer alone
+preserved every group. Of 1,536 rows per dtype, BF16 changed
+two expert sets at seed 792 (83, 199) and one at 794 (120).
+FP16 preserved all sets.
+
+Rechecking the T1108 counts locally gave 35 BF16 and four
+FP16 permutations. Nine and one respectively changed the FP32
+denominator and aligned factors. The maximum factor change
+was 5.960464477539063e-8. Computing a common denominator in
+ascending ID order restored equality on every stable set.
+Unsorted top-k order can vary. A separate forced rotation
+checks ID alignment, missing slots and a shifted factor even
+when the original slots happen to agree.
+
+#### Input-only FP16 control
+
+Keep the original FP32 matrix and buffer. The table gives
+the eighth minus ninth eligible score in the original FP64
+reference, the FP64 reference with FP16 inputs and the live
+FP32 calculation on those inputs. The listed IDs are in
+original rank order. All group boundaries cleared 1e-6.
+
+| Seed | Row | IDs | Original | Input rounded | Live |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 792 | 42 | 202, 228 | 6.36124e-5 | 4.50293e-7 | 2.38419e-7 |
+| 794 | 172 | 22, 230 | 2.35887e-6 | 1.60540e-6 | 8.34465e-7 |
+
+Both builds rejected both live rows on this CPU. At 792
+the rounded reference also rejected the row and the two
+IDs reversed. At 794 only the live margin fell below the
+threshold. Check the actual margin on each host because
+the dot product can accumulate differently. Neither case
+contributes to the bias-only counts above.

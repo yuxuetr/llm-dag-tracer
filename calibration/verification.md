@@ -35774,3 +35774,114 @@ a row's slot weights also failed the paired checks. Export
 here means replay of an uncompiled PyTorch graph on CPU.
 It cannot establish top-k kernel arithmetic or inference
 accuracy with released weights.
+
+### T1083 results
+
+Repeat the [T1078 offline checks](#t1078-results) with
+Python 3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and either
+Transformers 5.26.0 or 5.28.0.dev0 at clean revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+In each build, 7,453 distinct passing Python IDs exactly
+matched the fresh collection with generation enabled.
+The sandbox-skipped two-rank Gloo test passed separately on
+loopback. The same 18 reviewed warnings remained, 17 tensor
+assignments during export and one legacy weight normalization.
+Both offline Rust CLI runs passed 93 tests, with the existing
+macOS SDK diagnostics. Pyright passed on src and tests in
+each build. Ruff lint and format passed on 126 files.
+
+All 16 archive and 75 pinned configuration digests matched.
+The 74 T919 FP32 profiles, 336 T957 SDPA profiles and T914
+native rebuilds from saved graphs were byte-identical to
+their respective archives. The 69 native passes retain
+5,197 verified fields out of 5,673 applicable. The 476 open
+fields comprise 414 partial compute checks, 36 unknown kernel
+costs, 15 missing header checks, five unknown position limits,
+three conflicting index totals and three mismatches in logits
+shape or storage dtype. Across all 75 public releases,
+5,300 of 6,296 applicable fields are verified. No release
+has every applicable field verified.
+
+#### Full V2 and V2-Lite diagnostic
+
+The V3 checks assume three rankings, sigmoid selection with
+a correction buffer and normalization over selected experts.
+The pinned V2 and V2-Lite gates use softmax over all experts
+and keep the selected probabilities without renormalization.
+For each pinned configuration use `unpack_pair` and
+`load_config_json` as in T1079, then instantiate the official
+`DeepseekV2TopkRouter` only. The effective `num_experts`
+equals the declared `n_routed_experts` for both. V2 has
+160 experts over 5,120 features. Keep the three groups with
+the highest maxima among eight groups of 20, zero the other
+scores, choose six experts and scale by 16. V2-Lite chooses
+six of 64 over 2,048 features directly with scale one.
+
+Use one CPU thread and seeds 791 through 796. Generate
+these synthetic FP32 tensors in order, without a bias draw.
+
+```python
+g = torch.Generator().manual_seed(seed)
+weight = torch.randn(cfg.num_experts, cfg.hidden_size, generator=g) / math.sqrt(cfg.hidden_size)
+x = torch.randn(256, cfg.hidden_size, generator=g)
+```
+
+For each dtype, cast both tensors before the official forward
+and compare against FP64 projections on the original and
+rounded operands. Sort softmax probabilities for the reference.
+Record the third-to-fourth group gap for V2 and the sixth-to-
+seventh eligible expert gap for both. Exclude a row from the
+diagnostic comparison if any applicable gap is at most 1e-6
+on any of the three paths. Keep each exclusion visible.
+A strict run must still reject the ambiguous comparison.
+
+| Gate | Cast | Excluded / 1536 | Eligible | Changed groups | Changed expert sets |
+| --- | --- | ---: | ---: | ---: | ---: |
+| V2 | FP32 | 3 | 1533 | 0 | 0 |
+| V2 | FP16 | 6 | 1530 | 1 | 3 |
+| V2 | BF16 | 3 | 1533 | 14 | 25 |
+| V2-Lite | FP32 | 2 | 1534 | N/A | 0 |
+| V2-Lite | FP16 | 2 | 1534 | N/A | 1 |
+| V2-Lite | BF16 | 2 | 1534 | N/A | 17 |
+
+Both environments gave the same counts against the original
+FP64 inputs. Every eligible set agreed with FP64 on the same
+rounded inputs. The seed 791 exports matched eager rankings
+and returned tensors in all three precisions. V2 used two
+top-k calls and V2-Lite used one. The table describes the
+eager diagnostic, with no claim of full export coverage.
+
+#### V2 near the third group cutoff
+
+At seed 792, zero-based row 181, a 256-row FP32 projection
+chose groups 0, 2 and 4. The FP64 reference chose 1, 2 and 4.
+Experts 8 and 34 led the competing groups. Recomputing
+softmax in FP64 on the live logits retained group 0. Rounding
+the FP64 projection once to FP32 before softmax retained
+group 1. The order already differed at the linear projection.
+
+Replay the aligned block containing that row with sizes 256,
+32, 16, 8, 4, 2 and 1, keeping the same weight and activation
+values. In both environments only the single-row projection
+switched to group 1, replacing experts 8, 14 and 17 with 34,
+36 and 85. Both endpoint gaps were below 1e-6 (5.03e-8 and
+5.77e-8). At seed 795, row 126, the same groups won but the
+live gap went from 1.073e-6 to 9.947e-7. The original FP64
+gap was 9.863e-7. Checking only the batched live result would
+miss that ambiguity. Export matched eager at both endpoint
+sizes in each case. These are CPU observations on synthetic
+operands and do not change any public model grade.
+
+#### Priorities after T1083
+
+1. Test V2 and V2-Lite at the published dimensions, starting
+   with stable seed 793. Bind the softmax domain, group
+   maxima, zero mask, selected IDs and unnormalized weights
+   to eager and exported operators. Keep the V3 checks intact.
+2. Check the V2 projection and softmax separately at seeds
+   792 and 795 across row counts. Require rejection when
+   either reference or the observed cutoff is ambiguous.
+3. Reconcile all six seeds by row and precision on both
+   paths. Keep V2-Lite's unused grouping fields separate
+   from the observed greedy selection. Retain exclusions
+   and add missing-ranking and wrong-normalization controls.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P775–P779](#p775p779-design-and-acceptance) — **0/5 tasks complete** (T1026–T1030).
+[P775–P779](#p775p779-design-and-acceptance) — **1/5 tasks complete** (T1026–T1030).
 
 [P770–P774](#p770p774-design-and-acceptance) — **5/5 tasks complete** (T1021–T1025).
 
@@ -7819,9 +7819,9 @@ Preserve FP32 checks, T1022 limits and public field accounting.
 
 ## P775 — Locate native routing changes
 
-**Progress** — **0/1 engine tasks complete** (T1026). **P0**
+**Progress** — **1/1 engine tasks complete** (T1026). **P0**
 
-- [ ] **T1026** *(TODO)* T1025. Replay seeds 789–800 in full and five chunks for both low dtypes and grid paths. Verify actual group and expert rankings, normalized weights and dispatch. Locate changes against FP64 per valid query. Reject missing or inconsistent observations.
+- [x] **T1026** *(DONE)* T1025. Replay seeds 789–800 in full and five chunks for both low dtypes and grid paths. Verify actual group and expert rankings, normalized weights and dispatch. Locate changes against FP64 per valid query. Reject missing or inconsistent observations. — Both builds passed 49 cases. The same five expert and two group changes recurred in full and chunked calls. [T1026](calibration/verification.md#t1026-results).
 
 ## P776 — Check exported low-precision dispatch
 

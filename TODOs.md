@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P828–P832](#p828p832-design-and-acceptance) — **3/5 tasks complete** (T1079–T1083).
+[P828–P832](#p828p832-design-and-acceptance) — **4/5 tasks complete** (T1079–T1083).
 
 
 [P823–P827](#p823p827-design-and-acceptance) — **5/5 tasks complete** (T1074–T1078).
@@ -8447,9 +8447,9 @@ costs unchanged. Revisit any discrepancy on its exact inputs.
 
 ## P831 — Replay exported routers
 
-**Progress** — **0/1 engine tasks complete** (T1082). **P0**
+**Progress** — **1/1 engine tasks complete** (T1082). **P0**
 
-- [ ] **T1082** *(TODO)* T1081. Check the exported parameter and bias, ranking operands, selections and weights against eager and the original and rounded FP64 controls. Exercise isolated faults.
+- [x] **T1082** *(DONE)* T1081. Check the exported parameter and bias, ranking operands, selections and weights against eager and the original and rounded FP64 controls. Exercise isolated faults. — All 26 checks passed in both environments. Independent exported gates matched native rankings and outputs exactly and localized in-place mutations. [T1082](calibration/verification.md#t1082-results).
 
 ## P832 — Reconcile evidence and choose follow-ups
 

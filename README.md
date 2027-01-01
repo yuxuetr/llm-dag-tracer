@@ -2120,13 +2120,16 @@ The [eager checks](calibration/verification.md#t1095-results)
 verify each accumulator update and [separate product casting,
 sum precision and order](calibration/verification.md#t1096-results).
 
-At published projection widths, the same tests check [one
-repeated expert](calibration/verification.md#t1094-results) and
-[both halves of the shared MLP](calibration/verification.md#t1097-results)
-on two token rows per model. They check live FP32 routing
+At published projection widths, the [V2 and Lite parent
+checks](calibration/verification.md#t1102-results) run two token
+rows per model through the full gate. They materialize only
+the [eleven active experts](calibration/verification.md#t1099-results)
+for the twelve slots and the full shared MLP. They verify FP32
 multipliers even when a weight swap fits the output tolerance.
-These isolated checks exclude the rest of the full-width bank
-and give no accuracy estimate for released weights.
+Separate tests isolate [expert order](calibration/verification.md#t1100-results)
+and [shared projection rounding](calibration/verification.md#t1101-results).
+These synthetic checks exclude inactive experts and give no
+accuracy estimate for released weights.
 
 
 For [routed exports](calibration/verification.md#t939-results), the tests

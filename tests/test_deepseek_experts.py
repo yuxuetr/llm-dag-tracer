@@ -112,8 +112,8 @@ def check_reduction(calls, down, scales):
   return exact("reduced", weighted.sum(1)).to(down.dtype)
 
 
-def check_block(output, routed, shared, expected):
-  assert output.shape == (2, 3, routed.size(-1))
+def check_block(output, routed, shared, expected, *, shape=(2, 3)):
+  assert output.shape == (*shape, routed.size(-1))
   actual = output.flatten(0, 1)
   torch.testing.assert_close(actual, routed + shared, rtol=0, atol=0, msg="shared addition")
   routed64, shared64 = expected
@@ -939,3 +939,84 @@ def test_v2_expert_shared_rounding(router_config, dtype):
     torch.testing.assert_close(result.double(), full, rtol=0, atol=4 * torch.finfo(dtype).eps)
   with pytest.raises(AssertionError, match="FP64 slice sum"):
     shared_rounding(active, weight, slices[::-1])
+
+
+def capture_parent(block, rows, active):
+  gate, dispatch, sparse, shared = [], [], [], []
+
+  def rebase(_, args):
+    x, ids, weights = args
+    dispatch.append(args)
+    # Keep the original softmax denominator and all candidate groups.
+    local = torch.searchsorted(active, ids)
+    assert (local < active.numel()).all() and torch.equal(active[local], ids), "inactive expert"
+    return x, local, weights
+
+  with (
+    routing.Rankings() as trace,
+    block.gate.register_forward_hook(lambda _, args, out: gate.append(out)),
+    block.experts.register_forward_pre_hook(rebase),
+    block.experts.register_forward_hook(lambda _, args, out: sparse.append(out)),
+    block.shared_experts.register_forward_hook(lambda _, args, out: shared.append((args[0], out))),
+  ):
+    output = block(rows.unsqueeze(0))
+  (selection,) = gate
+  routing.check_v2(block.gate, rows, trace.calls, selection)
+  (routed,) = sparse
+  ((residual, extra),) = shared
+  torch.testing.assert_close(residual, rows.unsqueeze(0), rtol=0, atol=0, msg="shared input")
+  return dispatch, (routed, extra, output)
+
+
+def check_parent(rows, original, weights, routed, shared, expected, dispatch, observed):
+  if len(dispatch) != 1:
+    raise ValueError("dispatch count")
+  x, ids, scales = dispatch[0]
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(x, rows, msg="dispatch input")
+  exact(ids, original, msg="dispatch IDs")
+  exact(scales, weights, msg="dispatch weights")
+  sparse, extra, output = observed
+  exact(sparse, routed, msg="parent routed")
+  exact(extra, shared.unsqueeze(0), msg="parent shared")
+  check_block(output, routed, shared, expected, shape=(1, 2))
+
+
+@pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_v2_expert_active_parent(router_config, dtype):
+  small, x, ids, scales = sparse_case(router_config, dtype)
+  repeated, rows, _ = repeated_inputs(x, ids, scales)
+  with torch.device("meta"):
+    parent = DeepseekV2Moe(deepcopy(router_config)).eval()
+  parent.gate = small.gate
+  # Rerun the full gate at this batch shape before allocating the active bank.
+  with routing.Rankings() as trace:
+    gate = parent.gate(rows)
+  routing.check_v2(parent.gate, rows, trace.calls, gate)
+  _, weights, original = gate
+  selected = ids[(ids == repeated).any(1)]
+  assert torch.equal(original.sort(1).values, selected.sort(1).values)
+  active, local = original.unique(sorted=True, return_inverse=True)
+  parent.experts, cfg, target = active_bank(router_config, rows, original, active)
+  parent.shared_experts = published_shared(router_config, dtype)
+  shared = parent.shared_experts(rows)
+  shared64 = sum(shared_reference(parent.shared_experts, rows, router_config.moe_intermediate_size))
+  expected = (target * weights.double().unsqueeze(-1)).sum(1), shared64
+  for mode in ("batched_mm", "grouped_mm", "eager"):
+    cfg._experts_implementation = mode
+    _, routed = check_active(parent, rows, original, weights, active, local, target)
+    dispatch, observed = capture_parent(parent, rows, active)
+    check = partial(check_parent, rows, original, weights, routed, shared, expected)
+    check(dispatch, observed)
+    with pytest.raises(ValueError, match="dispatch count"):
+      check([], observed)
+    normalized = weights / weights.sum(1, keepdim=True) * router_config.routed_scaling_factor
+    with pytest.raises(AssertionError, match="dispatch weights"):
+      check([(rows, original, normalized)], observed)
+    sparse, extra, output = observed
+    with pytest.raises(AssertionError, match="parent shared"):
+      check(dispatch, (sparse, extra.flip(1), output))
+    with pytest.raises(AssertionError, match="shared addition"):
+      check(dispatch, (sparse, extra, routed.unsqueeze(0)))

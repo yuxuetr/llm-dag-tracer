@@ -36660,3 +36660,33 @@ its separately cast reference at one element, yet the split
 sum hid that difference. Each half is checked before adding.
 The split linears are diagnostic. The official shared MLP
 continues to use a single down projection.
+
+### T1102 results
+
+Use `-k active_parent` with the T1099 command. Both builds
+passed all 56 V2 expert cases including the four new parent
+cases. For each model and dtype, call the official
+`DeepseekV2Moe.forward` on a batch of one sequence with the
+two selected rows. Use the original 160 or 64 gate candidates,
+the T1099 eleven-expert bank and T1097 shared MLP. Only the
+expert input hook changes the forward arguments. It checks
+the inverse lookup and substitutes consecutive local IDs
+after ranking, leaving rows and FP32 weights untouched.
+
+Recompute the full gate for this batch and check its expert
+sets against the corresponding rows of the six-row call.
+The live two-row weights and IDs happened to match the
+six-row values exactly on this CPU. Only the two-row call
+determines exact slot order and weights for the parent check.
+Validate the ranking inside each parent call again. Compare
+the recorded dispatch and both branch outputs exactly to
+the separately checked paths. Require the native addition
+in the input dtype and compare both branches and their sum
+with the independent FP64 references using the T1089 bounds.
+
+All three implementations rejected missing dispatch evidence,
+renormalized selected weights, a swapped pair of shared rows
+and an output with the shared contribution omitted. This
+checks the sampled parent with compact expert storage. It
+does not allocate inactive experts, load released weights
+or establish accuracy for a full decoder.

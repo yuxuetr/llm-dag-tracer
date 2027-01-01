@@ -3,6 +3,7 @@
 import json
 import math
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -11,11 +12,13 @@ import pytest
 import torch
 from checkpoint_cohort import unpack_pair
 from torch.overrides import TorchFunctionMode
+from transformers import AutoModelForCausalLM
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2TopkRouter
 from transformers.models.deepseek_v3 import modeling_deepseek_v3 as v3
 from transformers.models.deepseek_v32 import modeling_deepseek_v32 as v32
 
 from llm_dag_tracer.meta_loader import load_config_json
+from llm_dag_tracer.repo_probe import read_indexed_safetensors
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -681,3 +684,89 @@ def test_full_router_v2_exclusion_faults():
   live[0].experts[2, 0] = 0
   with pytest.raises(AssertionError, match="rounded FP64"):
     compare_v2(original, rounded, live, excluded=[0, 1])
+
+
+def check_gate_inventory(raw: dict, gates: dict, native, prepared) -> None:
+  first, stop = raw["first_k_dense_replace"], raw["num_hidden_layers"]
+  extra = raw.get("num_nextn_predict_layers", 0)
+  experts = raw["n_routed_experts"]
+  params, buffers, headers = set(), set(), set()
+  for i in range(first, stop + extra):
+    prefix = f"model.layers.{i}.mlp.gate."
+    expected = {"weight": ("bfloat16", [experts, raw["hidden_size"]])}
+    if raw["model_type"] != "deepseek_v2":
+      expected["e_score_correction_bias"] = ("float32", [experts])
+    for leaf, (dtype, shape) in expected.items():
+      key = prefix + leaf
+      headers.add(key)
+      assert key in gates and (gates[key].dtype, gates[key].shape) == (dtype, shape), key
+      if i >= stop:
+        continue
+      (params if leaf == "weight" else buffers).add(key)
+  assert set(gates) == headers
+  for model, matrix_dtype in ((native, torch.float32), (prepared, torch.bfloat16)):
+    for named, keys, dtype in (
+      (model.named_parameters(), params, matrix_dtype),
+      (model.named_buffers(), buffers, torch.float32),
+    ):
+      observed = {k: v for k, v in named if ".mlp.gate." in k}
+      assert set(observed) == keys
+      for key, tensor in observed.items():
+        assert tensor.is_meta and tensor.dtype == dtype, key
+        assert list(tensor.shape) == gates[key].shape, key
+
+
+@pytest.mark.parametrize(
+  "name, count", [("V2-Lite", 26), ("V2", 59), ("V3", 58), ("R1", 58), ("V3.2", 58)]
+)
+def test_full_router_inventory(tmp_path, name, count):
+  raw, index, lock = unpack_pair(tmp_path, "deepseek-ai/DeepSeek-" + name)
+  cfg, _ = load_config_json(raw.decode())
+  declared = json.loads(raw)
+  check_declaration(name, declared, cfg)
+  assert declared["moe_layer_freq"] == 1
+  assert declared["num_hidden_layers"] - declared["first_k_dense_replace"] == count
+  has_prediction_layer = name in ("V3", "R1", "V3.2")
+  assert declared.get("num_nextn_predict_layers", 0) == int(has_prediction_layer)
+  assert declared["torch_dtype"] == "bfloat16" and cfg.dtype == torch.bfloat16
+  spec = lock["header"]
+  archive = read_indexed_safetensors(
+    index,
+    index_sha256=spec["sha256"],
+    shard_digests={k: v["sha256"] for k, v in spec["shards"].items()},
+  )
+  assert archive.all_shards_parsed
+  gates = {k: t for k, t in archive.tensors.items() if ".mlp.gate." in k}
+  with torch.device("meta"):
+    native = AutoModelForCausalLM.from_config(deepcopy(cfg), attn_implementation="eager")
+  prepared = a.prepare_meta_model(
+    deepcopy(cfg), mode="decode", batch_size=1, seq_len=3, cache_len=8, fold_layers=False
+  ).wrapper.m
+  check_gate_inventory(declared, gates, native, prepared)
+  first = f"model.layers.{declared['first_k_dense_replace']}.mlp.gate."
+  key = first + "weight"
+  with pytest.raises(AssertionError, match=key):
+    check_gate_inventory(
+      declared, {**gates, key: replace(gates[key], dtype="float32")}, native, prepared
+    )
+  if has_prediction_layer:
+    missing = first + "e_score_correction_bias"
+    with pytest.raises(AssertionError, match=missing):
+      check_gate_inventory(
+        declared, {k: v for k, v in gates.items() if k != missing}, native, prepared
+      )
+  check_gate_inventory(declared, gates, native, prepared)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_full_router_widened_matrix(router_config, dtype):
+  x, weight, bias = operands(791)
+  rounded = weight.to(dtype)
+  gate = make_gate(router_config, rounded, bias)
+  widened = make_gate(router_config, rounded.float(), bias)
+  assert not torch.equal(weight, widened.weight)
+  x = x.to(dtype)
+  with Rankings() as trace:
+    output = gate(x)
+  check_live(router_config, gate, x, trace.calls, output)
+  torch.testing.assert_close(widened(x), output, rtol=0, atol=0)

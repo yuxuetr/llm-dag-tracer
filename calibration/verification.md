@@ -37015,3 +37015,28 @@ cannot assess released weights or model quality.
    multipliers. Include cancellation at row 169 and the
    three changed sets, then compare the grouped and eager
    paths before rejoining the shared branch.
+
+### T1109 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py -k 'inventory or widened'`
+offline. The five pinned configs have a sparse layer every
+layer after the initial dense prefix. As in T1108 the counts
+are 27 − 1 for V2-Lite, 60 − 1 for V2 and 61 − 3 each for
+V3, R1 and V3.2. Verify index and shard header digests before
+checking every name and shape. The test compares parameter
+and buffer names separately on the official causal LM and
+the unfolded decode model. The header also has one additional
+prediction layer per V3-family release at index 61.
+
+Both Transformers builds passed all seven tests. The 259
+backbone parameters have BF16 storage and prepared dtype,
+with FP32 constructor dtype. All 174 backbone correction
+buffers have FP32 storage and dtype on both meta models.
+The three extra matrix and buffer pairs matched their own
+header expectations and were absent on both models. Changing
+one matrix to FP32 per release and removing one buffer per
+V3-family release failed at the affected key. Restoring
+the headers passed. On V3.2 seed 791, widening an already
+rounded BF16 or FP16 matrix before the call preserved logits,
+IDs and factors exactly on 256 synthetic rows each. No
+checkpoint values were loaded.

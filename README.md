@@ -2095,6 +2095,14 @@ and BF16 on 33. One BF16 row changed only the group mask.
 These counts describe the sampled CPU gates. They exclude
 the expert networks and give no checkpoint accuracy estimate.
 
+The [gate inventory](calibration/verification.md#t1109-results)
+also checks the five archived releases against two full meta
+models per release. The 259 backbone gate matrices are BF16
+in the headers and prepared models, and FP32 at construction.
+All 174 V3-family correction buffers stay FP32. The inventory
+counts the three extra prediction layers separately.
+
+
 The same command checks [V2 and V2-Lite](calibration/verification.md#t1087-results)
 at their published gate widths. V2 selects three groups by
 maximum probability before choosing six experts. Lite selects

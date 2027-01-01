@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P813–P817](#p813p817-design-and-acceptance) — **2/5 tasks complete** (T1064–T1068).
+[P813–P817](#p813p817-design-and-acceptance) — **3/5 tasks complete** (T1064–T1068).
 
 
 [P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
@@ -8273,9 +8273,9 @@ changes the observed operators or control outcomes.
 
 ## P815 — Attribute eager rounding
 
-**Progress** — **0/1 engine tasks complete** (T1066). **P0**
+**Progress** — **1/1 engine tasks complete** (T1066). **P0**
 
-- [ ] **T1066** *(TODO)* T1065. Recompute attention from rounded inputs in FP64 and check eager intermediates through the probability-weighted sum with independent fault controls.
+- [x] **T1066** *(DONE)* T1065. Recompute attention from rounded inputs in FP64 and check eager intermediates through the probability-weighted sum with independent fault controls. — Both builds reconciled all four signed effects and rejected missing, changed and masked operands. [T1066](calibration/verification.md#t1066-results).
 
 ## P816 — Compare per-head errors
 

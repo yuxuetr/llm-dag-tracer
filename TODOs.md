@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P770–P774](#p770p774-design-and-acceptance) — **3/5 tasks complete** (T1021–T1025).
+[P770–P774](#p770p774-design-and-acceptance) — **4/5 tasks complete** (T1021–T1025).
 
 [P764–P768](#p764p768-design-and-acceptance) — **5/5 tasks complete** (T1015–T1019).
 
@@ -7788,9 +7788,9 @@ interfaces and public field counts independent of this work.
 
 ## P773 — Verify exported routing with indexed attention
 
-**Progress** — **0/1 engine tasks complete** (T1024). **P1**
+**Progress** — **1/1 engine tasks complete** (T1024). **P1**
 
-- [ ] **T1024** *(TODO)* T1023. Replay the T1020 FP32 routed second layer across two actual exports. Distinguish both index selections from all three router rankings. Check independent masks, assignments, batched expert arithmetic, reductions, logits and all six states. Reject isolated selection and handoff faults.
+- [x] **T1024** *(DONE)* T1023. Replay the T1020 FP32 routed second layer across two actual exports. Distinguish both index selections from all three router rankings. Check independent masks, assignments, batched expert arithmetic, reductions, logits and all six states. Reject isolated selection and handoff faults. — Both exports matched the independent masks, routing and six states on each build. Peak logit error stayed below 1.66e-7. [T1024](calibration/verification.md#t1024-results).
 
 ## P774 — Reconcile verification evidence
 

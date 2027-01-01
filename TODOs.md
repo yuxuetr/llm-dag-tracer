@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P813–P817](#p813p817-design-and-acceptance) — **4/5 tasks complete** (T1064–T1068).
+[P813–P817](#p813p817-design-and-acceptance) — **5/5 tasks complete** (T1064–T1068).
 
 
 [P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
@@ -8285,6 +8285,6 @@ changes the observed operators or control outcomes.
 
 ## P817 — Reconcile offline evidence
 
-**Progress** — **0/1 engine tasks complete** (T1068). **P1**
+**Progress** — **1/1 engine tasks complete** (T1068). **P1**
 
-- [ ] **T1068** *(TODO)* T1067. Reconcile both test collections, numerical archives and public field counts. Document remaining uncertainties and prioritize reproducible next checks.
+- [x] **T1068** *(DONE)* T1067. Reconcile both test collections, numerical archives and public field counts. Document remaining uncertainties and prioritize reproducible next checks. — Each build passed 7,413 Python and 93 Rust tests. Archives matched. A seed 791 diagnostic isolated 17 remaining logit differences at routed channel 46. [T1068](calibration/verification.md#t1068-results).

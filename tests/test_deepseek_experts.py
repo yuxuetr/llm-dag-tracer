@@ -11,7 +11,10 @@ import torch
 from test_indexed_routing import ExpertProducts
 from torch.overrides import TorchFunctionMode
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Experts, DeepseekV2Moe
-from transformers.models.deepseek_v32.modeling_deepseek_v32 import DeepseekV32MoE
+from transformers.models.deepseek_v32.modeling_deepseek_v32 import (
+  DeepseekV32Experts,
+  DeepseekV32MoE,
+)
 
 router_config = routing.router_config
 single_thread = routing.single_thread
@@ -55,10 +58,13 @@ def reference(block, x, ids, scales):
   width = block.config.n_shared_experts * block.config.moe_intermediate_size
   assert shared.gate_proj.weight.shape == shared.up_proj.weight.shape == (width, x.size(1))
   assert shared.down_proj.weight.shape == (x.size(1), width)
-  gate = x @ shared.gate_proj.weight.double().T
-  up = x @ shared.up_proj.weight.double().T
-  shared64 = (gate * gate.sigmoid() * up) @ shared.down_proj.weight.double().T
-  return down, (routed, shared64)
+  return down, (routed, shared_projection(shared, x))
+
+
+def shared_projection(shared, rows):
+  gate = rows.double() @ shared.gate_proj.weight.double().T
+  up = rows.double() @ shared.up_proj.weight.double().T
+  return (gate * gate.sigmoid() * up) @ shared.down_proj.weight.double().T
 
 
 def capture(block, x):
@@ -459,11 +465,11 @@ def repeated_inputs(x, ids, scales):
   return expert, x[rows], scales[rows, slots, None]
 
 
-def isolated_expert(config, expert, dtype):
+def isolated_expert(config, expert, dtype, cls=DeepseekV2Experts):
   cfg = deepcopy(config)
   cfg.n_routed_experts = cfg.num_experts_per_tok = 1
   cfg._experts_implementation = "batched_mm"
-  net = DeepseekV2Experts(cfg).eval()
+  net = cls(cfg).eval()
   h, w = config.hidden_size, config.moe_intermediate_size
   assert net.gate_up_proj.shape == (1, 2 * w, h)
   assert net.down_proj.shape == (1, h, w)
@@ -718,15 +724,23 @@ def published_shared(config, dtype):
   # Let the official block choose the shared width without allocating the routed bank.
   with torch.device("meta"):
     block = DeepseekV2Moe(deepcopy(config)).eval()
+  initialize_shared(block, dtype)
+  return block.shared_experts
+
+
+def initialize_shared(block, dtype):
   shared = block.shared_experts.to_empty(device="cpu")
-  h, w = config.hidden_size, 2 * config.moe_intermediate_size
+  config = block.config
+  count = 1 if config.model_type == "deepseek_v32" else 2
+  assert config.n_shared_experts == count
+  h, w = config.hidden_size, count * config.moe_intermediate_size
   assert shared.gate_proj.weight.shape == shared.up_proj.weight.shape == (w, h)
   assert shared.down_proj.weight.shape == (h, w)
   assert sum(p.numel() for p in shared.parameters()) == 3 * h * w
   g = torch.Generator().manual_seed(809)
   for p in shared.parameters():
     p.normal_(0, 1 / math.sqrt(p.size(-1)), generator=g)
-  return shared.to(dtype)
+  shared.to(dtype)
 
 
 def shared_reference(shared, rows, width):
@@ -1035,7 +1049,7 @@ def active_parent(router_config, request):
   assert torch.equal(original.sort(1).values, selected.sort(1).values)
   active = original.unique(sorted=True)
   parent.experts, _, target = active_bank(router_config, rows, original, active)
-  parent.shared_experts = published_shared(router_config, dtype)
+  initialize_shared(parent, dtype)
   shared64 = sum(shared_reference(parent.shared_experts, rows, router_config.moe_intermediate_size))
   return parent, rows, active, target, shared64
 
@@ -1440,3 +1454,84 @@ def test_v3_expert_fixed_products():
       check_v3_sum(mode, ids, factors, down.roll(1, 1), down.double(), actual)
     with pytest.raises(AssertionError, match="fixed products"):
       check_v3_sum(mode, ids, factors, edited, down.double(), actual)
+
+
+@pytest.fixture(
+  scope="module", params=[(792, 83, 208, 89), (792, 199, 139, 132), (794, 120, 209, 98)]
+)
+@torch.no_grad()
+def v3_wide(router_config, request):
+  seed, index, lost, gained = request.param
+  cfg = deepcopy(router_config)
+  assert cfg.model_type == "deepseek_v32" and cfg.n_shared_experts == 1
+  assert cfg.moe_intermediate_size == 2048 and cfg.hidden_act == "silu"
+  x, first, second = routing.bias_pair(cfg, seed, torch.bfloat16)
+  row = x[index : index + 1]
+  selections = [
+    (gate, batch[1][index : index + 1], batch[2][index : index + 1])
+    for gate, batch in (first, second)
+  ]
+  before, after = (set(ids[0].tolist()) for _, _, ids in selections)
+  assert before - after == {lost} and after - before == {gained}
+  active = torch.tensor(sorted(before | after))
+  assert active.numel() == 9
+  compact = deepcopy(cfg)
+  compact.n_routed_experts = active.numel()
+  with torch.device("meta"):
+    parent = DeepseekV32MoE(cfg).eval()
+    bank = DeepseekV32Experts(compact).eval().to(row.dtype)
+  assert bank.gate_up_proj.shape == (9, 4096, 7168)
+  assert bank.down_proj.shape == (9, 7168, 2048)
+  assert sum(p.numel() for p in bank.parameters()) == 9 * 3 * 7168 * 2048
+  parent.experts = bank.to_empty(device="cpu")
+
+  # Generate by original ID, never by compact position. Only one FP32 expert is needed.
+  ideal = {}
+  isolated = {mode: row.new_empty((9, 7168)) for mode in ("batched_mm", "grouped_mm", "eager")}
+  local, unit = torch.zeros(1, 1, dtype=torch.long), torch.ones(1, 1)
+  for i, expert in enumerate(active.tolist()):
+    single, config = isolated_expert(cfg, expert, row.dtype, DeepseekV32Experts)
+    ideal[expert] = isolated_projection(single, row)[0]
+    for name, matrix in single.named_parameters():
+      bank.get_parameter(name)[i].copy_(matrix[0])
+    for mode, products in isolated.items():
+      config._experts_implementation = mode
+      product = single(row, local, unit)
+      assert product.shape == row.shape and product.dtype == row.dtype
+      products[i] = product[0]
+  initialize_shared(parent, row.dtype)
+  shared64 = shared_projection(parent.shared_experts, row)
+  return parent, row, active, selections, ideal, isolated, shared64
+
+
+def check_isolated(active, ideal, products):
+  if products.size(0) != active.numel() or set(ideal) != set(active.tolist()):
+    raise ValueError("missing expert projection")
+  for expert, down in zip(active.tolist(), products, strict=True):
+    torch.testing.assert_close(
+      down.double(),
+      ideal[expert],
+      rtol=0,
+      atol=4 * torch.finfo(down.dtype).eps,
+      msg=f"isolated expert {expert}",
+    )
+
+
+@torch.no_grad()
+def test_v3_expert_wide_projections(v3_wide):
+  parent, row, active, _, ideal, isolated, shared64 = v3_wide
+  for mode, products in isolated.items():
+    check_isolated(active, ideal, products)
+    wrong = products.clone()
+    wrong[:2] = products[:2].flip(0)
+    with pytest.raises(AssertionError, match="isolated expert"):
+      check_isolated(active, ideal, wrong)
+    with pytest.raises(ValueError, match="missing expert"):
+      check_isolated(active, ideal, products[:-1])
+    assert products.dtype == torch.bfloat16, mode
+  with pytest.raises(ValueError, match="missing expert"):
+    check_isolated(active, {}, isolated["eager"])
+  shared = parent.shared_experts(row)
+  torch.testing.assert_close(
+    shared.double(), shared64, rtol=0, atol=4 * torch.finfo(row.dtype).eps, msg="shared projection"
+  )

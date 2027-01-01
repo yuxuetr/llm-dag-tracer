@@ -37305,3 +37305,38 @@ are outside the numerical comparison.
 3. Compare single-row and paired calls with the same compact
    bank, including idle expert ranges and shared additions.
    Keep recomputed gate factors separate from replayed ones.
+
+### T1114 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k v3_expert_wide_projections`
+offline with the two T1113 environments. Reuse the seed, input
+and bias procedure from T1110. Preserve the 256-way gate, the
+eight selected slots and the published 7,168 × 2,048 widths.
+Read the IDs by set difference across the two buffer precisions.
+The isolated call uses local ID zero, unit FP32 weight and the
+original ID to seed its weights as in T1113. The FP64 reference
+evaluates the two halves of the packed projection, SiLU, their
+product and the down projection on the rounded operands.
+The shared reference uses the three separate matrices.
+
+Each single expert and the shared MLP have 44,040,192
+parameters. Each nine-expert bank has 396,361,728. Retain
+only one compact bank at a time. Compare each of the 27
+isolated projections per kernel to the original ID's FP64
+result with absolute tolerance four BF16 epsilons (0.03125),
+as in the active-bank slot check. Remove a product or the
+reference table and exchange the first two products to
+exercise the missing and incorrect ID controls.
+
+Both builds gave the following maxima over output channels.
+The isolated maximum was the same for batched, grouped and
+eager in each row.
+
+| Seed | Token | Lost | Gained | Isolated maximum | Shared maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 792 | 83 | 208 | 89 | 0.010345 | 0.010629 |
+| 792 | 199 | 139 | 132 | 0.011601 | 0.008904 |
+| 794 | 120 | 209 | 98 | 0.012792 | 0.007390 |
+
+These are BF16 synthetic operands. The check excludes the
+other 247 experts per row, released FP8 data and model logits.

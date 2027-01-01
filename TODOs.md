@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P803–P807](#p803p807-design-and-acceptance) — **1/5 tasks complete** (T1054–T1058).
+[P803–P807](#p803p807-design-and-acceptance) — **2/5 tasks complete** (T1054–T1058).
 
 
 [P798–P802](#p798p802-design-and-acceptance) — **5/5 tasks complete** (T1049–T1053).
@@ -8154,9 +8154,9 @@ forced decisions separately from observed ones on both builds.
 
 ## P804 — Trace the first eviction after a forced assignment
 
-**Progress** — **0/1 engine tasks complete** (T1055). **P0**
+**Progress** — **1/1 engine tasks complete** (T1055). **P0**
 
-- [ ] **T1055** *(TODO)* T1054. Replay the two prefixes with untouched controls on native and exported paths. Check actual reads, logits, carried state and damaged support.
+- [x] **T1055** *(DONE)* T1054. Replay the two prefixes with untouched controls on native and exported paths. Check actual reads, logits, carried state and damaged support. — Both builds reproduced the four paired logit comparisons. The effect disappeared only when column 1437 was omitted. [T1055](calibration/verification.md#t1055-results).
 
 ## P805 — Isolate the current query and key
 

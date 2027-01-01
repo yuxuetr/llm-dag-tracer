@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P848–P852](#p848p852-design-and-acceptance) — **4/5 tasks complete** (T1099–T1103).
+[P848–P852](#p848p852-design-and-acceptance) — **5/5 tasks complete** (T1099–T1103).
 
 
 [P843–P847](#p843p847-design-and-acceptance) — **5/5 tasks complete** (T1094–T1098).
@@ -8686,6 +8686,6 @@ checkpoint or public field promotion follows from these probes.
 
 ## P852 — Reconcile coverage and prioritize remaining gaps
 
-**Progress** — **0/1 engine tasks complete** (T1103). **P1**
+**Progress** — **1/1 engine tasks complete** (T1103). **P1**
 
-- [ ] **T1103** *(TODO)* T1102. Reconcile both Python collections, Rust, archived numerical profiles, pinned configurations and native fields. Record limitations and rank the next checks from measured results.
+- [x] **T1103** *(DONE)* T1102. Reconcile both Python collections, Rust, archived numerical profiles, pinned configurations and native fields. Record limitations and rank the next checks from measured results. — Both builds passed 7,558 Python and 93 Rust tests. All replays matched. The near-cutoff probe changed three experts and stayed excluded. [T1103](calibration/verification.md#t1103-results).

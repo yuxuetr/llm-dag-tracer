@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P848–P852](#p848p852-design-and-acceptance) — **1/5 tasks complete** (T1099–T1103).
+[P848–P852](#p848p852-design-and-acceptance) — **2/5 tasks complete** (T1099–T1103).
 
 
 [P843–P847](#p843p847-design-and-acceptance) — **5/5 tasks complete** (T1094–T1098).
@@ -8668,9 +8668,9 @@ checkpoint or public field promotion follows from these probes.
 
 ## P849 — Verify reversed local expert numbering
 
-**Progress** — **0/1 engine tasks complete** (T1100). **P0**
+**Progress** — **1/1 engine tasks complete** (T1100). **P0**
 
-- [ ] **T1100** *(TODO)* T1099. Reverse the expert bank and local IDs together. Match slot products and every eager update in both orders. Replay reductions on fixed vectors and reject a reversal without the matching matrices.
+- [x] **T1100** *(DONE)* T1099. Reverse the expert bank and local IDs together. Match slot products and every eager update in both orders. Replay reductions on fixed vectors and reject a reversal without the matching matrices. — Both builds reproduced every slot vector and both eager reductions exactly. Reversing IDs without matrices failed all four cases. [T1100](calibration/verification.md#t1100-results).
 
 ## P850 — Isolate shared down projection rounding
 

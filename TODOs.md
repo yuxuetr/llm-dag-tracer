@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P787–P791](#p787p791-design-and-acceptance) — **4/5 tasks complete** (T1038–T1042).
+[P787–P791](#p787p791-design-and-acceptance) — **5/5 tasks complete** (T1038–T1042).
 
 
 [P786](#p786--verify-warm-up-routing) — **1/1 tasks complete** (T1037).
@@ -7982,6 +7982,6 @@ out of any matched set. Do not transfer three-key precision limits.
 
 ## P791 — Reconcile the evidence
 
-**Progress** — **0/1 engine tasks complete** (T1042). **P1**
+**Progress** — **1/1 engine tasks complete** (T1042). **P1**
 
-- [ ] **T1042** *(TODO)* T1041. Reconcile both offline suites, public fields and numerical baselines. Document the observed scope, any unresolved decisions and the next reproducible priorities.
+- [x] **T1042** *(DONE)* T1041. Reconcile both offline suites, public fields and numerical baselines. Document the observed scope, any unresolved decisions and the next reproducible priorities. — Both builds passed 7,374 Python and 93 Rust tests. All three baselines matched. The early export and separate gate input and weight probes define the next priorities. [T1042](calibration/verification.md#t1042-results).

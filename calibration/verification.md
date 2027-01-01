@@ -34873,3 +34873,26 @@ current key held fixed. In all 16 pairs changing the current
 key alone changed exactly the final score and compact key,
 preserving the eviction. Shifted support and duplicate columns
 failed independently. These are forced synthetic paths.
+
+### T1061 results
+
+Run `-k joint_live_past_key` as in T1059. On the early-MoE
+receiver, replace the query input alone or together with the
+head-weight input. For each combination copy the checked cache
+and substitute one matching vector from the final-MoE prefix
+before advancing the decoder. Compare all six returned states,
+all three projection inputs, the scoring key read, every score,
+the ranking and the four attention supports with the appropriate
+control. Columns below use zero-based physical positions.
+
+| Final-MoE input | Unedited prefix | Edit 1423 | Edit 1586 | Edit 1963 |
+| --- | --- | --- | --- | --- |
+| Query | 1423 | 1586 | 1423 | 1423 |
+| Query and head weights | 1423 | 1586 | 1586 | 1423 |
+
+Both casts in both builds reproduced these omitted columns.
+Each of the 12 edited prefixes per build changed only that
+compact slot and that score. The current key and every MLA
+state were preserved. Missing and extra score changes, absent
+state and independent suffix faults in all six tensors failed.
+No expert or precision grade is inferred from these forced runs.

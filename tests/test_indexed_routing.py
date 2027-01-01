@@ -2079,6 +2079,58 @@ def test_joint_live_projections(pinned_yarn, dtype):
     check_live_eviction((trace, scores, states, columns * 0, support), 1963)
 
 
+def check_past_key(baseline, run, source, slot):
+  trace, scores, states, _, _ = run
+  if (scores != baseline[1]).nonzero().tolist() != [[0, 0, slot]]:
+    raise a.NumericalConflict("wrong score slots")
+  for name, value in baseline[0].inputs.items():
+    assert torch.equal(trace.inputs[name], value)
+  if states.keys() != baseline[2].keys() or len(states) != 6:
+    raise ValueError("missing cache state")
+  for name, before in baseline[2].items():
+    expected = before
+    if name == "indexer_1":
+      assert not torch.equal(before[:, slot], source[:, slot])
+      expected = before.clone()
+      expected[:, slot] = source[:, slot]
+    if states[name].dtype != before.dtype or not torch.equal(states[name], expected):
+      raise a.NumericalConflict(f"{name}: unexpected past-key edit")
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_live_past_key(pinned_yarn, dtype):
+  final, early = live_index_pair(pinned_yarn, dtype)
+  model, cache, _ = early
+  source = indexed.read_states(final[1])["indexer_1"]
+  for roles, evictions in (("q", (1586, 1423, 1423)), ("qw", (1586, 1586, 1423))):
+    replacement = {name: final[2][0].inputs[name] for name in roles}
+    baseline = live_index_step(model, cache, replacement)
+    check_live_eviction(baseline, 1423)
+    for slot, dropped in zip((1423, 1586, 1963), evictions, strict=True):
+      edited = deepcopy(cache)
+      edited.layers[1].compressed_states["indexer"][:, slot] = source[:, slot]
+      run = live_index_step(model, edited, replacement)
+      check_past_key(baseline, run, source, slot)
+      check_live_eviction(run, dropped)
+      trace, scores, states, columns, support = run
+      with pytest.raises(a.NumericalConflict, match="score slots"):
+        check_past_key(baseline, baseline, source, slot)
+      corrupted = scores.clone()
+      corrupted[..., -1] += 1e-4
+      with pytest.raises(a.NumericalConflict, match="score slots"):
+        check_past_key(baseline, (trace, corrupted, states, columns, support), source, slot)
+      with pytest.raises(ValueError, match="missing cache state"):
+        check_past_key(baseline, (trace, scores, {}, columns, support), source, slot)
+      for name in states:
+        broken = states.copy()
+        broken[name] = states[name].clone()
+        broken[name][..., -1, 0] += 1
+        with pytest.raises(a.NumericalConflict, match=name):
+          check_past_key(baseline, (trace, scores, broken, columns, support), source, slot)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

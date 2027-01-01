@@ -2026,6 +2026,12 @@ def export_index_step(model, cache, replacement=None):
     name = f"indexer_{i}"
     torch.testing.assert_close(states[name][:, :-1], history[name], rtol=0, atol=0)
     torch.testing.assert_close(read, states[name].float(), rtol=0, atol=0)
+  assert attention.mixture is not None and attention.mixture.layer == 0
+  expected = {"expert_ids_0": torch.tensor([[[4, 5, 8]]]), "logits": results["logits"]}
+  route = attention.mixture.dispatch(
+    "export.2049", model.model.layers[0].mlp, expected, mask, model.dtype
+  )
+  check_context_route(route)
   columns = attention.physical_columns("export.2049", 1, mask, budget=2048)
   support = attention.calls[1][0][3]
   assert support.shape == (1, 1, 1, 2049)
@@ -2216,9 +2222,10 @@ def context_prefix(pinned, dtype):
 class LiveContexts(TorchFunctionMode):
   """Follow each V3.2 query projection through attention to its output linear."""
 
-  def __init__(self):
+  def __init__(self, swap):
     super().__init__()
     self.calls = []
+    self.swap = swap
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     options = kwargs or {}
@@ -2234,7 +2241,8 @@ class LiveContexts(TorchFunctionMode):
         self.record(projected=x, output_weight=args[1])
     elif func is aten.scaled_dot_product_attention.default:
       assert len(args) == 4 and options.keys() == {"scale"}
-      self.record(query=x, key=args[1], value=args[2], mask=args[3], context=out, **options)
+      self.record(query=x, key=args[1], value=args[2], mask=args[3], **options)
+      return self.context(out)
     elif func is torch.matmul and x.shape == (1, 4, 1, 192):
       self.record(query=x, key=args[1].transpose(-1, -2))
     elif x.shape == (1, 4, 1, 2049):
@@ -2243,8 +2251,17 @@ class LiveContexts(TorchFunctionMode):
       elif func is torch.Tensor.add:
         self.record(mask=args[1])
       elif func is torch.matmul:
-        self.record(probabilities=x, value=args[1], context=out)
+        self.record(probabilities=x, value=args[1])
+        return self.context(out)
     return out
+
+  def context(self, out):
+    self.record(context=out)
+    donor = self.swap.get(len(self.calls) - 1)
+    if donor is None:
+      return out
+    assert donor.shape == out.shape and donor.dtype == out.dtype
+    return donor.clone()
 
   def record(self, **terms):
     if not self.calls or self.calls[-1].keys() & terms.keys():
@@ -2254,13 +2271,27 @@ class LiveContexts(TorchFunctionMode):
     )
 
 
-def context_step(model, cache, step):
-  with LiveContexts() as trace:
-    run = step(model, cache)
+def check_context_route(route):
+  for role, target in (("group_ids_0", [1, 2]), ("expert_ids_0", [4, 5, 8])):
+    if route[role].dtype != torch.long or route[role].tolist() != [[target]]:
+      raise a.NumericalConflict(f"wrong {role}")
+
+
+def context_step(model, cache, step, swap=None):
+  with LiveContexts(swap or {}) as trace:
+    if step is live_index_step:
+      ids, _, mask = indexed.released_tokens(789)
+      with native_route(
+        "native.2049", model.model.layers[0].mlp, ids[:, -1:], mask[:, -1:].bool(), layer=0
+      ) as route:
+        run = step(model, cache)
+      check_context_route(route)
+    else:
+      run = step(model, cache)
   return run, trace.calls
 
 
-def check_context_reads(model, run, step, calls):
+def check_context_reads(model, run, step, calls, swap=None):
   if len(calls) != 2:
     raise ValueError("missing or repeated attention layer")
   gain = 1 + 0.1 * math.log(40)
@@ -2323,7 +2354,8 @@ def check_context_reads(model, run, step, calls):
     context = call["context"]
     if context.dtype != q.dtype or context.shape != (1, 4, 1, 128) or not context.isfinite().all():
       raise a.NumericalConflict(f"layer {i}: invalid context")
-    exact("projected", context.transpose(1, 2).flatten(2))
+    consumed = (swap or {}).get(i, context)
+    exact("projected", consumed.transpose(1, 2).flatten(2))
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -2361,6 +2393,61 @@ def test_joint_context_reads(pinned_yarn, dtype):
       broken[i] = {**call, "scale": 192**-0.5}
       with pytest.raises(a.NumericalConflict, match=f"layer {i}.*scale"):
         check(broken)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_context_swaps(pinned_yarn, dtype):
+  model, cache = context_prefix(pinned_yarn, dtype)
+  steps = (live_index_step, export_index_step)
+  controls = [context_step(model, cache, step) for step in steps]
+  half = dtype == torch.float16
+  for i, step in enumerate(steps):
+    base, original = controls[i]
+    check_context_reads(model, base, step, original)
+    check_live_eviction(base, 1963)
+    donor, source = controls[1 - i]
+    assert [
+      (x["context"] != y["context"]).sum().item() for x, y in zip(original, source, strict=True)
+    ] == [77, 42 if half else 39]
+    assert (base.logits != donor.logits).sum() == (57 if half else 58)
+    if half:
+      check_forced_states(base.states, donor.states, 2048)
+      for name, count in (("kv_latent_1", 5), ("k_rope_1", 29), ("indexer_1", 51)):
+        assert (base.states[name] != donor.states[name]).sum() == count
+    else:
+      for name, state in base.states.items():
+        torch.testing.assert_close(state, donor.states[name], rtol=0, atol=0)
+    assert (base.scores != donor.scores).sum() == (2049 if half else 0)
+    differences = ((59, 39, 0) if i == 0 else (58, 34, 0)) if half else (58, 0, 0)
+    for layers, count in zip(((0,), (1,), (0, 1)), differences, strict=True):
+      swap = {layer: source[layer]["context"] for layer in layers}
+      run, calls = context_step(model, cache, step, swap)
+      check_context_reads(model, run, step, calls, swap)
+      check_live_eviction(run, 1963)
+      expected = donor if 0 in layers else base
+      assert torch.equal(calls[0]["context"], original[0]["context"])
+      if 0 not in layers or not half:
+        assert torch.equal(calls[1]["context"], original[1]["context"])
+      for name in ("query", "key", "value"):
+        assert torch.equal(calls[1][name], (source if 0 in layers else original)[1][name])
+      for name, value in expected.trace.inputs.items():
+        assert torch.equal(run.trace.inputs[name], value)
+      assert run.states.keys() == expected.states.keys() and len(run.states) == 6
+      for name, state in expected.states.items():
+        torch.testing.assert_close(run.states[name], state, rtol=0, atol=0)
+      torch.testing.assert_close(run.scores, expected.scores, rtol=0, atol=0)
+      assert torch.equal(run.support, donor.support)
+      assert run.logits.shape == donor.logits.shape == (1, 1, 128)
+      assert run.logits.dtype == donor.logits.dtype
+      assert run.logits.isfinite().all() and donor.logits.isfinite().all()
+      assert (run.logits != donor.logits).sum() == count
+      assert run.logits.argmax() == base.logits.argmax() == donor.logits.argmax() == 66
+      wrong = swap.copy()
+      wrong[layers[0]] = source[1 - layers[0]]["context"]
+      with pytest.raises(a.NumericalConflict, match="projected"):
+        check_context_reads(model, run, step, calls, wrong)
 
 
 def warmup_assignments(terms, groups, experts, chunks, *, layer):

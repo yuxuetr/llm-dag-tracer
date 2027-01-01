@@ -35029,3 +35029,26 @@ mask. All 512 context elements per layer reached the correct
 output projection in order. Missing or repeated layers, reversal,
 a shifted mask, missing reads, the unscaled gain and single
 coordinate faults failed with the original logits untouched.
+
+### T1065 results
+
+Run `-k 'joint_context or joint_live_past_key'` as in
+[T1064](#t1064-results). Save both contexts before any
+substitution. In fresh calls supply a clone of the other path's
+first, second or both untouched contexts. Check the input of each
+output projection against its intended source. Recheck group
+and expert rankings and actual dispatch using `native_route`
+and `ExportMixture.dispatch` at layer zero. Groups 1 and 2
+and experts 4, 5 and 8 were selected throughout. A context
+assigned to the wrong layer failed even with untouched logits.
+
+Each build reproduced the [T1063 counts](#diagnostic-on-attention-outputs)
+on four controls and twelve substitutions. Only the last position
+of the second layer changed between FP16 controls. The first
+substitution aligned all three index inputs, all six states,
+all 2,049 scores and both layers' attention operands with the
+donor. Swapping only the second context left the receiver's
+state intact. All paths kept the same physical support and
+token 66. Both substitutions together aligned every logit.
+A forced output can have different operands from the donor,
+so compare the original operator result separately.

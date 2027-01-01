@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P813–P817](#p813p817-design-and-acceptance) — **3/5 tasks complete** (T1064–T1068).
+[P813–P817](#p813p817-design-and-acceptance) — **4/5 tasks complete** (T1064–T1068).
 
 
 [P808–P812](#p808p812-design-and-acceptance) — **5/5 tasks complete** (T1059–T1063).
@@ -8279,9 +8279,9 @@ changes the observed operators or control outcomes.
 
 ## P816 — Compare per-head errors
 
-**Progress** — **0/1 engine tasks complete** (T1067). **P0**
+**Progress** — **1/1 engine tasks complete** (T1067). **P0**
 
-- [ ] **T1067** *(TODO)* T1066. Quantify local eager and exported errors. Pair equal inputs, isolate FP16 input changes and report the limits of the comparison.
+- [x] **T1067** *(DONE)* T1066. Quantify local eager and exported errors. Pair equal inputs, isolate FP16 input changes and report the limits of the comparison. — Both builds checked 12 untouched and eight forced head pairs. Two SDPA differences were adjacent FP16 values. [T1067](calibration/verification.md#t1067-results).
 
 ## P817 — Reconcile offline evidence
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P823–P827](#p823p827-design-and-acceptance) — **3/5 tasks complete** (T1074–T1078).
+[P823–P827](#p823p827-design-and-acceptance) — **4/5 tasks complete** (T1074–T1078).
 
 
 [P818–P822](#p818p822-design-and-acceptance) — **5/5 tasks complete** (T1069–T1073).
@@ -8392,9 +8392,9 @@ the attribution if any of the paired controls diverge.
 
 ## P826 — Trace the rotary-only change
 
-**Progress** — **0/1 engine tasks complete** (T1077). **P0**
+**Progress** — **1/1 engine tasks complete** (T1077). **P0**
 
-- [ ] **T1077** *(TODO)* T1076. Compare rounded FP64 references with the actual eager stages and swap exported contexts in both directions. Test isolated faults.
+- [x] **T1077** *(DONE)* T1076. Compare rounded FP64 references with the actual eager stages and swap exported contexts in both directions. Test isolated faults. — Native retained one probability difference and no context change. Export crossed one FP16 midpoint and both context swaps reproduced all donor logits. [T1077](calibration/verification.md#t1077-results).
 
 ## P827 — Reconcile offline evidence
 

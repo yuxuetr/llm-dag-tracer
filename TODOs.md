@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P868–P872](#p868p872-design-and-acceptance) — **0/5 tasks complete** (T1119–T1123).
+
+
 [P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
 
 
@@ -8859,3 +8862,55 @@ weights or opaque kernel costs. Preserve the public protocols.
 **Progress** — **1/1 engine tasks complete** (T1118). **P1**
 
 - [x] **T1118** *(DONE)* T1117. Reconcile both collections and pinned field counts, replay archived numerical evidence and prioritize further checks from the remaining gaps. — Each build passed 7,655 Python and 93 Rust tests. All 410 profiles and the native rebuild matched. The synthetic FP8 probe found that an incomplete scale grid can preserve the full output shape. [T1118](calibration/verification.md#t1118-results).
+
+
+## P868–P872 design and acceptance
+
+[T1118](calibration/verification.md#t1118-results) found that
+the current Transformers CPU reverse converter can return a
+full-sized tensor after an expert or a column of scales goes
+missing. The pinned header checks already validate physical
+shapes. The synthetic conversion checks cover 2D tiles and
+do not associate a stacked bank's grid with each original ID.
+
+Use the pinned V3.2 settings, deterministic BF16 matrices and
+a 128 × 128 reference independent of the returned grid. Check
+scale ownership before calling the reverse operation. Compare
+E4M3 bytes and reconstructed products at published width, then
+propagate both observed rounding endpoints with unchanged gate
+factors. Exercise separate physical projections and stacked
+storage on selected experts before allocating a full converted
+bank. Include intact, missing, edited and restored controls.
+Run offline with both Transformers builds. Keep synthetic
+evidence separate from released weights, dynamic activation
+quantization, hardware kernel costs and public protocols.
+
+## P868 — Validate expert scale ownership
+
+**Progress** — **0/1 engine tasks complete** (T1119). **P0**
+
+- [ ] **T1119** *(TODO)* T1118. Reject missing, broadcast, truncated and exchanged grids. Check UE8M0 values, exponent bytes, FP32 scales and zero tiles independently.
+
+## P869 — Check original-width FP8 conversion
+
+**Progress** — **0/1 engine tasks complete** (T1120). **P0**
+
+- [ ] **T1120** *(TODO)* T1119. Verify both projections of expert 208, isolate their effects, and check the channel 2,053 BF16 rounding boundary against independent sums.
+
+## P870 — Replay the rounding endpoints
+
+**Progress** — **0/1 engine tasks complete** (T1121). **P0**
+
+- [ ] **T1121** *(TODO)* T1120. Substitute each endpoint through the official parent with fixed factors. Separate the slot, reduction and shared addition, including the idle expert control.
+
+## P871 — Compare physical and stacked expert conversion
+
+**Progress** — **0/1 engine tasks complete** (T1122). **P1**
+
+- [ ] **T1122** *(TODO)* T1121. Compare separate gate, up and down conversions by original expert ID against stacked packed matrices. Detect a wrong split, missing or swapped expert and idle-slot damage.
+
+## P872 — Reconcile measured coverage
+
+**Progress** — **0/1 engine tasks complete** (T1123). **P1**
+
+- [ ] **T1123** *(TODO)* T1122. Reconcile both test collections and pinned fields, replay archived numerical evidence and prioritize the remaining verification gaps.

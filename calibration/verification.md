@@ -35568,3 +35568,111 @@ Suppressing the channel change failed. Head 0 channel 22
 differed from its rounded reference on both runs but stayed
 fixed between them. The paths use different inputs. This
 test assigns no kernel accuracy grade.
+
+### T1078 results
+
+Repeat the [T1073 offline checks](#t1073-results) with
+Python 3.12.9, PyTorch 2.15.0, Diffusers 0.43.0 and Transformers
+5.26.0 or 5.28.0.dev0 from clean source revision
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Run the six new checks with
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_cutoff`.
+Each build passed 7,427 distinct Python tests. The passing
+IDs matched the full fresh collection with generation enabled,
+including a loopback rerun of the sandbox-skipped two-rank
+Gloo test. The 18 reviewed warnings were 17 torch.export
+tensor assignments and one legacy weight normalization.
+Both offline Rust CLI runs passed 93 tests with the existing
+macOS SDK diagnostics. Pyright passed on src and tests in
+both environments. Ruff format and lint passed on 125 files.
+
+All 16 archive digests and 75 pinned configuration digests
+matched. The 74 FP32 requests in T919, 336 SDPA requests in
+T957 and T914 native rebuilds from the saved graphs matched
+their archives byte for byte. Of the 69 native passes,
+5,197 of 5,673 applicable fields remain verified. Of 476
+open fields, 414 are partial compute checks, 36 have unknown
+kernel costs, 15 lack headers, five lack position limits,
+three have conflicting index totals and three have mismatched
+logits shapes or storage dtypes. Across all 75 releases
+5,300 of 6,296 applicable fields are verified. None passes
+every applicable field. No public grade or protocol changed.
+
+#### Isolated routers at the published dimensions
+
+The T1074 decoder deliberately shrinks the gate to 12 experts
+and 48 input features. To check what carries over, use
+`test_yarn_numerics.pinned_yarn` for V3, R1 and V3.2.
+Compare the raw and effective hidden size, expert count,
+group count, selected groups, selected experts, normalization
+flag and scaling factor. All three declarations use sigmoid
+and `noaux_tc`. The corresponding Transformers classes
+`DeepseekV3TopkRouter` and `DeepseekV32TopkRouter` route 7168
+input features to 256 experts. They select four of eight
+groups of 32. Normalize the eight selected sigmoid scores and
+multiply by 2.5.
+
+For a CPU diagnostic instantiate only the official router.
+Use one thread and regenerate the same FP32 inputs for each
+configuration in this order.
+
+```python
+g = torch.Generator().manual_seed(seed)
+weight = torch.randn(256, 7168, generator=g) / math.sqrt(7168)
+bias = torch.empty(256).uniform_(-0.04, 0.04, generator=g)
+x = torch.randn(256, 7168, generator=g)
+```
+
+Keep the correction buffer in FP32. Capture the router's three
+top-k calls and run `attention_numerics.check_router` with
+256 valid rows. Compare with two FP64 projections, one from
+the original FP32 operands and one from the operands after
+conversion. In both cases add the bias after sigmoid, sort
+each group, sum its two highest scores, then mask the four
+losing groups before sorting experts. Compare sets by ID.
+Keep group and expert cutoffs at 1e-6.
+
+At seed 791 all three configurations gave the same results
+in both environments. FP32 and FP16 matched both reference
+sets. BF16 matched the rounded reference, but changed four
+group sets and 12 expert sets versus the original. Eight of
+those expert changes preserved group membership. These are
+shared synthetic inputs, so count the 256 rows only once.
+
+For V3.2, rounding only the activations to FP16 before the
+FP64 calculation replaced group 2 with 5 at row 85. Experts
+67 and 80 gave way to 176 and 193. Rounding only the weights
+replaced expert 66 with 140 at row 148 with unchanged groups.
+The original eighth-to-ninth gap there was 1.15242444e-6.
+Rounding both preserved every assignment at seed 791.
+Thus agreement after both casts can hide separate effects.
+
+Repeat V3.2 with seeds 791 through 796. All observed and
+reference gaps cleared the cutoff. Each entry counts rows
+whose set differs from the original FP64 calculation.
+
+| Cast | Groups per seed | Experts per seed | Changed expert sets |
+| --- | --- | --- | ---: |
+| FP16 | 0, 0, 0, 0, 0, 0 | 0, 1, 1, 0, 1, 0 | 3 / 1536 |
+| BF16 | 4, 0, 1, 1, 1, 2 | 12, 2, 2, 7, 6, 4 | 33 / 1536 |
+
+All selections agreed with FP64 on the same rounded operands.
+This experiment uses synthetic weights and activations. It
+does not run the released expert networks or measure any
+checkpoint's error rate.
+
+#### Priorities after T1078
+
+1. Turn the three pinned full-size router comparisons into
+   offline tests. Bind the official parameter, FP32 bias,
+   each candidate mask and actual normalized slot weights.
+   Reject a missing ranking and a biased normalization.
+2. Separate input, weight and joint casts on V3.2. Check the
+   exact group and expert IDs at rows 85 and 148 and the
+   additional seeds. Preserve strict ambiguity checks and
+   separate changes within winning groups from group changes.
+3. Replay those same router operands through export. Compare
+   rank inputs, selections and normalized weights with eager
+   and the two FP64 references before considering a larger
+   decoder. Keep the stable T1077 channel 22 discrepancy
+   separate from the intervention at channel 89.

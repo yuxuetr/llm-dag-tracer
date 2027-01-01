@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P843–P847](#p843p847-design-and-acceptance) — **1/5 tasks complete** (T1094–T1098).
+[P843–P847](#p843p847-design-and-acceptance) — **2/5 tasks complete** (T1094–T1098).
 
 
 [P838–P842](#p838p842-design-and-acceptance) — **5/5 tasks complete** (T1089–T1093).
@@ -8611,9 +8611,9 @@ alone excludes the sparse sum. Preserve public field grades.
 
 ## P844 — Verify every eager update
 
-**Progress** — **0/1 engine tasks complete** (T1095). **P0**
+**Progress** — **1/1 engine tasks complete** (T1095). **P0**
 
-- [ ] **T1095** *(TODO)* T1094. Match both linear operands, activation, multipliers and every index_add_ accumulator to the active expert and live destinations. Reject missing or duplicated updates, wrong slots and a changed intermediate accumulator.
+- [x] **T1095** *(DONE)* T1094. Match both linear operands, activation, multipliers and every index_add_ accumulator to the active expert and live destinations. Reject missing or duplicated updates, wrong slots and a changed intermediate accumulator. — All 32 block tests passed per build. Every eager projection, update and accumulator matched across all 36 slots in each case. [T1095](calibration/verification.md#t1095-results).
 
 ## P845 — Separate three rounding decisions
 

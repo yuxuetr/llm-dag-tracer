@@ -848,7 +848,14 @@ def precision_step(
 def export_precision_step(
   stage, trace, results, exported, expected, prefix, dtype, decisions, *, budget=3
 ):
-  assert len(trace.keys) == len(trace.calls) == len(trace.ranks) == 2
+  if any(len(records) != 2 for records in (trace.keys, trace.scores, trace.ranks, trace.calls)):
+    raise ValueError(f"{stage}: missing or repeated index or attention observations")
+  # A missing input must not silently remove its matching output from the check.
+  for i in (0, 1):
+    for role in ("indexer", "kv_latent", "k_rope"):
+      name = f"{role}_{i}"
+      if exported.get(name) is None:
+        raise ValueError(f"{stage}: missing past_{name}")
   for port in ("logits", *(f"present_{k}" for k in exported)):
     if results.get(port) is None:
       raise ValueError(f"{stage}: missing {port}")

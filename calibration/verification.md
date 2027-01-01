@@ -34051,3 +34051,45 @@ prefixes out of 18, with 44 group and 139 expert differences over
 FP16 constructor remains excluded at query 819. Every completed
 prefix differed from FP64 at least once. No whole request qualifies
 for a matched-path precision bound.
+
+### T1041 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_released`
+on both [T946 builds](#t946-results). Vary the same three seeds
+as [T1040](#t1040-results). At token 2048 both layers keep every
+column. At token 2049 each layer drops one physical column. The
+table gives zero-based indices and sorted router assignments.
+
+| Seed | Dropped in layers 0, 1 | Groups at 2048 → 2049 | Experts at 2048 → 2049 |
+| --- | --- | --- | --- |
+| 789 | 1712, 1586 | 1,2 → 1,2 | 4,5,7 → 5,7,8 |
+| 790 | 892, 648 | 0,2 → 0,2 | 2,6,8 → 0,1,8 |
+| 791 | 33, 1437 | 2,3 → 1,2 | 7,10,11 → 3,6,8 |
+
+Per build, 18 settings × 2 paths × 2 steps gave 72 routed
+decisions and 144 layer key sets. All agreed with the independent
+FP64 references. Of these, 48 routed decisions and 96 key sets
+are new. Each setting has 32 native and 54 export measurements,
+1,548 observations in all. The native and exported paths begin
+with the same saved 2047-token prefix and advance independently.
+Both boundary steps are checked even when the prefix router
+disagrees or is ambiguous. The last MoE cannot change either
+layer's cached keys in this fixture. These observations do not
+qualify any full request or establish numerical bounds.
+
+Previously deleting an index score array reached an unlabelled
+assertion. Require two records for each of compact keys, scores,
+ranks and attention calls. Check all six input states by name
+independently of the outputs. On the second export remove and
+repeat each observation type and remove each input and output
+in turn. Both builds report the affected stage and reject the
+faults. Restore the original measurements after each challenge.
+
+The 19 selected tests passed per build, including the history
+fault control. Recheck native `ranking` at length 2049 before
+filtering overlaps. None of the 36 layer decisions had a tie,
+overlap or change. The smallest gap between the two lowest
+FP32 scores was 0.0001302566 at seed 790, FP16 whole cast,
+layer zero. Its FP64 gap was 0.0001257004. The exported checks
+also require an empty decision log. These margins describe
+this sample only.

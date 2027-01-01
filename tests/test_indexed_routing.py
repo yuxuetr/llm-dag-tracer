@@ -940,25 +940,33 @@ def released_decoder(pinned, dtype, policy, *, seed=789):
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("policy", ["parameters", "constructor", "whole"])
+@pytest.mark.parametrize(
+  "seed,dropped,boundary,eviction",
+  [
+    (789, (1712, 1586), ([1, 2], [4, 5, 7]), ([1, 2], [5, 7, 8])),
+    (790, (892, 648), ([0, 2], [2, 6, 8]), ([0, 2], [0, 1, 8])),
+    (791, (33, 1437), ([2, 3], [7, 10, 11]), ([1, 2], [3, 6, 8])),
+  ],
+)
 @torch.no_grad()
-def test_joint_released(pinned_yarn, dtype, policy, monkeypatch):
-  case, model, weights, grid = released_decoder(pinned_yarn, dtype, policy)
+def test_joint_released(pinned_yarn, dtype, policy, seed, dropped, boundary, eviction, monkeypatch):
+  case, model, weights, grid = released_decoder(pinned_yarn, dtype, policy, seed=seed)
   indexed.use_rounded_phases(monkeypatch, grid)
-  ids, pos, mask, cache, history = indexed.released_history(model)
+  ids, pos, mask, cache, history = indexed.released_history(model, seed=seed)
   assert len(history) == 6
   changes, native, _ = native_request(
     (model, weights, ids, grid, pos, mask), (2048, 2049), warm=(cache, history)
   )
   assert not changes and len(native) == 32
-  for end, experts in ((2048, [4, 5, 7]), (2049, [5, 7, 8])):
+  for end, (groups, experts) in ((2048, boundary), (2049, eviction)):
     stage = f"export.{end}"
     prefix = mask[:, :end]
     expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
-    assert expected["group_ids_1"].flatten().tolist() == [1, 2]
+    assert expected["group_ids_1"].flatten().tolist() == groups
     assert expected["expert_ids_1"].flatten().tolist() == experts
-    for i, dropped in enumerate((1712, 1586)):
+    for i, column in enumerate(dropped):
       missing = (~expected[f"visible_{i}"][0, 0]).nonzero().flatten().tolist()
-      assert missing == ([] if end == 2048 else [dropped])
+      assert missing == ([] if end == 2048 else [column])
     previous = history
     trace, results = indexed.replay_indexed(
       case, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, previous
@@ -969,6 +977,19 @@ def test_joint_released(pinned_yarn, dtype, policy, monkeypatch):
     assert not decisions and not changes and len(errors) == 27 and len(history) == 6
 
   # Challenge the same second export without recomputing the 2047-token prefix.
+  for observations in (trace.scores, trace.keys, trace.ranks, trace.calls):
+    item = observations.pop()
+    with pytest.raises(ValueError, match="export.2049: missing or repeated"):
+      check({}, {})
+    observations.extend([item, item])
+    with pytest.raises(ValueError, match="export.2049: missing or repeated"):
+      check({}, {})
+    observations.pop()
+  for name in list(previous):
+    state = previous.pop(name)
+    with pytest.raises(ValueError, match=f"export.2049: missing past_{name}"):
+      check({}, {})
+    previous[name] = state
   mixture = trace.mixture
   assert mixture is not None
   for tensor, role in (

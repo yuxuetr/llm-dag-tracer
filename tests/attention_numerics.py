@@ -27,6 +27,7 @@ ROUTED_INDEX = {
   "mla_routed_yarn_wide": (3, ("dense", "sparse")),
   "mla_routed_index_yarn_wide": (2048, ("dense", "sparse")),
   "mla_early_yarn_wide": (3, ("sparse", "dense")),
+  "mla_early_index_yarn_wide": (2048, ("sparse", "dense")),
 }
 INDEX_BUDGETS = {
   "mla_sparse_yarn_wide": 3,

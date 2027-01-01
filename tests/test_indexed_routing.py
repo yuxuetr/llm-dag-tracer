@@ -155,7 +155,7 @@ def route_errors(stage, observed, expected, mask, dtype, changes, *, layer=1):
   return {} if changes else errors
 
 
-def native_request(inputs, ends, *, warm=None):
+def native_request(inputs, ends, *, warm=None, expected_decisions=None):
   model, weights, ids, grid, pos, mask = inputs
   (layer,) = [i for i, kind in enumerate(model.config.mlp_layer_types) if kind == "sparse"]
   block = model.model.layers[layer].mlp
@@ -212,6 +212,8 @@ def native_request(inputs, ends, *, warm=None):
     if end == 8:
       handoff = history
     start = end
+  if expected_decisions is not None:
+    assert decisions == expected_decisions
   changes.update({key: value for key, value in decisions.items() if value != "overlap"})
   return changes, {} if changes else errors, handoff
 
@@ -1271,6 +1273,41 @@ def released_decoder(pinned, dtype, policy, *, seed=789):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize(
+  "seed,dtype,dropped,boundary,eviction",
+  [
+    (789, torch.bfloat16, (1712, 1963), ([1, 2], [4, 5, 7]), ([1, 2], [4, 5, 8])),
+    (789, torch.float16, (1712, 1963), ([1, 2], [4, 5, 7]), ([1, 2], [4, 5, 8])),
+    (791, torch.bfloat16, (33, 1437), ([2, 3], [7, 10, 11]), ([1, 2], [3, 6, 8])),
+  ],
+)
+@torch.no_grad()
+def test_joint_released_early(pinned_yarn, seed, dtype, dropped, boundary, eviction, monkeypatch):
+  _, model, weights, grid = released_decoder(pinned_yarn, dtype, "parameters", seed=seed)
+  move_mixture_first(model, weights)
+  case = "mla_early_index_yarn_wide"
+  cfg = a.config(case)
+  assert cfg.index_topk == 2048 and cfg.mlp_layer_types == ["sparse", "dense"]
+  if seed == 791:
+    with pytest.raises(a.NumericalConflict, match="index_topk"):
+      a.prepare_export(EARLY_CASE, model, "export.2048", 1, 3, 2047)
+  indexed.use_rounded_phases(monkeypatch, grid)
+  request = indexed.released_history(model, seed=seed)
+  check_released_steps(
+    case,
+    model,
+    weights,
+    grid,
+    request,
+    dropped,
+    boundary,
+    eviction,
+    layer=0,
+    overlap=seed == 789 and dtype == torch.bfloat16,
+  )
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("policy", ["parameters", "constructor", "whole"])
 @pytest.mark.parametrize(
@@ -1285,18 +1322,28 @@ def released_decoder(pinned, dtype, policy, *, seed=789):
 def test_joint_released(pinned_yarn, dtype, policy, seed, dropped, boundary, eviction, monkeypatch):
   case, model, weights, grid = released_decoder(pinned_yarn, dtype, policy, seed=seed)
   indexed.use_rounded_phases(monkeypatch, grid)
-  ids, pos, mask, cache, history = indexed.released_history(model, seed=seed)
+  request = indexed.released_history(model, seed=seed)
+  check_released_steps(case, model, weights, grid, request, dropped, boundary, eviction, layer=1)
+
+
+def check_released_steps(
+  case, model, weights, grid, request, dropped, boundary, eviction, *, layer, overlap=False
+):
+  ids, pos, mask, cache, history = request
   assert len(history) == 6
   changes, native, _ = native_request(
-    (model, weights, ids, grid, pos, mask), (2048, 2049), warm=(cache, history)
+    (model, weights, ids, grid, pos, mask),
+    (2048, 2049),
+    warm=(cache, history),
+    expected_decisions={("native", 1, 0, 2048): "overlap"} if overlap else {},
   )
   assert not changes and len(native) == 32
   for end, (groups, experts) in ((2048, boundary), (2049, eviction)):
     stage = f"export.{end}"
     prefix = mask[:, :end]
     expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
-    assert expected["group_ids_1"].flatten().tolist() == groups
-    assert expected["expert_ids_1"].flatten().tolist() == experts
+    assert expected[f"group_ids_{layer}"].flatten().tolist() == groups
+    assert expected[f"expert_ids_{layer}"].flatten().tolist() == experts
     for i, column in enumerate(dropped):
       missing = (~expected[f"visible_{i}"][0, 0]).nonzero().flatten().tolist()
       assert missing == ([] if end == 2048 else [column])
@@ -1307,7 +1354,10 @@ def test_joint_released(pinned_yarn, dtype, policy, seed, dropped, boundary, evi
     check = partial(joint_export_step, stage, model, trace, results, previous, expected, prefix)
     decisions = {}
     errors, history = check(decisions, changes)
-    assert not decisions and not changes and len(errors) == 27 and len(history) == 6
+    # At length 2049 the error intervals can overlap without a tie or a changed key.
+    assert decisions == ({("export", 1, 0, 2048): "overlap"} if overlap and end == 2049 else {})
+    assert not changes and len(errors) == 27 and len(history) == 6
+    assert f"{stage}.selected_{layer}" in errors
 
   # Challenge the same second export without recomputing the 2047-token prefix.
   for observations in (trace.scores, trace.keys, trace.ranks, trace.calls):
@@ -1327,9 +1377,10 @@ def test_joint_released(pinned_yarn, dtype, policy, seed, dropped, boundary, evi
   assert mixture is not None
   for tensor, role in (
     (trace.ranks[0], "indexer_0: invalid rank"),
-    (mixture.calls["topk"][1][1], "group_ids_1"),
-    (mixture.calls["topk"][2][1], "expert_ids_1"),
-    (mixture.calls["reduce"][0][1], "sum_1"),
+    (trace.ranks[1], "indexer_1: invalid rank"),
+    (mixture.calls["topk"][1][1], f"group_ids_{layer}"),
+    (mixture.calls["topk"][2][1], f"expert_ids_{layer}"),
+    (mixture.calls["reduce"][0][1], f"sum_{layer}"),
     (results["present_indexer_1"], "indexer_1"),
   ):
     original = tensor.clone()

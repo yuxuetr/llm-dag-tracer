@@ -34527,3 +34527,47 @@ failed. Seed 791 in FP16 stopped after 17 completed chunks
 at offset 25 of the next chunk. The [T1047 exclusions](#longer-early-routing-probe)
 remain in force. No changed or excluded prefix counts as an
 end-to-end precision pass.
+
+### T1052 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_released`
+on both offline builds. All three early cases first failed
+because only the three-key early schedule was available. Add
+the 2048-key sparse then dense fixture. Reuse the initial
+weights and reference from [T1051](#t1051-results) on each
+eligible setting. Recreate the same prefix, then advance native
+and exported decoding independently from the saved six states.
+
+| Seed | Dtype | Evictions in layers 0, 1 | Groups at 2048 → 2049 | Experts at 2048 → 2049 |
+| --- | --- | --- | --- | --- |
+| 789 | BF16 | 1712, 1963 | 1,2 → 1,2 | 4,5,7 → 4,5,8 |
+| 789 | FP16 | 1712, 1963 | 1,2 → 1,2 | 4,5,7 → 4,5,8 |
+| 791 | BF16 | 33, 1437 | 2,3 → 1,2 | 7,10,11 → 3,6,8 |
+
+At length 2048 every column is visible. At 2049 each layer
+omits the indicated zero-based column. Per build all 24 new
+layer selections and 12 router decisions agree with FP64.
+For seed 789 the second eviction changes from 1586 in the
+[final-layer control](#t1041-results) to 1963. Moving the whole
+MLP changes more than a single routing decision.
+
+The first export check for seed 789 in BF16 failed because it
+assumed disjoint score intervals. Inspect `ranking` before the
+native path filters overlaps. At length 2049 in layer one,
+both paths retain 1586 and drop 1963. Their scores are
+−0.02609387785 and −0.02626987174 respectively. The FP64
+scores are −0.02619928236 and −0.02633412304. Center each
+interval on the reference score with radius equal to its
+observed absolute error. The lowest retained lower endpoint
+minus the discarded upper endpoint is −3.48151e-5. Require
+this overlap on both paths and no other events. A tie or
+changed winner still fails.
+
+Both builds passed 22 cases. Each setting yielded 32 native
+and 54 exported measurements. On the second export both
+layers rejected damaged ranks. Missing or repeated observations,
+missing state ports and corrupted dispatch, reduction or
+indexer outputs also failed. The three-key fixture rejected
+the larger budget. Boundary agreement supplies no precision
+bound for the earlier divergent prefixes. No three-key error
+limits were reused.

@@ -2028,8 +2028,18 @@ In exported decode, only later queries that read that slot changed
 logits. A [shorter handoff](calibration/verification.md#t1048-results)
 also checks queries with fewer than three keys, including fully
 masked rows. At seed 854 the fifth token picked different experts
-under eager attention and SDPA. These diagnostics use synthetic
-inputs and weights.
+under eager attention and SDPA. The [attention inputs](calibration/verification.md#t1049-results)
+matched. [Swapping that token's context](calibration/verification.md#t1050-results)
+before the output projection reproduced the other backend's
+expert choice in both directions.
+
+With the MoE first and a 2048-key budget, three of six
+[long prefixes](calibration/verification.md#t1051-results) had
+ambiguous cutoffs. The other three changed experts at 25 of
+6,141 positions. All 24 [boundary key sets](calibration/verification.md#t1052-results)
+and 12 routing decisions matched FP64. At seed 789, BF16 score
+intervals overlapped at the first eviction on both paths.
+These synthetic checks establish no whole-request precision bound.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

@@ -364,26 +364,29 @@ def joint_export_step(stage, model, trace, results, history, expected, prefix, d
   return errors, states
 
 
-@torch.no_grad()
-def joint_request(inputs):
+def joint_decode(inputs, case, end, history, decisions, changes):
   model, weights, ids, grid, pos, mask = inputs
+  stage = f"export.{end}"
+  prefix = mask[:, :end].contiguous()
+  with pytest.MonkeyPatch.context() as patch:
+    indexed.use_rounded_phases(patch, grid)
+    expected = a.reference(weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True)
+  trace, results = indexed.replay_indexed(
+    case, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, history
+  )
+  errors, states = joint_export_step(
+    stage, model, trace, results, history, expected, prefix, decisions, changes
+  )
+  return errors, states, results["logits"], trace.calls[1][0][3]
+
+
+@torch.no_grad()
+def joint_request(inputs, *, case=CASE):
   native, errors, history = native_request(inputs, CHUNKS)
   assert len(history) == 6
   exported, decisions = {}, {}
   for end in (9, 10):
-    stage = f"export.{end}"
-    prefix = mask[:, :end].contiguous()
-    with pytest.MonkeyPatch.context() as patch:
-      indexed.use_rounded_phases(patch, grid)
-      expected = a.reference(
-        weights, ids[:, :end], prefix, pos[:, :end], end - 1, include_sdpa=True
-      )
-    trace, results = indexed.replay_indexed(
-      CASE, model, stage, ids[:, end - 1 : end], pos[:, end - 1 : end], prefix, grid, history
-    )
-    step, history = joint_export_step(
-      stage, model, trace, results, history, expected, prefix, decisions, exported
-    )
+    step, history, _, _ = joint_decode(inputs, case, end, history, decisions, exported)
     errors.update(step)
   exported.update({key: value for key, value in decisions.items() if value != "overlap"})
   return {} if native or exported else errors, native, exported
@@ -410,13 +413,15 @@ def test_joint_export(pinned_yarn, seed, dtype, cast):
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
-@pytest.mark.parametrize("parameters", [False, True])
-def test_joint_export_after_change(pinned_yarn, monkeypatch, parameters):
-  inputs = (
-    prepared_inputs(pinned_yarn, 1017, torch.bfloat16)
-    if parameters
-    else routed_inputs(pinned_yarn, 800, torch.bfloat16, False)
-  )
+@pytest.mark.parametrize("seed", [800, 1017, 1020])
+def test_joint_export_after_change(pinned_yarn, monkeypatch, seed):
+  case, layer = (EARLY_CASE, 0) if seed == 1020 else (CASE, 1)
+  if seed == 1020:
+    inputs = early_inputs(pinned_yarn, seed, torch.bfloat16, True)
+  elif seed == 1017:
+    inputs = prepared_inputs(pinned_yarn, seed, torch.bfloat16)
+  else:
+    inputs = routed_inputs(pinned_yarn, seed, torch.bfloat16, False)
   replay = indexed.replay_indexed
 
   def corrupt(*args):
@@ -441,12 +446,12 @@ def test_joint_export_after_change(pinned_yarn, monkeypatch, parameters):
   for fault, role in (
     ("rank", "indexer_0"),
     ("state", "missing present_k_rope_0"),
-    ("ids", "expert_ids_1"),
-    ("sum", "sum_1"),
+    ("ids", f"expert_ids_{layer}"),
+    ("sum", f"sum_{layer}"),
     ("history", "indexer_0: changed"),
   ):
     with pytest.raises(ValueError, match=f"export.10.*{role}"):
-      joint_request(inputs)
+      joint_request(inputs, case=case)
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -597,19 +602,24 @@ def test_joint_early(pinned_yarn, seed, dtype, parameters):
     if seed == 1020 and parameters:
       expected["group", 1, 8] = ((0, 1), (1, 3))
       expected["expert", 1, 8] = ((1, 4, 5), (4, 5, 11))
-  for ends in ((10,), CHUNKS):
-    if seed == 819:
+  if seed == 819:
+    for ends in ((10,), CHUNKS):
       with pytest.raises(ValueError, match="ambiguous index cutoff"):
         native_request(inputs, ends)
-      continue
-    changes, errors, _ = native_request(inputs, ends)
-    assert changes == expected
-    if changes:
-      assert not errors
-    else:
-      assert len(errors) == 16 * len(ends)
-      for end in ends:
-        assert f"native.{end}.router_logits_0" in errors
+    return
+  changes, full, _ = native_request(inputs, (10,))
+  errors, native, exported = joint_request(inputs, case=EARLY_CASE)
+  assert changes == native == expected
+  assert exported == {key: value for key, value in expected.items() if key[-1] >= 8}
+  if changes:
+    assert not full and not errors
+  else:
+    assert len(full) == 16 and len(errors) == 134
+    assert "native.10.router_logits_0" in full
+    for end in CHUNKS:
+      assert f"native.{end}.router_logits_0" in errors
+    for end in (9, 10):
+      assert f"export.{end}.selected_0" in errors
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -674,8 +684,9 @@ def test_joint_early_causality(pinned_yarn, seed, row, query, affected):
   prepared = early_inputs(pinned_yarn, seed, torch.bfloat16, True)
   mask = constructor[-1].bool()
 
-  def replay(inputs, replacement=None):
+  def replay(inputs, replacement=None, *, end=10):
     model, _, ids, _, pos, prefix = inputs
+    ids, pos, prefix = ids[:, :end], pos[:, :end], prefix[:, :end].contiguous()
     first, second = model.model.layers
     seen = {}
 
@@ -743,6 +754,30 @@ def test_joint_early_causality(pinned_yarn, seed, row, query, affected):
   reads = baseline["support"][row, :, :, query].any(0) & mask[row]
   reads[query] = True
   assert reads.nonzero().flatten().tolist() == affected
+
+  def decode(history, q):
+    decisions, changes = {}, {}
+    errors, states, logits, support = joint_decode(
+      constructor, EARLY_CASE, q + 1, history, decisions, changes
+    )
+    assert not changes and set(decisions.values()) <= {"overlap"}
+    assert len(errors) == 27 and len(states) == 6
+    assert torch.equal(support, baseline["support"][:, :1, q : q + 1, : q + 1])
+    return states, logits
+
+  # Hand off only the native prefix through the intervention. Decode both
+  # branches with the same constructor gate and no further substitutions.
+  original = a.cache_states(replay(constructor, end=query + 1))
+  altered = a.cache_states(replay(constructor, target, end=query + 1))
+  for q in range(query + 1, mask.size(1)):
+    original, logits = decode(original, q)
+    altered, substituted = decode(altered, q)
+    for name, before in original.items():
+      diff = (before != altered[name]).flatten(1, -2).any(-1)
+      index = slot if name == "indexer_1" else query
+      assert diff.nonzero().tolist() == ([[row, index]] if name.endswith("_1") else []), name
+    delta = (logits != substituted).any(-1)
+    assert delta.nonzero().tolist() == ([[row, 0]] if q in affected else [])
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)

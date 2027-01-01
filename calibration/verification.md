@@ -34199,3 +34199,37 @@ product input, sum and residual operand separately. The live
 checks rejected all 25 faults. The original records reproduced
 the original errors. The final-layer controls retain their
 original labels and checks.
+
+### T1045 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_early or joint_export'`.
+Seed 1020 initially failed in both dtypes at the missing dense
+projection when the request reused the final-layer case. Use
+the early fixture for both exported steps. Keep full and chunked
+native requests, start export with the six native states at
+length eight and pass only the exported states to the next step.
+
+Of 16 settings per build, seed 819 still excludes four at the
+independent ambiguous index cutoff. Ten of the other 12 match
+throughout, with 134 measurements each on the chunked and
+exported paths combined. For BF16 seed 854 the constructor
+changes experts on row 0 at query 4 in the prefix. Both exported
+steps match on their own. For BF16 seed 1020 with rounded
+parameters, both native and exported paths change groups from
+0,1 to 1,3 and experts from 1,4,5 to 4,5,11 at row 1, query 8.
+After this disagreement, invalid ranks, a missing rotary output,
+invalid expert IDs, a wrong sum and damaged history at query 9
+must still fail. Neither changed request contributes measurements
+to a matched set. No final-layer error limits apply here.
+
+For the separate [single-assignment intervention](#t1039-results),
+stop the native prefixes immediately after the substitution.
+Run each remaining token through the unmodified constructor
+export on each branch. Both keep the native second-layer
+attention support, unchanged layer-zero states and the single
+difference in each layer-one cache. Only queries 5, 6 and 7
+on row 0 read the changed slot and change logits for seed 854.
+Queries 8 and 9 skip it. For seed 1020 query 9 skips the changed
+slot and its logits are identical. All six suffix comparisons
+also check the neighboring row. The intervention is diagnostic
+and separate from the normal two-step replay.

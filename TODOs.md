@@ -3,6 +3,9 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P803–P807](#p803p807-design-and-acceptance) — **0/5 tasks complete** (T1054–T1058).
+
+
 [P798–P802](#p798p802-design-and-acceptance) — **5/5 tasks complete** (T1049–T1053).
 
 
@@ -8116,3 +8119,59 @@ limits, production changes or public evidence upgrades.
 **Progress** — **1/1 engine tasks complete** (T1053). **P1**
 
 - [x] **T1053** *(DONE)* T1052. Run both offline suites, replay archived evidence, reconcile model coverage and document remaining gaps with reproducible next checks. — Both environments passed 7,393 Python and 93 Rust tests. Archived evidence matched. Two single-token probes distinguish retained and evicted columns. [T1053](calibration/verification.md#t1053-results).
+
+
+## P803–P807 design and acceptance
+
+The [two T1053 probes](calibration/verification.md#priorities-after-t1053)
+leave a routing question and a score attribution question. Both
+use synthetic DeepSeek V3.2 on CPU with the 2048-key budget.
+Keep the checks in the existing numerical tests. Do not change
+the cutoff rules, public evidence, protocol or production model.
+
+For seed 791 BF16, save an untouched prefix. In fresh runs force
+only query 1437 or 1040 to use its independent FP64 expert set.
+Reweight from the live logits. Check dispatch, every neighbor
+and the exact position of each state change. Decode lengths
+2048 and 2049 natively and by export, retaining each run's own
+six states. Compare each with its matching control, including
+the case where a stored position is no longer read.
+
+For seed 789 BF16, capture layer one's normalized FP64 input
+before and after moving the MoE. Under identical rounded phases,
+vary the query and current key independently. Check the full
+score vector, physical columns and mixed past-key controls in
+both directions. Separate the per-head weights from the query
+projection and corroborate with independent score arithmetic.
+Reject single faults even if the eviction is unchanged. Report
+forced decisions separately from observed ones on both builds.
+
+## P803 — Validate one forced prefix assignment
+
+**Progress** — **0/1 engine tasks complete** (T1054). **P0**
+
+- [ ] **T1054** *(TODO)* T1053. Check unchanged logits, normalized dispatch and all six prefix tensors. Reject shifted, missing and extra changes.
+
+## P804 — Trace the first eviction after a forced assignment
+
+**Progress** — **0/1 engine tasks complete** (T1055). **P0**
+
+- [ ] **T1055** *(TODO)* T1054. Replay the two prefixes with untouched controls on native and exported paths. Check actual reads, logits, carried state and damaged support.
+
+## P805 — Isolate the current query and key
+
+**Progress** — **0/1 engine tasks complete** (T1056). **P0**
+
+- [ ] **T1056** *(TODO)* T1055. Separate the last query from its key in both directions and verify the past-key controls and all physical scores.
+
+## P806 — Verify the head contributions
+
+**Progress** — **0/1 engine tasks complete** (T1057). **P0**
+
+- [ ] **T1057** *(TODO)* T1056. Split the query projection from the head weights. Cross-check score arithmetic, cutoffs and selected columns with targeted negative controls.
+
+## P807 — Reconcile offline evidence
+
+**Progress** — **0/1 engine tasks complete** (T1058). **P1**
+
+- [ ] **T1058** *(TODO)* T1057. Run both suites and archive comparisons. Recount public fields, distinguish synthetic findings and record reproducible next checks.

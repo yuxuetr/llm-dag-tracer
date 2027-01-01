@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P781–P785](#p781p785-design-and-acceptance) — **2/5 tasks complete** (T1032–T1036).
+[P781–P785](#p781p785-design-and-acceptance) — **3/5 tasks complete** (T1032–T1036).
 
 [P780](#p780--scope-router-cutoffs-to-valid-queries) — **1/1 tasks complete** (T1031).
 
@@ -7899,9 +7899,9 @@ public fields and checkpoint byte accounting unchanged.
 
 ## P783 — Calibrate the parameter cast
 
-**Progress** — **0/1 engine tasks complete** (T1034). **P1**
+**Progress** — **1/1 engine tasks complete** (T1034). **P1**
 
-- [ ] **T1034** *(TODO)* T1033. Use T946 on seeds 1029–1032 for the parameter-only three-key path. Freeze both build maxima by dtype, path and role before testing 1033–1036. Record exclusions, missing evidence and bound failures independently of T1028.
+- [x] **T1034** *(DONE)* T1033. Use T946 on seeds 1029–1032 for the parameter-only three-key path. Freeze both build maxima by dtype, path and role before testing 1033–1036. Record exclusions, missing evidence and bound failures independently of T1028. — Seven of eight requests matched in each split. All 938 holdout measurements passed per build. The original T1028 guard still rejects FP16 seed 1031. [T1034](calibration/verification.md#t1034-results).
 
 ## P784 — Check routed eviction and handoff
 

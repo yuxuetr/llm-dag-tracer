@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P848–P852](#p848p852-design-and-acceptance) — **2/5 tasks complete** (T1099–T1103).
+[P848–P852](#p848p852-design-and-acceptance) — **3/5 tasks complete** (T1099–T1103).
 
 
 [P843–P847](#p843p847-design-and-acceptance) — **5/5 tasks complete** (T1094–T1098).
@@ -8674,9 +8674,9 @@ checkpoint or public field promotion follows from these probes.
 
 ## P850 — Isolate shared down projection rounding
 
-**Progress** — **0/1 engine tasks complete** (T1101). **P0**
+**Progress** — **1/1 engine tasks complete** (T1101). **P0**
 
-- [ ] **T1101** *(TODO)* T1100. Hold the observed activation fixed. Compare full and split FP64 products, one final cast, rounded partials and native split projections. Use controls that distinguish arithmetic from lost or swapped slices.
+- [x] **T1101** *(DONE)* T1100. Hold the observed activation fixed. Compare full and split FP64 products, one final cast, rounded partials and native split projections. Use controls that distinguish arithmetic from lost or swapped slices. — Both builds passed 52 expert tests. Full and split FP64 agreed. Partial rounding changed 3,818 V2 BF16 elements and 1,525 on Lite. [T1101](calibration/verification.md#t1101-results).
 
 ## P851 — Rejoin the official MoE parent
 

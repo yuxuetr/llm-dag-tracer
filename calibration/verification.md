@@ -35005,3 +35005,27 @@ is closer to a higher-precision calculation.
    under the same physical mask, including the BF16 case with
    identical index scores. Keep these observations separate
    from the full-prefix reference and release field counts.
+
+### T1064 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_context_reads`
+under the [T1063 environments](#t1063-results) with one CPU
+thread and offline Hub access. Use the early-MoE seed 789
+decoder with the parameter cast and a native 2048-token prefix.
+Observe the real eager matrix products or exported SDPA and
+the query and output linears in each layer. Reproject from the
+rounded query residual and compressed KV state. V3.2 rotates
+adjacent pairs at position 163839 and concatenates the real and
+imaginary halves. Keeping the pairs interleaved failed on both
+builds. Verify all 2,049 keys and values including the hidden
+column. Require a scale of `192**-0.5 * gain * gain` with
+`gain = 1 + 0.1 * log(40)`.
+
+Each build passed eight layer checks across both paths and
+casts. All four heads excluded 1712 then 1963. Eager used the
+minimum finite value of the parameter dtype in its additive
+mask and zero probability at those slots. SDPA used a boolean
+mask. All 512 context elements per layer reached the correct
+output projection in order. Missing or repeated layers, reversal,
+a shifted mask, missing reads, the unscaled gain and single
+coordinate faults failed with the original logits untouched.

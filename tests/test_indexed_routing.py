@@ -2207,6 +2207,162 @@ def test_joint_live_past_key(pinned_yarn, dtype, export):
           check_past_key(baseline, run._replace(states=broken), source, slot)
 
 
+def context_prefix(pinned, dtype):
+  _, model, weights, _ = released_decoder(pinned, dtype, "parameters")
+  move_mixture_first(model, weights)
+  return model, live_index_prefix(model)
+
+
+class LiveContexts(TorchFunctionMode):
+  """Follow each V3.2 query projection through attention to its output linear."""
+
+  def __init__(self):
+    super().__init__()
+    self.calls = []
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    options = kwargs or {}
+    out = func(*args, **options)
+    if not args or not isinstance(args[0], torch.Tensor) or a.is_fake(args[0]):
+      return out
+    x = args[0]
+    aten = torch.ops.aten
+    if func in (torch.nn.functional.linear, aten.linear.default):
+      if args[1].shape == (768, 20):
+        self.calls.append({"residual": x.clone(), "query_weight": args[1]})
+      elif args[1].shape == (48, 512):
+        self.record(projected=x, output_weight=args[1])
+    elif func is aten.scaled_dot_product_attention.default:
+      assert len(args) == 4 and options.keys() == {"scale"}
+      self.record(query=x, key=args[1], value=args[2], mask=args[3], context=out, **options)
+    elif func is torch.matmul and x.shape == (1, 4, 1, 192):
+      self.record(query=x, key=args[1].transpose(-1, -2))
+    elif x.shape == (1, 4, 1, 2049):
+      if func is torch.Tensor.mul:
+        self.record(scale=args[1])
+      elif func is torch.Tensor.add:
+        self.record(mask=args[1])
+      elif func is torch.matmul:
+        self.record(probabilities=x, value=args[1], context=out)
+    return out
+
+  def record(self, **terms):
+    if not self.calls or self.calls[-1].keys() & terms.keys():
+      raise ValueError("missing or repeated attention read")
+    self.calls[-1].update(
+      {k: v.clone() if isinstance(v, torch.Tensor) else v for k, v in terms.items()}
+    )
+
+
+def context_step(model, cache, step):
+  with LiveContexts() as trace:
+    run = step(model, cache)
+  return run, trace.calls
+
+
+def check_context_reads(model, run, step, calls):
+  if len(calls) != 2:
+    raise ValueError("missing or repeated attention layer")
+  gain = 1 + 0.1 * math.log(40)
+  angle = model.model.rotary_emb.inv_freq * 163839
+  for i, (call, dropped) in enumerate(zip(calls, (1712, 1963), strict=True)):
+    attn = model.model.layers[i].self_attn
+    fields = {
+      "query_weight",
+      "output_weight",
+      "residual",
+      "query",
+      "key",
+      "value",
+      "mask",
+      "scale",
+      "context",
+      "projected",
+    }
+    if step is live_index_step:
+      fields.add("probabilities")
+    for name in sorted(fields):
+      if call.get(name) is None:
+        raise ValueError(f"layer {i}: missing {name}")
+
+    def exact(name, target, call=call, i=i):
+      actual = call[name]
+      if actual.dtype != target.dtype or not torch.equal(actual, target):
+        raise a.NumericalConflict(f"layer {i}: wrong {name}")
+
+    exact("query_weight", attn.q_b_proj.weight)
+    exact("output_weight", attn.o_proj.weight)
+    q = attn.q_b_proj(call["residual"]).view(1, 4, 1, 192)
+    lo, hi = q[..., 128::2], q[..., 129::2]
+    c, s = angle.cos().to(q), angle.sin().to(q)
+    # V3.2 reads adjacent pairs but emits the real half before the imaginary half.
+    rotated = torch.cat((lo * c - hi * s, hi * c + lo * s), -1)
+    exact("query", torch.cat((q[..., :128], rotated), -1))
+    kv = attn.kv_b_proj(run.states[f"kv_latent_{i}"]).view(1, 2049, 4, 256).transpose(1, 2)
+    rope = run.states[f"k_rope_{i}"].expand(-1, 4, -1, -1)
+    exact("key", torch.cat((kv[..., :128], rope), -1))
+    exact("value", kv[..., 128:])
+    if call["scale"] != 192**-0.5 * gain * gain:
+      raise a.NumericalConflict(f"layer {i}: wrong scale")
+    visible = torch.arange(2049).view(1, 1, 1, -1) != dropped
+    if step is live_index_step:
+      exact(
+        "mask",
+        torch.zeros_like(visible, dtype=q.dtype).masked_fill(~visible, torch.finfo(q.dtype).min),
+      )
+      p = call["probabilities"]
+      if (
+        p.dtype != q.dtype
+        or not p.isfinite().all()
+        or (p < 0).any()
+        or not torch.equal(p > 0, visible.expand(-1, 4, -1, -1))
+      ):
+        raise a.NumericalConflict(f"layer {i}: wrong probability support")
+    else:
+      exact("mask", visible)
+    context = call["context"]
+    if context.dtype != q.dtype or context.shape != (1, 4, 1, 128) or not context.isfinite().all():
+      raise a.NumericalConflict(f"layer {i}: invalid context")
+    exact("projected", context.transpose(1, 2).flatten(2))
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_joint_context_reads(pinned_yarn, dtype):
+  model, cache = context_prefix(pinned_yarn, dtype)
+  for step in (live_index_step, export_index_step):
+    run, calls = context_step(model, cache, step)
+    check_live_eviction(run, 1963)
+    check = partial(check_context_reads, model, run, step)
+    check(calls)
+    with pytest.raises(ValueError, match="missing or repeated"):
+      check(calls[:1])
+    with pytest.raises(ValueError, match="missing or repeated"):
+      check(calls + calls[:1])
+    with pytest.raises(a.NumericalConflict, match="layer 0"):
+      check(calls[::-1])
+    for i, call in enumerate(calls):
+      for role in ("query", "key", "value", "mask", "projected", "context"):
+        altered = call.copy()
+        value = altered.pop(role)
+        broken = calls.copy()
+        broken[i] = altered
+        with pytest.raises(ValueError, match=f"layer {i}.*{role}"):
+          check(broken)
+        altered[role] = value.clone()
+        if role == "mask":
+          altered[role] = value.roll(1, -1)
+        else:
+          altered[role][..., 0, 0, 0] += 1
+        with pytest.raises(a.NumericalConflict, match=f"layer {i}"):
+          check(broken)
+      broken = calls.copy()
+      broken[i] = {**call, "scale": 192**-0.5}
+      with pytest.raises(a.NumericalConflict, match=f"layer {i}.*scale"):
+        check(broken)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):

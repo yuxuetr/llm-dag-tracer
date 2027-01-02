@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P912–P916](#p912p916-design-and-acceptance) — **2/5 tasks complete** (T1163–T1167).
+[P912–P916](#p912p916-design-and-acceptance) — **3/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
@@ -9367,9 +9367,9 @@ bounds. The remote run at a84d2b2 predates T1160–T1162.
 
 ## P914 — Check the physical FP8 inputs before rounding
 
-**Progress** — **0/1 engine tasks complete** (T1165). **P1**
+**Progress** — **1/1 engine tasks complete** (T1165). **P1**
 
-- [ ] **T1165** *(TODO)* T1164. Require the declared E4M3 and FP32 shapes, types and original synthetic multipliers even when all BF16 outputs match. Retain the partial-load and key ownership controls.
+- [x] **T1165** *(DONE)* T1164. Require the declared E4M3 and FP32 shapes, types and original synthetic multipliers even when all BF16 outputs match. Retain the partial-load and key ownership controls. — Both builds passed ten controls. Four single-key changes left every BF16 destination unchanged and failed the raw checks. [T1165](calibration/verification.md#t1165-results).
 
 ## P915 — Replay loaded experts at published width
 

@@ -1672,6 +1672,41 @@ def check_eviction_support(stage, end, support):
     raise a.NumericalConflict(f"{stage}.support: wrong second-layer reads")
 
 
+def check_visible_slot(original, probe, query, before, after, stressed, visible):
+  latent = original["kv_latent_1"].clone()
+  latent[..., query, :] *= -8
+  torch.testing.assert_close(
+    probe, {**original, "kv_latent_1": latent}, rtol=0, atol=0, msg="wrong probe slot"
+  )
+  if visible:
+    if torch.equal(before, stressed):
+      raise a.NumericalConflict("visible slot had no response to the latent probe")
+  elif not torch.equal(before, after) or not torch.equal(before, stressed):
+    raise a.NumericalConflict("masked slot changed logits")
+
+
+def test_joint_forced_prefix_visibility():
+  latent = torch.ones(1, 3, 2, dtype=torch.bfloat16)
+  original = {"kv_latent_1": latent}
+  logits = torch.ones(1, 1, 128, dtype=torch.bfloat16)
+  observed = latent.clone()
+  observed[:, 1] *= -8
+  probe = {"kv_latent_1": observed}
+  changed = logits.clone()
+  changed[..., 0] += 0.5
+  check = partial(check_visible_slot, original, probe, 1, logits)
+  check(logits, changed, True)
+  check(changed, changed, True)
+  check(logits, logits, False)
+  with pytest.raises(a.NumericalConflict, match="visible"):
+    check(logits, logits, True)
+  with pytest.raises(a.NumericalConflict, match="masked"):
+    check(changed, logits, False)
+  observed[:, 2] *= -8
+  with pytest.raises(AssertionError, match="slot"):
+    check(logits, changed, True)
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @pytest.mark.parametrize(
   "query,live,target", [(1437, [6, 8, 10], [6, 7, 8]), (1040, [6, 7, 8], [3, 6, 8])]
@@ -1713,17 +1748,23 @@ def test_joint_forced_prefix(pinned_yarn, query, live, target):
   for name in ("kv_latent_1", "k_rope_1"):
     indexed.read_states(hybrid)[name][..., query, :] = changed[name][..., query, :]
   history = {k: v.clone() for k, v in indexed.read_states(hybrid).items()}
+  # The expert substitution can disappear at BF16 storage. Independently
+  # stress one latent without changing the index key, rotation or support.
+  probe = deepcopy(baseline[-2])
+  indexed.read_states(probe)["kv_latent_1"][..., query, :] *= -8
+  probe_history = {k: v.clone() for k, v in indexed.read_states(probe).items()}
   inputs = model, weights, ids, grid, pos, mask
   control = eviction_steps(inputs, *baseline[-2:])
   edited = eviction_steps(inputs, *forced[-2:])
   replay = eviction_steps(inputs, hybrid, history)
+  stressed = eviction_steps(inputs, probe, probe_history)
   for path in ("native", "export"):
     for end in (2048, 2049):
       stage = f"{path}.{end}"
       before, after = control[stage], edited[stage]
       check_forced_states(before[0], after[0], query)
       visible = end == 2048 or query != 1437
-      for states, logits, support in (before, after, replay[stage]):
+      for states, logits, support in (before, after, replay[stage], stressed[stage]):
         assert states["indexer_1"].size(1) == end
         check_eviction_support(stage, end, support)
         assert bool(support[0, 0, 0, query]) == visible
@@ -1731,7 +1772,9 @@ def test_joint_forced_prefix(pinned_yarn, query, live, target):
       expected = {**after[0], "indexer_1": before[0]["indexer_1"]}
       torch.testing.assert_close(replay[stage][0], expected, rtol=0, atol=0)
       torch.testing.assert_close(replay[stage][1], after[1], rtol=0, atol=0)
-      assert torch.equal(before[1], after[1]) == (not visible)
+      check_visible_slot(
+        before[0], stressed[stage][0], query, before[1], after[1], stressed[stage][1], visible
+      )
       if end == 2049:
         # Preserve the number of selected keys but swap a reader with the evicted key.
         bad = support.clone()

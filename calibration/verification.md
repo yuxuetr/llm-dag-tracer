@@ -38409,3 +38409,26 @@ FP64 projection and reduction limits for both geometries.
 All eight cases passed on both macOS builds, including
 four single-token calls per injected control and rejection
 of a changed paired reduction.
+
+### T1143 results
+
+Use `-k joint_forced_prefix` in the indexed routing tests.
+A visible key need not change any of the 128 stored logits
+under the original expert substitution. On the hosted run
+at e802b61 the visible case at query 1,040 failed that
+implication. Keep the actual substitution and the independent
+hybrid replay, including exact logits and the original
+index keys.
+
+In a separate copy multiply only the selected layer 1
+latent by −8 before the two decode steps. Leave the
+rotation, index keys, neighbor slots and every other
+state fixed. Check all six resulting tensors, the exact
+physical support and finite logits at both lengths. The
+probe must change logits when visible. Both the probe and
+the original substitution must preserve every logit when
+the position is masked. The separate control rejects an
+unresponsive visible probe, a changed masked result and
+a second edited slot. Both macOS builds passed all three
+cases. The stronger intervention establishes sensitivity,
+without attributing its magnitude to the expert change.

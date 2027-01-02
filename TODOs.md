@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P905–P908](#p905p908-design-and-acceptance) — **1/4 tasks complete** (T1156–T1159).
+[P905–P908](#p905p908-design-and-acceptance) — **2/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
@@ -9282,9 +9282,9 @@ from the new tests. Preserve strict exclusions.
 
 ## P906 — Verify when the destination rounds
 
-**Progress** — **0/1 engine tasks complete** (T1157). **P0**
+**Progress** — **1/1 engine tasks complete** (T1157). **P0**
 
-- [ ] **T1157** *(TODO)* T1156. Use non-power-of-two numeric scales in a reverse-only experiment. Verify the unbound FP32 product and the bound BF16 expert result independently on both forms. Detect an early cast.
+- [x] **T1157** *(DONE)* T1156. Use non-power-of-two numeric scales in a reverse-only experiment. Verify the unbound FP32 product and the bound BF16 expert result independently on both forms. Detect an early cast. — Both builds passed all seven cases and distinguished BF16 output rounding from premature scale rounding. [T1157](calibration/verification.md#t1157-results).
 
 ## P907 — Load the physical names through Transformers
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P909–P911](#p909p911-design-and-acceptance) — **2/3 tasks complete** (T1160–T1162).
+[P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
@@ -9330,6 +9330,6 @@ from a truncated tensor.
 
 ## P911 — Recheck the hosted counterexamples
 
-**Progress** — **0/1 engine tasks complete** (T1162). **P1**
+**Progress** — **1/1 engine tasks complete** (T1162). **P1**
 
-- [ ] **T1162** *(TODO)* T1161. Run the three remaining IDs, adjacent controls and negative tests on both macOS builds and offline Linux. Identify what still requires a hosted run.
+- [x] **T1162** *(DONE)* T1161. Run the three remaining IDs, adjacent controls and negative tests on both macOS builds and offline Linux. Identify what still requires a hosted run. — All 24 passed in each of the three CPU environments. The three hosted cases still require a run with these changes. [T1162](calibration/verification.md#t1162-results).

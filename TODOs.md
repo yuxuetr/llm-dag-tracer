@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P912–P916](#p912p916-design-and-acceptance) — **0/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
@@ -9333,3 +9334,51 @@ from a truncated tensor.
 **Progress** — **1/1 engine tasks complete** (T1162). **P1**
 
 - [x] **T1162** *(DONE)* T1161. Run the three remaining IDs, adjacent controls and negative tests on both macOS builds and offline Linux. Identify what still requires a hosted run. — All 24 passed in each of the three CPU environments. The three hosted cases still require a run with these changes. [T1162](calibration/verification.md#t1162-results).
+
+## P912–P916 design and acceptance
+
+At 3a99ab4 both Transformers builds let DeepSeek V3.2's
+legacy `num_experts=128` replace `n_routed_experts=256`.
+The FP8 inventory accepted all 256 experts. A legacy-only
+count was marked as a default. Moving the first sparse
+layer from 3 to 4 through `mlp_layer_types` also passed
+against unchanged headers. Keep the generic parser open
+to supported schedules. Constrain only the FP8 layout
+whose dense prefix and appended predictor we can verify.
+
+The T1158 in-memory load also accepted a duplicated scale
+grid, FP32 weights, FP64 scales and a one-ULP scale change.
+Use the existing conversion and CPU parent checks to connect
+raw inputs to destinations at full width. Use synthetic data
+only. Preserve the three archive conflicts and all numerical
+bounds. The remote run at a84d2b2 predates T1160–T1162.
+
+## P912 — Resolve V3.2 expert count declarations
+
+**Progress** — **0/1 engine tasks complete** (T1163). **P0**
+
+- [ ] **T1163** *(TODO)* T1162. Check all three V3.2 count names before normalization and attribute a legacy-only count to its input. Test equal, conflicting, invalid and missing values. Keep V3 and the effective router independent of stale extras.
+
+## P913 — Bind the FP8 inventory to decoder ownership
+
+**Progress** — **0/1 engine tasks complete** (T1164). **P0**
+
+- [ ] **T1164** *(TODO)* T1163. Reject a conflicting expert count or an explicit V3.2 MLP schedule inconsistent with the supported physical layout. Check unchanged and mutated headers, reordered layers and the adjacent V3 family.
+
+## P914 — Check the physical FP8 inputs before rounding
+
+**Progress** — **0/1 engine tasks complete** (T1165). **P1**
+
+- [ ] **T1165** *(TODO)* T1164. Require the declared E4M3 and FP32 shapes, types and original synthetic multipliers even when all BF16 outputs match. Retain the partial-load and key ownership controls.
+
+## P915 — Replay loaded experts at published width
+
+**Progress** — **0/1 engine tasks complete** (T1166). **P1**
+
+- [ ] **T1166** *(TODO)* T1165. Load physical gate, up and down pairs for the exchanged experts through the official mapping. Compare every BF16 entry with the independently reconstructed bank and replay both gate selections through the parent. Detect an exchanged row.
+
+## P916 — Reconcile offline and hosted evidence
+
+**Progress** — **0/1 engine tasks complete** (T1167). **P1**
+
+- [ ] **T1167** *(TODO)* T1166. Rerun the affected configuration, FP8, expert and T1162 routing checks on the locked and source builds. Verify the pinned V3, R1 and V3.2 inventories and record which hosted IDs still need a fresh run.

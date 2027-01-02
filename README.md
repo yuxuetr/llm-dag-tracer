@@ -739,6 +739,14 @@ For V3.2 the inventory also checks each
 explicit `mlp_layer_types` entry against the stored dense prefix
 and sparse suffix. The appended predictor is counted separately.
 
+Without headers, [`mlp_partition`](calibration/verification.md#t1170-results)
+compares the V3.2 folded layer groups with the explicit MLP schedule
+or declared dense prefix. The full meta comparison reads the original
+MLP classes independently. Both checks can locate a change of group.
+The same grouping can represent a global exchange of dense and sparse
+labels. Use the graph parameters or physical tensors to verify the
+labels themselves. An unfolded layer list leaves this check unknown.
+
 With a complete tensor match, the Python verifier exposes
 [`checkpoint.storage_bytes_by_role`](calibration/verification.md#t534-results).
 Sum `parameters`, `stored_aliases`, `mtp_parameters`, `buffers` and

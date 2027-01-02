@@ -3685,6 +3685,88 @@ def test_pinned_shards_require_exact_membership_and_one_revision(pair, tmp_path)
     check()
 
 
+def test_indexed_mlp_partition_without_headers():
+  import hashlib
+
+  import torch
+  import transformers as tf
+
+  cfg = {
+    "model_type": "deepseek_v32",
+    "num_hidden_layers": 4,
+    "first_k_dense_replace": 2,
+    "mlp_layer_types": ["dense", "dense", "sparse", "sparse"],
+  }
+  layers = [
+    {"stack": "layers", "index": i, "representative": i // 2, "type": "indexed_attention"}
+    for i in range(4)
+  ]
+  trace = {"mode": "prefill", "folded": True, "cache_len": 0, "inputs": [], "outputs": []}
+  item = {"id": "text", "model_type": "deepseek_v32", "layers": layers, "traces": [trace]}
+  doc = {
+    "components": [item],
+    "provenance": {"transformers_version": tf.__version__},
+    "evidence": {"/components/0": {"state": "known", "sources": [{"kind": "graph"}]}},
+  }
+
+  def check():
+    raw = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
+    doc["identity"] = {
+      "config_origin": "declared",
+      "config_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    report = verify.verify_sources(raw, doc, "text")
+    row = next(r for r in report["rows"] if r["field"] == "mlp_partition")
+    failures = verify.evaluate(report, strict=True, fields=("mlp_partition",))["failures"]
+    assert ("field:mlp_partition" in failures) == (row["status"] != "match")
+    with torch.device("meta"):
+      model = tf.AutoModelForCausalLM.from_config(tf.DeepseekV32Config.from_dict(cfg))
+    rows = {r["field"]: r for r in verify.compare_framework_fields(model, doc, "text")}
+    assert rows["layer_types"]["status"] == "match"
+    other = rows["mlp_partition"]
+    assert other["status"] == row["status"] and other.get("indices") == row.get("indices")
+    return row
+
+  assert check()["status"] == "match"
+  cfg["mlp_layer_types"] = ["dense", "sparse", "dense", "sparse"]
+  assert check()["indices"] == [1, 2]
+  layers[1]["representative"], layers[2]["representative"] = 1, 0
+  assert check()["status"] == "match"
+  source = "/components/0/layers/1/representative"
+  doc["evidence"][source] = {"state": "unknown"}
+  assert check()["status"] == "unknown"
+  doc["evidence"][source] = {"state": "conflict"}
+  assert check()["status"] == "conflict"
+  del doc["evidence"][source]
+  trace["folded"] = False
+  assert check()["reason"] == "inconsistent_layer_folding"
+  del trace["folded"]
+  assert check()["status"] == "unknown"
+  trace["folded"] = True
+  doc["evidence"]["/components/0/traces/0/folded"] = {"state": "unknown"}
+  assert check()["status"] == "unknown"
+  del doc["evidence"]["/components/0/traces/0/folded"]
+  del layers[1]["representative"]
+  assert check()["status"] == "unknown"
+  layers[1]["representative"] = True
+  assert check()["indices"] == [1]
+  del cfg["mlp_layer_types"]
+  layers[1]["representative"] = 1
+  assert check()["indices"] == [1, 2]
+  for layer in layers:
+    del layer["representative"]
+  trace["folded"] = False
+  assert check()["status"] == "unknown"
+  trace["folded"] = True
+  assert check()["status"] == "unknown"
+  del trace["folded"]
+  assert check()["status"] == "unknown"
+  for invalid in (["sparse"], ["dense"] * 3 + ["other"]):
+    with pytest.raises(ValueError, match="mlp_layer_types"):
+      fields((dict(cfg, mlp_layer_types=invalid), doc))
+  assert "mlp_partition" not in fields((dict(cfg, model_type="deepseek_v3"), doc))
+
+
 @pytest.mark.parametrize("folded", [True, False])
 def test_indexed_cache_report_requires_the_original_history(folded):
   import hashlib

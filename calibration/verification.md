@@ -39266,3 +39266,29 @@ with the local alias, then repeat with the legacy name for
 V3.2 only. Each layout matched its original 116 banks and
 separate predictor exactly. No input was rewritten. The
 three index conflicts remain. Ruff and Pyright passed.
+
+### T1170 results
+
+Run `python tests/check_warnings.py -q tests/test_verify.py` in
+both T1163 environments. Both passed 612 tests. Repeat with
+`-k 'indexed_mlp_partition or indexed_cache_report or framework_schedule or deepseek_fp8_scope'`
+after adding the folding evidence controls. Six passed in each.
+Ruff and Pyright passed.
+
+Use the T1167 V3.2 raw config and report. Compare the raw
+declaration and a full meta causal model to the same folded
+layer map, first unchanged and then with explicit MLP types
+swapping zero-based indices 2 and 3. Both totals remain
+671,877,929,216. The locked inventory already checked
+representatives. Direct configuration and framework comparisons
+previously exposed only the attention schedule. Both now match
+the original partition and identify exactly [2, 3] on both
+builds. No tensor headers enter either comparison.
+
+The four-layer control passes an alternating schedule, checks
+a boolean representative, conflicting child evidence and
+inconsistent folding. A missing representative, absent folding
+proof or unfolded map cannot verify this field. Request
+`mlp_partition` explicitly in strict mode. It compares groups
+by first occurrence. It cannot tell globally exchanged MLP
+labels apart or replace the graph and storage checks.

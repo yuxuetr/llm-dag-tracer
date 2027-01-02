@@ -383,6 +383,25 @@ def _schedule_row(
   return row
 
 
+def _indexed_mlp_partition(doc: dict, item: dict, path: str, kinds: list, source: str) -> dict:
+  # V3.2 blocks share indexed attention. The folded map can establish the
+  # partition, but cannot distinguish a global exchange of the two MLP labels.
+  groups = {}
+  expected = [groups.setdefault(kind, len(groups)) for kind in kinds]
+  layers = item.get("layers", [])
+  observed = [layer.get("representative") for layer in layers]
+  row = _row(doc, "mlp_partition", path, observed or None, expected, source, "indices")
+  if not layers or None in observed:
+    return dict(row, status="unknown", reason="missing_folded_partition")
+  for i, trace in enumerate(item.get("traces", [])):
+    pointer = f"{path.removesuffix('/layers')}/traces/{i}/folded"
+    if not _known_field(doc, pointer, trace.get("folded")):
+      return dict(row, status="unknown", reason="missing_folding_evidence")
+    if trace.get("folded") is not True:
+      return dict(row, status="mismatch", reason="inconsistent_layer_folding")
+  return _check_layer_map(doc, layers, row, ["indexed_attention"] * len(kinds), "representative")
+
+
 def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   """Compare a selected component without promoting framework defaults to declarations."""
   found = [(i, c) for i, c in enumerate(doc["components"]) if c["id"] == component]
@@ -615,6 +634,25 @@ def compare_config(config: dict, doc: dict, component: str) -> list[dict]:
   )
   rotary_scope = {} if skip_rotary else scope
   rows.extend(_rope_rows(doc, rotary_scope, prefix, architecture, path + "/architecture"))
+  if component == "text" and family == "deepseek_v32":
+    kinds = scope.get("mlp_layer_types")
+    depth = scope.get("num_hidden_layers")
+    dense = scope.get("first_k_dense_replace")
+    source = f"{prefix}/mlp_layer_types"
+    if kinds is None and depth is not None and dense is not None:
+      if type(dense) is not int or dense < 0 or depth > 100_000:
+        raise ValueError("invalid first_k_dense_replace or depth for MLP schedule")
+      kinds = ["dense"] * min(depth, dense) + ["sparse"] * (depth - dense)
+      source = f"{prefix}/first_k_dense_replace"
+    if kinds is not None:
+      if (
+        not isinstance(kinds, list)
+        or not kinds
+        or (depth is not None and len(kinds) != depth)
+        or any(kind not in ("dense", "sparse") for kind in kinds)
+      ):
+        raise ValueError("invalid mlp_layer_types")
+      rows.append(_indexed_mlp_partition(doc, item, path + "/layers", kinds, source))
   if component == "text":
     primary = (scope.get("architectures") or [""])[0]
     resolved = item.get("resolved_class")
@@ -2254,6 +2292,11 @@ def compare_framework_fields(model, doc: dict, component: str) -> list[dict]:
     if row["status"] == "match" and item["layers"][0].get("stack") != "layers":
       row.update(status="mismatch", reason="wrong_layer_stack")
     rows.append(row)
+    if family == "deepseek_v32":
+      mlps = [type(block.mlp).__name__ for block in blocks]
+      if any(name not in ("DeepseekV32MLP", "DeepseekV32MoE") for name in mlps):
+        raise ValueError("unknown DeepSeek V3.2 MLP")
+      rows.append(_indexed_mlp_partition(doc, item, f"/components/{index}/layers", mlps, origin))
     if family in NON_ROTARY_TEXT_FAMILIES and None not in kinds:
       reason, required = _position_inventory(stack, cfg, depth, component == "decoder")
       rows.extend(
@@ -9016,6 +9059,11 @@ def _representative_row(model, doc, layers, path, folded, source):
   row = _row(doc, "representative", path, observed or None, expected, source, "indices")
   if not layers or folded is None:
     return dict(row, status="unknown", reason="missing_layer_map")
+  return _check_layer_map(doc, layers, row, labels, key)
+
+
+def _check_layer_map(doc: dict, layers: list, row: dict, labels: list, key: str) -> dict:
+  expected, observed, path = row["expected"], row["observed"], row["pointer"]
   indices = []
   wrong_types = {}
   missing = False
@@ -9034,6 +9082,8 @@ def _representative_row(model, doc, layers, path, folded, source):
       indices.append(i)
     for name in {"stack", "index", "type", key}:
       entry = _field_evidence(doc, f"{path}/{i}/{name}", layer.get(name))
+      if entry.get("state") == "conflict":
+        return dict(row, status="conflict", reason="conflicting_layer_map", indices=[i])
       missing |= (
         layer.get(name) is None or entry.get("state") != "known" or not entry.get("sources")
       )

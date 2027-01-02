@@ -37844,3 +37844,37 @@ fails at the group inputs. Missing calls, a shifted row,
 edited dispatch or replacing the original matrix with its
 rounded copy still fail. These two tests cover ranking,
 leaving cache and attention effects for T1130.
+
+### T1128 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py tests/test_deepseek_experts.py -k 'full_router or v3_expert'`.
+The Linux CPU probe in [T1127](#t1127-results) reproduced
+both [T1126](#t1126-results) failures. The raw FP16 inputs
+differed from macOS at four coordinates of row 74 and seven
+of row 129. The full FP16 matrices differed at 888 and 927
+elements respectively. Both FP32 and FP16 bias hashes matched.
+
+| Seed and row | Bias | Native Linux gap | Fixed Linux gap | Fixed macOS gap |
+| --- | --- | ---: | ---: | ---: |
+| 795, 74 | FP16 | 5.96046e-7 | 1.60933e-6 | 1.31130e-6 |
+| 796, 129 | FP32 | 9.53674e-7 | 5.48363e-6 | 6.19888e-6 |
+
+PyTorch 2.15.0's CPU `NormalFill16` uses distinct scalar and
+AVX2 implementations. For the synthetic V3 gate, pair the
+same 16 uniform samples in eight Box-Muller pairs, round at
+the scalar FP32 stages and evaluate transcendental functions
+in FP64. This fixes the full FP16 input and weight digests on
+both hosts for these two seeds. Smaller arithmetic differences
+remain after fixing those inputs. Separately retain the two
+native sampler cases and require strict rejection whenever
+the independently reconstructed boundary is ambiguous. The
+Linux CPU run took both rejection branches. No request rows
+are masked or dropped.
+
+Both macOS builds passed 161 tests. The Linux run selected
+`full_router_seed_boundary`, seeds 795 and 796 for the seed,
+bias, parent and exchange checks, plus both input-only
+cutoffs, isolated casts, V2 batch cutoffs and single parents.
+All 27 passed, including the 13 full-router and expert
+failures from the previous Ubuntu comparison. This is a
+local CPU result, separate from the main-branch CI run.

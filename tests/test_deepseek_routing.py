@@ -80,11 +80,21 @@ def router_config(request, tmp_path_factory):
   return cfg
 
 
-def operands(seed: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def normal_blocks(shape, *, generator):
+  # Match the scalar Box-Muller pairing in PyTorch's NormalFill16.
+  # Evaluate transcendental functions in double before rounding to FP32
+  # so AVX2 approximations cannot change the FP16 boundary operands.
+  pairs = torch.rand(shape, generator=generator, dtype=torch.float32).view(-1, 2, 8)
+  radius = (-2 * (1 - pairs[:, 0].double()).log().float()).double().sqrt().float()
+  angle = (pairs[:, 1].double() * math.tau).float().double()
+  return torch.stack((radius * angle.cos().float(), radius * angle.sin().float()), 1).view(shape)
+
+
+def operands(seed: int, *, normal=normal_blocks) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
   g = torch.Generator().manual_seed(seed)
-  weight = torch.randn(256, 7168, generator=g) / math.sqrt(7168)
+  weight = normal((256, 7168), generator=g) / math.sqrt(7168)
   bias = torch.empty(256).uniform_(-0.04, 0.04, generator=g)
-  return torch.randn(256, 7168, generator=g), weight, bias
+  return normal((256, 7168), generator=g), weight, bias
 
 
 def make_gate(cfg, weight, bias):
@@ -1008,3 +1018,59 @@ def test_full_router_cutoff_evidence(router_config, boundary):
   second = rejected()
   assert first.pop("weight")["sha256"] != second.pop("weight")["sha256"]
   assert first == second
+
+
+@pytest.mark.parametrize(
+  "seed,row,stage,ids,x_digest,w_digest",
+  [
+    (
+      795,
+      74,
+      "expert",
+      [98, 139],
+      "68bf8901027c5d535b5a7dedb85b6f45fb3a5b22245ff5564fb93c1976c86c88",
+      "57ef86d21b8e78bc91633cf1630497c022d8bb7e987069508a8ca239805ccaba",
+    ),
+    (
+      796,
+      129,
+      "group",
+      [1, 3],
+      "d351c7b042985174deac84c777fbbac9ef00cb9f46172d1ed77e2647adaac55d",
+      "930620c60ce3351f995a52286fe9747ddf0992e9338eb151adba03abc93985c2",
+    ),
+  ],
+  ids=["expert-795", "group-796"],
+)
+def test_full_router_seed_boundary(router_config, seed, row, stage, ids, x_digest, w_digest):
+  x, weight, bias = operands(seed)
+  for tensor, expected in ((x, x_digest), (weight, w_digest)):
+    assert hashlib.sha256(tensor.half().numpy()).hexdigest() == expected
+
+  # Retain the host sampler as an independent stress case. Recompute the
+  # cutoff from the projection rather than assuming this seed is unambiguous.
+  inputs, raw, correction = operands(seed, normal=torch.randn)
+  assert torch.equal(correction, bias)
+  inputs = inputs.half()
+  gate = make_gate(router_config, raw.half(), bias)
+  if stage == "expert":
+    gate.half()
+  with Rankings() as trace:
+    output = gate(inputs)
+  choice = output[0].sigmoid() + gate.e_score_correction_bias
+  groups = choice.view(-1, 8, 32).sort(-1).values[..., -2:].sum(-1)
+  if stage == "group":
+    scores, k = groups, 4
+  else:
+    winners = a.ranked(groups, 4, "group")
+    allowed = (torch.arange(256) // 32 == winners[..., None]).any(1)
+    scores, k = choice.masked_fill(~allowed, -torch.inf), 8
+  values, order = scores.sort(-1, descending=True)
+  assert order[row, k - 1 : k + 1].tolist() == ids
+  gaps = values[:, k - 1] - values[:, k]
+  if gaps[row] <= 1e-6:
+    assert (gaps <= 1e-6).nonzero().tolist() == [[row]]
+    with pytest.raises(ValueError, match=rf"ambiguous deepseek_v32\.{stage} cutoff at \[{row}\]"):
+      check_live(router_config, gate, inputs, trace.calls, output)
+  else:
+    check_live(router_config, gate, inputs, trace.calls, output)

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P905–P908](#p905p908-design-and-acceptance) — **3/4 tasks complete** (T1156–T1159).
+[P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
@@ -9294,6 +9294,6 @@ from the new tests. Preserve strict exclusions.
 
 ## P908 — Reconcile numerical evidence and hosted CI
 
-**Progress** — **0/1 engine tasks complete** (T1159). **P1**
+**Progress** — **1/1 engine tasks complete** (T1159). **P1**
 
-- [ ] **T1159** *(TODO)* T1158. Recheck the expert suite on the locked and source builds and offline Linux. Compare the hosted a84d2b2 run with T1151 by ID, record remaining gaps and prioritize reproducible failures.
+- [x] **T1159** *(DONE)* T1158. Recheck the expert suite on the locked and source builds and offline Linux. Compare the hosted a84d2b2 run with T1151 by ID, record remaining gaps and prioritize reproducible failures. — All 7,710 IDs passed on each macOS build and 161 expert IDs on Linux. Three of the 13 hosted IDs still failed. [T1159](calibration/verification.md#t1159-results).

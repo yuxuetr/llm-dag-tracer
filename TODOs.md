@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **0/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **1/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9064,9 +9064,9 @@ Report strict rejections separately from complete paths.
 
 ## P883 — Reproduce the query 819 cutoff
 
-**Progress** — **0/1 engine tasks complete** (T1134). **P0**
+**Progress** — **1/1 engine tasks complete** (T1134). **P0**
 
-- [ ] **T1134** *(TODO)* T1133. Verify the FP16 constructor and parameters policies separately on seed 789. Check the measured candidate IDs and strict rejection at query 819 against an independent projection. Require a full positive control.
+- [x] **T1134** *(DONE)* T1133. Verify the FP16 constructor and parameters policies separately on seed 789. Check the measured candidate IDs and strict rejection at query 819 against an independent projection. Require a full positive control. — Both local builds passed eight tests. The Linux CPU probe confirmed the reversal at query 819. [T1134](calibration/verification.md#t1134-results).
 
 ## P884 — Replay all layer one warmup rankings
 

@@ -2203,8 +2203,18 @@ before checking reconstructed BF16 projections. The tests
 through the parent and compare [separate and stacked expert
 weights](calibration/verification.md#t1122-results). The
 [paired draws](calibration/verification.md#t1139-results) preserve
-the synthetic source values across the tested CPUs. These checks
-require no model downloads or hardware FP8 kernels.
+the synthetic source values across the tested CPUs.
+
+For seed 792, token 83, the tests [reconstruct all nine
+experts](calibration/verification.md#t1145-results) used across
+the two gate policies. They check the [eight projections and
+weighted products](calibration/verification.md#t1146-results)
+inside the parent, including edits hidden by BF16 rounding.
+Negating the down projection of [expert 208 or 89](calibration/verification.md#t1147-results)
+changes the output only while that expert is selected. These
+CPU tests use synthetic weights and BF16 execution after
+reconstruction. They do not test released weights, activation
+quantization or hardware FP8 kernels.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

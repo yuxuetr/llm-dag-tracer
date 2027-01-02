@@ -38570,3 +38570,48 @@ policies with the unmodified products. The experiment
 changes a reconstructed BF16 operand after conversion.
 It does not simulate a particular checkpoint or a change
 to the gate.
+
+### T1148 results
+
+Run `python tests/check_warnings.py -vv tests/test_deepseek_experts.py`
+and the same command on `tests/test_deepseek_routing.py tests/test_indexed_routing.py`
+in each offline T1144 macOS environment. Compare the IDs with
+`python tests/check_warnings.py --with-generation --collect-only -q`.
+Both builds retained the 7,689 earlier IDs and added six.
+Use the [T1127 Linux CPU environment](#t1127-results) with
+`python -m pytest -p no:cacheprovider -vv`. Split out the 28
+expert tests selected by `v3_expert_fp8 or v3_expert_wide or v2_expert_single_parent`
+and run the complement. Run the 23 indexed IDs from the
+previous hosted failure log and the remaining 358 routing
+IDs in disjoint groups. Require an exact match to the same
+531 collected IDs per environment, without skips or retries.
+
+| Suite | macOS locked | macOS source | Linux CPU |
+| --- | ---: | ---: | ---: |
+| Full router | 102 | 102 | 102 |
+| Experts | 150 | 150 | 150 |
+| Indexed routing | 279 | 279 | 279 |
+| Passed / selected | 531 / 531 | 531 / 531 | 531 / 531 |
+
+All 26 failures at [e802b61](#t1140-results) are included.
+Ruff lint and format passed on 127 files. Pyright passed
+on `src` and `tests` with Transformers 5.26.0 and the
+clean 5.28.0.dev0 checkout at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The local runs exclude the rest of Python, local Rust
+and remeasurement of the public field matrix.
+
+[Hosted main at 5d63867](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53250046754)
+contains T1134–T1144. At 05:34 UTC the Rust job had passed
+and Python was running. Check its conclusion separately
+from this local branch.
+
+For the remaining [T1123](#t1123-results) comparison,
+form the batched sum on row 83 from isolated BF16 outputs
+and live FP32 weights. Substitute only 208, then all
+selected projections. On locked macOS with FP32 correction
+the two substitutions differed at 6,604 of 7,168 parent
+channels. For the paired inputs from T1117 the BF16
+buffer selected seven shared experts with some at different
+slot indices. Test both observations inside the parent,
+without requiring fixed counts of rounded differences.

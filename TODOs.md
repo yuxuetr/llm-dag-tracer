@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P917–P926](#p917p926-design-and-acceptance) — **2/10 tasks complete** (T1168–T1177).
+[P917–P926](#p917p926-design-and-acceptance) — **3/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9429,9 +9429,9 @@ released weight values.
 
 ## P920 — Enforce routing capacity
 
-**Progress** — **0/1 engine tasks complete** (T1171). **P0**
+**Progress** — **1/1 engine tasks complete** (T1171). **P0**
 
-- [ ] **T1171** *(TODO)* T1170. Reuse the effective group constraints for available DeepSeek V3 and V3.2 routing inputs. Check malformed groups, minimum group size, selected capacity, dense-only and missing inputs. Preserve independent storage and V2 behavior.
+- [x] **T1171** *(DONE)* T1170. Reuse the effective group constraints for available DeepSeek V3 and V3.2 routing inputs. Check malformed groups, minimum group size, selected capacity, dense-only and missing inputs. Preserve independent storage and V2 behavior. — Both builds passed 55 cases and rejected 18 invalid edits each across the three pinned configurations. [T1171](calibration/verification.md#t1171-results).
 
 ## P921 — Reconcile public fields
 

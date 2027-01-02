@@ -39183,3 +39183,63 @@ selected projections, their weights and the shared sum.
 This is an in-memory partial load. The loader's compact
 two-expert model is never used for routing. No new public
 checkpoint values or hardware kernel results are inferred.
+
+### T1167 results
+
+Use [T1163](#t1163-results)'s two macOS environments,
+each with a writable temporary `HF_MODULES_CACHE` for the
+local CLI fixture. From the repository root run
+
+```sh
+python tests/check_warnings.py -vv tests/test_config.py tests/test_meta_loader.py \
+  tests/test_verify.py tests/test_router_fields.py tests/test_sharded_headers.py \
+  -k 'test_config or test_meta_loader or test_verify or test_router_fields or deepseek_fp8_release'
+python tests/check_warnings.py -vv tests/test_deepseek_experts.py tests/test_indexed_routing.py \
+  -k 'test_deepseek_experts or joint_expert or joint_context or joint_cutoff_states or joint_cutoff_rotary'
+cargo test --offline --locked --manifest-path rust/Cargo.toml --features cli
+```
+
+For the public comparison, use the [T636](#t636-results)
+config bytes and the corresponding `qualification-p122`
+captures in each build's `additions` directory. Exclude
+the access-gated entry. Check all 75 digests and match
+the revision and raw config digest of each of the 69
+native reports. Recompute `verification_matrix.architecture(config, doc, 0)`
+and compare the complete `num_experts` and `num_experts_per_tok`
+cells with T914 by repository, revision and field. A changed
+expected count must fail equality. Use the framework supplement
+for absent declarations, since the raw input alone cannot
+establish that a stack has no router.
+
+Both builds reproduced the same 138 cells. There were 36
+exact count matches. The 102 inapplicable fields comprise
+86 dense, 12 recurrent and four disabled-routing cases.
+The 16 archived T914, T919 and T957 checksums matched.
+This targeted replay does not refresh other matrix fields.
+
+On each build, also prepare the three DeepSeek FP8 configs
+and copies with the legacy count. For R1 and V3, add
+`num_experts=128` and retain the declared 256 routed experts.
+For V3.2, require a conflict for that edit, then replace
+`n_routed_experts` with `num_experts=256`. The folded counts
+matched the captures in each valid pair, 671,026,404,352
+for R1 and V3 and 671,877,929,216 for V3.2.
+
+Compare the complete passing pytest IDs across the two
+selections. Both builds passed the same 1,191 distinct
+cases without skips. The first command passed 345 config,
+25 meta, 609 verification, 19 router and three released
+FP8 inventory checks. The second passed 166 expert and
+24 indexed routing checks. Ruff checked 127 files, both
+Pyright runs passed and Cargo passed 93 tests per build.
+The initial Rust run hit a sandbox write denial for the
+synthetic auto-map fixture. Repeating with the temporary
+module cache passed the full Rust suite.
+
+All three IDs from [the a84d2b2 worker](#t1159-results)
+passed locally, including the FP16 SDPA head comparison,
+native cutoff states and expert channel replay. The latest
+hosted run seen during this review still predates T1160.
+A fresh hosted run is needed to evaluate these three IDs
+on that worker. No Linux or full Python suite rerun is
+included in this result.

@@ -33,11 +33,25 @@ for cast_grid in (False, True):
   }
 
 
+class RoutingDraws(TorchFunctionMode):
+  """Fix only synthetic FP32 initialization, leaving decoder execution untouched."""
+
+  def __torch_function__(self, func, types, args=(), kwargs=None):
+    options = kwargs or {}
+    if func is torch.nn.init.normal_ and options["tensor"].dtype == torch.float32:
+      tensor = options["tensor"]
+      assert options["mean"] == 0 and tensor.device.type == "cpu" and tensor.numel() % 16 == 0
+      draws = routing.normal_blocks(tensor.shape, generator=options["generator"])
+      return tensor.copy_(draws * options["std"])
+    return func(*args, **options)
+
+
 @torch.no_grad()
 def routed_inputs(pinned, seed, dtype, cast, *, case=CASE):
   cfg = a.config(case)
-  _, dense, ids, grid, pos, mask = indexed.sparse_inputs(pinned, seed, cfg.index_topk)
-  with torch.random.fork_rng(devices=[]):
+  with RoutingDraws():
+    _, dense, ids, grid, pos, mask = indexed.sparse_inputs(pinned, seed, cfg.index_topk)
+  with torch.random.fork_rng(devices=[]), RoutingDraws():
     torch.default_generator.manual_seed(seed)
     model = AutoModelForCausalLM.from_config(cfg, attn_implementation="eager").eval()
     model.model.layers[1].mlp.gate.e_score_correction_bias.uniform_(-0.04, 0.04)
@@ -101,6 +115,19 @@ def capture_route(stage, block, tokens, *, layer):
     raise ValueError(f"{stage}: missing dispatch")
 
 
+def warmup_boundary(chunk, layer, role, start, offset=None):
+  key = f"{role}_scores"
+  if key not in chunk:
+    raise ValueError(f"warm: missing {key}")
+  values, ids = chunk[key].sort(-1, descending=True)
+  k = 2 if role == "group" else 3
+  gaps = values[:, k - 1] - values[:, k]
+  if offset is None:
+    offset = int((gaps <= 1e-6).nonzero()[0, 0])
+  pair = ids[offset, k - 1 : k + 1].tolist()
+  return f"warm.{role}_ids_{layer}: query {start + offset}, IDs {pair}, gap {gaps[offset].item()}"
+
+
 @contextmanager
 def native_route(stage, block, tokens, valid, *, layer=1):
   if valid.shape != tokens.shape:
@@ -108,15 +135,26 @@ def native_route(stage, block, tokens, valid, *, layer=1):
   with capture_route(stage, block, tokens, layer=layer) as (observed, rankings, projected):
     yield observed
   x = projected[0]
-  groups, chosen, scales = a.check_router(
-    stage,
-    block,
-    x.flatten(0, 1),
-    observed[f"router_logits_{layer}"].flatten(0, 1),
-    rankings,
-    valid=valid.flatten(),
-    layer=layer,
-  )
+  warm = stage.startswith("warm.") and len(rankings) == 3
+  if warm:
+    observed["group_scores"], observed["expert_scores"] = rankings[1][0], rankings[2][0]
+  try:
+    groups, chosen, scales = a.check_router(
+      stage,
+      block,
+      x.flatten(0, 1),
+      observed[f"router_logits_{layer}"].flatten(0, 1),
+      rankings,
+      valid=valid.flatten(),
+      layer=layer,
+    )
+  except ValueError as error:
+    if warm and valid.all():
+      for role in ("group", "expert"):
+        if str(error).startswith(f"ambiguous {stage}.{role} cutoff"):
+          start = int(stage.split(".")[1]) - tokens.size(1)
+          error.add_note(warmup_boundary(observed, layer, role, start))
+    raise
   ids, order = chosen.sort(-1)
   torch.testing.assert_close(ids, observed.pop("dispatch"), atol=0, rtol=0)
   actual = observed.get(f"expert_ids_{layer}")
@@ -3402,8 +3440,35 @@ def test_joint_cutoff_rotary(pinned_yarn, step):
     check_cutoff_export(left, {**right, "context": left["context"]})
 
 
+def test_joint_warmup_boundary():
+  # The last 63-token chunk spans queries 1984 through 2046.
+  terms = {
+    "group_ids": torch.tensor([[[0, 1]]]).expand(1, 2047, 2),
+    "expert_ids": torch.tensor([[[0, 1, 3]]]).expand(1, 2047, 3),
+  }
+  chunks = []
+  for start in range(0, 2047, 64):
+    chunk = {f"{key}_1": ids[:, start : start + 64].clone() for key, ids in terms.items()}
+    n = chunk["group_ids_1"].size(1)
+    chunk["group_scores"] = torch.tensor([0.875, 0.5, 0.25, 0.0]).expand(n, 4)
+    chunk["expert_scores"] = torch.tensor([0.75, 0.625, 0.375, 0.5, 0.25, 0.0]).expand(n, 6)
+    chunks.append(chunk)
+  check = partial(warmup_assignments, terms, [], [], layer=1)
+  check(chunks)
+  chunks[-1]["group_ids_1"][0, -1, 1] = 2
+  with pytest.raises(a.NumericalConflict, match=r"group_ids_1.*query 2046.*1, 2.*gap 0.25"):
+    check(chunks)
+  chunks[1]["expert_ids_1"][0, 0, 2] = 2
+  with pytest.raises(a.NumericalConflict, match=r"expert_ids_1.*query 64.*3, 2.*gap 0.125"):
+    check(chunks)
+  chunks[1].pop("expert_scores")
+  with pytest.raises(ValueError, match="missing expert_scores"):
+    check(chunks)
+
+
 def warmup_assignments(terms, groups, experts, chunks, *, layer):
   assignments = {}
+  conflicts = []
   for role, positions in (("group_ids", groups), ("expert_ids", experts)):
     field = f"{role}_{layer}"
     original = terms[role][:, :2047]
@@ -3418,8 +3483,15 @@ def warmup_assignments(terms, groups, experts, chunks, *, layer):
     assert original.dtype == torch.long
     changed = (observed != original).any(-1)[0].nonzero().flatten().tolist()
     if changed != positions:
-      raise a.NumericalConflict(f"warm.{field}: changed positions {changed}, expected {positions}")
+      assert positions == sorted(set(positions))
+      query = min(set(changed) ^ set(positions))
+      conflicts.append((query, role.removesuffix("_ids"), changed, positions))
     assignments[role] = observed
+  if conflicts:
+    query, role, changed, positions = min(conflicts, key=lambda entry: entry[0])
+    index, offset = divmod(query, 64)
+    detail = warmup_boundary(chunks[index], layer, role, index * 64, offset)
+    raise a.NumericalConflict(f"{detail}, changed positions {changed}, expected {positions}")
   return assignments
 
 
@@ -3447,9 +3519,12 @@ def test_joint_early_warmup(pinned_yarn, seed, dtype, groups, experts):
   chunks = []
   observe = partial(observe_warmup, model, chunks, 0)
   if seed == 791 and dtype == torch.float16:
-    with pytest.raises(ValueError, match=r"ambiguous warm\.1152\.expert cutoff at \[25\]"):
+    with pytest.raises(ValueError, match=r"ambiguous warm\.1152\.expert cutoff at \[25\]") as error:
       indexed.released_history(model, observe=observe, seed=seed)
     assert len(chunks) == 17
+    (note,) = error.value.__notes__
+    assert "expert_ids_0: query 1113" in note and "[8, 6]" in note
+    assert 0 < float(note.split("gap ")[1]) <= 1e-6
     return
   ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
   assert len(chunks) == 32 and mask.all()

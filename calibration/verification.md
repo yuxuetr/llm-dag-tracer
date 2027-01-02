@@ -37878,3 +37878,48 @@ cutoffs, isolated casts, V2 batch cutoffs and single parents.
 All 27 passed, including the 13 full-router and expert
 failures from the previous Ubuntu comparison. This is a
 local CPU result, separate from the main-branch CI run.
+
+### T1129 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_warmup or joint_early_warmup'`.
+The two macOS builds passed 26 tests each. The negative
+controls now locate the first differing query across group
+and expert comparisons, even across chunk boundaries.
+A changed last group is query 2,046 in the short final chunk.
+An earlier edited expert at query 64 takes precedence.
+Missing scores fail. A strict rejection retains its original
+exception and reports the live pair and gap for query 1,113.
+
+In the Linux CPU probe, first repeat the T1127 baseline by
+substituting `contextlib.nullcontext` for `RoutingDraws` only
+during fixture construction. Use `released_decoder` and
+`observe_warmup` with the original seed and BF16 type.
+Seed 790 with the mixture moved first and parameters cast
+failed at layer 0, query 433. The third and fourth experts
+were 7 and 6 with gap 4.76837e-7. Seed 789 with the native
+constructor first differed at layer 1, query 186. The
+second and third groups were 3 and 2 with gap 4.60148e-5.
+
+For the short seed 794 BF16 request, copying the original
+macOS parameters onto Linux removed both changes at row 1,
+query 8. Generate the FP32 normal draws during setup using
+[T1128](#t1128-results) for both the dense control and the
+routed decoder. The mode exits before any inference.
+For the short request and the three 2,048-key fixtures below,
+concatenate each model's parameters in registration order,
+flattened and promoted to FP32, and hash contiguous bytes.
+Both hosts gave the same SHA-256 prefixes.
+
+| Seed, constructor | Before casting | Live | Correction |
+| --- | --- | --- | --- |
+| 794 BF16 | 854607eadbba | 3d4029cb1093 | 24fabb76a964 |
+| 789 BF16 | 01ed9ad5a627 | c50742f6ce83 | 87eb39298dc6 |
+| 790 BF16 | 3ad295d1ee6e | 3af845224c1a | d9d50da1d4cf |
+| 791 FP16 | a5284fc54fb3 | 04561ceb0c3d | 9d0058b7da03 |
+
+On seed 791, cast the gate parameter to FP16 and move the
+mixture first. The input digests at queries 1,113 and 1,437
+matched across hosts. The original 433 and 186 failures
+above cleared with fixed draws, but the whole-model BF16
+case at seed 789 still failed. Keep all position lists and
+strict checks. T1131 inventories the Linux results.

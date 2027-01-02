@@ -39577,3 +39577,45 @@ A fixed four-accumulator FP32 order reproduced both observations
 within the original radii. Balanced reduction of the entire
 vector did not. This provides a candidate arithmetic explanation.
 It cannot establish the hosted kernel's internal order.
+
+### T1179 results
+
+Use [T1168](#t1168-results) to reconstruct the two input pairs,
+also stored in [the regression fixture](../tests/fixtures/v32-context-53289327928.npz).
+Load with `numpy.load(..., allow_pickle=False)`. Each key
+`sdpa_p`, `sdpa_v`, `eager_p`, `eager_v` holds 2,049 terms.
+Both pairs matched the T1168 byte digests. Before the fix
+both failed `test_joint_context_hosted` on the locked build.
+
+For each still unexplained coordinate in the original radius,
+round each operand and multiplication to FP32. Accumulate
+term i into lane i modulo four. Round each addition to FP32,
+including (lane 0 + lane 1) + (lane 2 + lane 3). Independent
+scalar replay with Python `struct.pack` and `unpack` gave the following results.
+
+| Input | Hosted FP32 product | Four-lane FP32 product | Observed FP16 |
+| --- | ---: | ---: | ---: |
+| SDPA | -7.757602725178003e-05 | -7.757509592920542e-05 | -7.75456428527832e-05 |
+| Eager | 0.0016865780344232917 | 0.0016865729121491313 | 0.00168609619140625 |
+
+The fixed order explains both FP16 values within the original
+radii. This is one possible evaluation of the recorded inputs.
+The fused probabilities and actual reduction order are unknown.
+Keep exact native replay, adjacency, the 0.0002-step midpoint
+test, FP64 operand binding and head-level limits unchanged.
+
+A 32-term control exposed another failure. A midpoint distance
+of 2.38419e-7 passed the 8.34524e-7 radius even though the FP32
+dot overshot the reference by 1.66893e-6. Both FP32 orders now
+require the dot itself to stay inside the radius. Tests reject
+the overshoot, an excessive midpoint distance, stale values,
+missing operands and a second FP16 step. In a two-column replay
+of each vector, move just the second column's term 21 (SDPA)
+or 19 (eager) one FP16 step toward negative or positive
+infinity respectively. Both builds rejected exactly
+index (0, 0, 0, 1).
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_expert or joint_context or joint_cutoff_states or joint_cutoff_rotary'`.
+The locked and source builds each passed 27 tests, including
+all three original IDs. Ruff and Pyright passed. These local
+checks do not change the hosted verdict at 6722971.

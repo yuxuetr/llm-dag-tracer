@@ -2610,6 +2610,15 @@ def local_attention(call, layer, *, case=ORIGINAL_PREFIX):
   return dots, probability @ call["value"].double()
 
 
+def four_lane_dot(p, v):
+  """One fixed FP32 reduction independent of matrix layout and BLAS dispatch."""
+  terms = p.float() * v.float()
+  lanes = terms.new_zeros(4)
+  for group in torch.nn.functional.pad(terms, (0, -terms.numel() % 4)).view(-1, 4):
+    lanes += group
+  return (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+
+
 def check_context_rounding(role, reference, observed, *, operands=None):
   rounded = reference.to(observed.dtype)
   if torch.equal(observed, rounded):
@@ -2636,12 +2645,30 @@ def check_context_rounding(role, reference, observed, *, operands=None):
   product = p.float() @ v.float()
   radius = torch.finfo(torch.float32).eps * (p @ v.double().abs())
   distance = (reference[changed] - (left + right) / 2).abs()
-  witnessed = (product.half()[changed] == observed[changed]) & (distance <= radius[changed])
+  within = distance <= radius[changed]
+
+  def explains(dot, index):
+    error = (dot.double() - reference[index]).abs()
+    return (dot.half() == observed[index]) & (error <= radius[index])
+
+  witnessed = within & explains(product[changed], changed)
   failed = ~near & ~witnessed
   if not failed.any():
     return
-  first = failed.nonzero()[0, 0].item()
-  index = tuple(changed.nonzero()[first].tolist())
+  # Both callers already require exact native replay. A second order can
+  # explain cancellation, but cannot establish the kernel's internal order.
+  indices = changed.nonzero()
+  for first in failed.nonzero().flatten().tolist():
+    index = tuple(indices[first].tolist())
+    if p.ndim != v.ndim or p.ndim < 2 or v.dtype != torch.float16:
+      break
+    if not within[first]:
+      break
+    alternate = four_lane_dot(p[index[:-1]], v[index[:-2] + (slice(None), index[-1])])
+    if not explains(alternate, index):
+      break
+  else:
+    return
   detail = (
     f"{role} outside midpoint bound index={index} fp64={reference[index].item()} "
     f"fp32={product[index].item()} observed={observed[index].item()} "
@@ -2653,6 +2680,61 @@ def check_context_rounding(role, reference, observed, *, operands=None):
       raw = bytes(vector.contiguous().view(torch.uint8).tolist())
       detail += f" {label}_dtype={vector.dtype} {label}_hex={raw.hex()}"
   raise a.NumericalConflict(detail)
+
+
+@pytest.mark.parametrize(
+  "role,observed,product",
+  [
+    ("sdpa", -7.75456428527832e-05, -7.757509592920542e-05),
+    ("eager", 0.00168609619140625, 0.0016865729121491313),
+  ],
+)
+def test_joint_context_hosted(role, observed, product):
+  from pathlib import Path
+
+  import numpy as np
+
+  # The two synthetic coordinates from T1168. SDPA p is the mathematical reference.
+  path = Path(__file__).parent / "fixtures/v32-context-53289327928.npz"
+  with np.load(path, allow_pickle=False) as data:
+    p = torch.from_numpy(data[role + "_p"]).view(1, 1, 1, 2049)
+    v = torch.from_numpy(data[role + "_v"]).view(1, 1, 2049, 1)
+  reference = p @ v.double()
+  actual = torch.full_like(reference, observed, dtype=torch.float16)
+  assert not torch.equal(reference.half(), actual)
+  check = partial(check_context_rounding, role, reference, actual)
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check()
+  with pytest.raises(a.NumericalConflict, match="stale"):
+    check(operands=(p, v.roll(1, 2)))
+  wrong = torch.nextafter(actual, torch.full_like(actual, -math.inf if observed > 0 else math.inf))
+  with pytest.raises(a.NumericalConflict, match="adjacent"):
+    check_context_rounding(role, reference, wrong, operands=(p, v))
+  check(operands=(p, v))
+  assert four_lane_dot(p.flatten(), v.flatten()).item() == product
+
+
+def test_joint_context_product_outside_radius():
+  p = torch.full((1, 32), 1 / 32, dtype=torch.float64)
+  v = torch.zeros((32, 1), dtype=torch.float16)
+  v[0], v[1], v[4::4] = 32, 2**-6, 2**-20
+  # Lane zero loses seven increments. The midpoint is too far from the exact product.
+  reference = p @ v.double()
+  assert reference.item() == 1 + 2**-11 + 7 * 2**-25
+  assert four_lane_dot(p.flatten(), v.flatten()).item() == 1 + 2**-11
+  low = torch.ones_like(reference, dtype=torch.float16)
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check_context_rounding("context", reference, low, operands=(p, v))
+
+  # The midpoint can be close even though the FP32 result overshoots it.
+  v[0], v[1], v[2], v[3], v[4::4] = 128, -96, 2**-6, -6 * 2**-17, 2**-17
+  reference = p @ v.double()
+  radius = torch.finfo(torch.float32).eps * (p @ v.double().abs())
+  replay = four_lane_dot(p.flatten(), v.flatten())
+  assert replay.half() == low
+  assert abs(reference - (1 + 2**-11)) < radius < abs(reference - replay)
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check_context_rounding("context", reference, low, operands=(p, v))
 
 
 def test_joint_context_midpoint():

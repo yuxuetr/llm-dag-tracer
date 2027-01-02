@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P876–P880](#p876p880-design-and-acceptance) — **0/5 tasks complete** (T1127–T1131).
+[P876–P880](#p876p880-design-and-acceptance) — **1/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
@@ -8986,9 +8986,9 @@ production dependencies or public schema changes.
 
 ## P876 — Recompute query 1113 from the captured row
 
-**Progress** — **0/1 engine tasks complete** (T1127). **P0**
+**Progress** — **1/1 engine tasks complete** (T1127). **P0**
 
-- [ ] **T1127** *(TODO)* T1123. Check the live FP32 gap and both FP64 projections independently. Preserve the exact group and expert boundary, the strict rejection and the unrounded counterfactual.
+- [x] **T1127** *(DONE)* T1123. Check the live FP32 gap and both FP64 projections independently. Preserve the exact group and expert boundary, the strict rejection and the unrounded counterfactual. — Both local builds and Linux passed two rank controls with the original strict rejection. [T1127](calibration/verification.md#t1127-results).
 
 ## P877 — Isolate full-width routing inputs
 

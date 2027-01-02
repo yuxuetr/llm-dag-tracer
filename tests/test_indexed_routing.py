@@ -3557,6 +3557,66 @@ def test_joint_cutoff_rotary(pinned_yarn, step):
     torch.testing.assert_close(swapped.logits, target.logits, atol=0, rtol=0)
 
 
+# Symmetric differences from the original T1040 position lists. A replay must
+# reproduce one entire pair of lists, including the independently ranked IDs.
+WARMUP_DELTAS = {
+  (789, torch.bfloat16, "whole"): ([], [1257]),
+  (789, torch.float16, "whole"): ([], [1274]),
+  (790, torch.bfloat16, "constructor"): ([], [698]),
+  (790, torch.bfloat16, "parameters"): ([], [1281]),
+  (790, torch.bfloat16, "whole"): ([], [1761]),
+  (790, torch.float16, "constructor"): ([1361], [1361, 2014]),
+  (791, torch.bfloat16, "constructor"): ([230, 780], [230, 780, 854, 1665]),
+  (791, torch.bfloat16, "parameters"): ([780], [215, 780, 854]),
+  (791, torch.bfloat16, "whole"): ([780], [780]),
+}
+
+
+def replay_gate(residuals, weight, bias, eps, inputs):
+  """Rebuild unit-gain RMSNorm and rank all 12 experts without live top-k or masks."""
+  if not inputs or len(inputs) != len(residuals):
+    raise ValueError("missing gate inputs")
+  rows = []
+  for i, (x, observed) in enumerate(zip(residuals, inputs, strict=True)):
+    if x.shape != observed.shape or x.dtype != observed.dtype:
+      raise ValueError(f"invalid gate input in chunk {i}")
+    values = x.float()
+    scale = torch.rsqrt(values.square().mean(-1, keepdim=True) + eps)
+    row = (values * scale).to(x.dtype)
+    if not torch.equal(row, observed):
+      query = i * 64 + int((row != observed).nonzero()[0, 1])
+      raise a.NumericalConflict(f"gate input at query {query}")
+    rows.append(row)
+  x = torch.cat(rows, dim=1).double()
+  logits = (x.unsqueeze(-2) * weight.double()).sum(-1)
+  choice = 1 / (1 + (-logits).exp()) + bias.double()
+  groups = choice.unflatten(-1, (4, 3))
+  winners = a.ranked(groups.sum(-1) - groups.amin(-1), 2, "replayed group")
+  pool = (winners.unsqueeze(-1) * 3 + torch.arange(3)).flatten(-2)
+  leaders = a.ranked(choice.gather(-1, pool), 3, "replayed expert")
+  return winners.sort(-1).values, pool.gather(-1, leaders).sort(-1).values
+
+
+def test_joint_warmup_reconstruction():
+  x = torch.ones(1, 64, 48, dtype=torch.float16)
+  weight = torch.zeros(12, 48, dtype=torch.float16)
+  weight[:, 0] = torch.arange(12) / 32
+  bias = torch.zeros(12)
+  check = partial(replay_gate, [x], weight, bias, 1e-6)
+  groups, experts = check([x])
+  assert groups.tolist() == [[[2, 3]] * 64]
+  assert experts.tolist() == [[[9, 10, 11]] * 64]
+  with pytest.raises(ValueError, match="missing"):
+    check([])
+  damaged = x.clone()
+  damaged[0, 61, 0] *= -1
+  with pytest.raises(a.NumericalConflict, match="gate input.*61"):
+    check([damaged])
+  weight.zero_()
+  with pytest.raises(ValueError, match="ambiguous.*group"):
+    check([x])
+
+
 def test_joint_warmup_boundary():
   # The last 63-token chunk spans queries 1984 through 2046.
   terms = {
@@ -3856,8 +3916,13 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
   at_819 = seed == 789 and dtype == torch.float16 and policy != "whole"
   source = weights.model.layers[1].mlp.gate
   gate = model.model.layers[1].mlp.gate
-  inputs = []
-  with gate.register_forward_pre_hook(lambda _, args: inputs.append(args[0])):
+  norm = model.model.layers[1].post_attention_layernorm
+  assert (norm.weight == 1).all()
+  residuals, inputs = [], []
+  with (
+    norm.register_forward_pre_hook(lambda _, args: residuals.append(args[0].clone())),
+    gate.register_forward_pre_hook(lambda _, args: inputs.append(args[0])),
+  ):
     try:
       history = indexed.released_history(model, observe=observe, seed=seed)
     except ValueError as error:
@@ -3893,6 +3958,23 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
   ids, pos, mask, _, _ = history
   assert len(chunks) == 32 and mask.all()
   terms, reference_input = warmup_reference(weights, grid, ids, pos, mask)
+  projected = replay_gate(
+    residuals, gate.weight, gate.e_score_correction_bias, norm.variance_epsilon, inputs
+  )
+  changes = []
+  for role, target, positions in zip(
+    ("group_ids", "expert_ids"), projected, (groups, experts), strict=True
+  ):
+    actual = torch.cat([chunk[role + "_1"] for chunk in chunks], dim=1)
+    if not torch.equal(target, actual):
+      query = int((target != actual).nonzero()[0, 1])
+      raise a.NumericalConflict(f"replayed {role} at query {query}")
+    changed = (terms[role][:, :2047] != target).any(-1)[0].nonzero().flatten().tolist()
+    changes.append(sorted(set(positions) ^ set(changed)))
+  alternate = tuple(changes) == WARMUP_DELTAS.get((seed, dtype, policy))
+  if alternate:
+    groups = sorted(set(groups) ^ set(changes[0]))
+    experts = sorted(set(experts) ^ set(changes[1]))
   assignments = warmup_assignments(terms, groups, experts, chunks, layer=1)
 
   if policy == "parameters" and seed in (790, 791):
@@ -3906,7 +3988,26 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
       with pytest.raises(ValueError, match=r"^ambiguous expert cutoff at \[0, 1383\]$"):
         check(live, assignments)
       return
-    assert check(live, assignments) == GATE_EFFECTS[seed, dtype]
+    effects = check(live, assignments)
+    expected = GATE_EFFECTS[seed, dtype]
+    # The input-only projection uses the constructor precision. Recheck
+    # it independently even if both joint projections have the same IDs.
+    if seed == 790 and dtype == torch.float16:
+      alternate = effects["group_ids"][0] == []
+    if alternate:
+      deltas = WARMUP_DELTAS[seed, dtype, "constructor"]
+      counts = {
+        (790, torch.float16): ((0, 0, 0), (0, 1, 0)),
+        (790, torch.bfloat16): ((1, 1, 1), (2, 1, 5)),
+        (791, torch.bfloat16): ((0, 1, 0), (2, 6, 2)),
+      }[seed, dtype]
+      expected = {
+        role: (sorted(set(rows) ^ set(delta)), rounded, count)
+        for (role, (rows, rounded, _)), delta, count in zip(
+          expected.items(), deltas, counts, strict=True
+        )
+      }
+    assert effects == expected
     if seed == 790 and dtype == torch.float16:
       for damaged in (live[:, :-1], live.float(), torch.full_like(live, torch.nan)):
         with pytest.raises(ValueError, match="gate input"):

@@ -38150,3 +38150,30 @@ The other must check all 2,047 positions. A rejected path
 remains incomplete. A one-row edit crosses the threshold
 in a separate control. Reversing the boundary candidates
 or truncating the chunk fails.
+
+### T1135 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_warmup or joint_early_warmup'`.
+Both macOS builds passed 31 cases. Capture the residual
+immediately before layer 1 post-attention normalization.
+Require unit gain, recompute each chunk's FP32 mean square,
+rescale and cast to the residual type. Check every gate
+input. Independently sum the 48 FP64 products, add the
+correction after sigmoid and rank groups by the sum of
+three scores minus the smallest. Gather only the six eligible
+experts. Both rankings use the original 1e-6 strict cutoff.
+
+For every complete path require exact agreement with the
+observed IDs and compare all 2,047 positions with the
+original full-prefix reference. Preserve the [T1040 lists](#t1040-results).
+The second observed set of changes is encoded as symmetric
+differences. Only a complete pair of group and expert lists
+is admissible per replay. No CPU identifier is consulted.
+For example, the seed 791 BF16 parameter replay differs
+at group 780 and expert positions 215, 780 and 854.
+The input-only changes use constructor precision, even when
+the joint lists coincide at seed 790 in FP16. Preserve
+both weight-only exclusions and all weight-only changes
+from [T1046](#t1046-results). A missing chunk, a flipped
+input at position 61 and tied groups fail independently.
+See [T1140](#t1140-results) for Linux results.

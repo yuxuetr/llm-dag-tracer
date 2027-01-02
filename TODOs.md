@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P890–P893](#p890p893-design-and-acceptance) — **3/4 tasks complete** (T1141–T1144).
+[P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
@@ -9136,6 +9136,6 @@ rounding hides it. All changes stay in synthetic CPU checks.
 
 ## P893 — Reconcile hosted follow-ups
 
-**Progress** — **0/1 engine tasks complete** (T1144). **P1**
+**Progress** — **1/1 engine tasks complete** (T1144). **P1**
 
-- [ ] **T1144** *(TODO)* T1143. Rerun changed cases on both builds and the offline Linux CPU. Record the remaining limits of the comparison with e802b61.
+- [x] **T1144** *(DONE)* T1143. Rerun changed cases on both builds and the offline Linux CPU. Record the remaining limits of the comparison with e802b61. — All 525 affected IDs passed per macOS build and all 116 Linux sample IDs passed. Hosted results remain separate. [T1144](calibration/verification.md#t1144-results).

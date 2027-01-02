@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P901–P904](#p901p904-design-and-acceptance) — **0/4 tasks complete** (T1152–T1155).
+[P901–P904](#p901p904-design-and-acceptance) — **1/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
@@ -9232,9 +9232,9 @@ observations. Report what the worker did not expose.
 
 ## P901 — Replay all five warmup counterexamples
 
-**Progress** — **0/1 engine tasks complete** (T1152). **P0**
+**Progress** — **1/1 engine tasks complete** (T1152). **P0**
 
-- [ ] **T1152** *(TODO)* T1151. Check both gates at 819 independently, derive the order of 9 and 11 at 1,274, and verify 2,014 in the final 63 rows including the FP64 input-only replay. Reject a mismatched stage, pair, shape or clear margin.
+- [x] **T1152** *(DONE)* T1151. Check both gates at 819 independently, derive the order of 9 and 11 at 1,274, and verify 2,014 in the final 63 rows including the FP64 input-only replay. Reject a mismatched stage, pair, shape or clear margin. — Both macOS builds passed 30 tests with strict live and crossed exclusions. [T1152](calibration/verification.md#t1152-results).
 
 ## P902 — Verify the eager FP16 context witness
 

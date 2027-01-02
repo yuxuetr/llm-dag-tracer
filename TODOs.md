@@ -5,6 +5,7 @@ generative model verification, then completeness and breadth.
 
 [P868–P872](#p868p872-design-and-acceptance) — **4/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
+[P874](#p874--recompute-fp64-routing-margins) — **0/1 tasks complete** (T1125, CI follow-up).
 
 
 [P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
@@ -8925,6 +8926,22 @@ Leave ambiguous routing decisions visible.
 **Progress** — **1/1 engine tasks complete** (T1122). **P1**
 
 - [x] **T1122** *(DONE)* T1121. Compare separate gate, up and down conversions by original expert ID against stacked packed matrices. Detect a wrong split, missing or swapped expert and idle-slot damage. — Both builds matched 88,080,384 weight bytes, 5,376 scales and all BF16 elements for six separate matrices and two stacked banks. [T1122](calibration/verification.md#t1122-results).
+
+## P874 — Recompute FP64 routing margins
+
+**Progress** — **0/1 engine tasks complete** (T1125). **P0**
+
+Four more assertions in the P873 run compare FP64 margins
+with constants from a different machine. The observed scores
+changed without crossing the original strict decision threshold.
+Use scalar dot products on the same row and weight values.
+For V3.2 recompute the competing sigmoid scores plus bias. For
+V2 compute all group maxima after global normalization. Check
+both sides of the 1e-6 cutoff, keep exact candidate IDs and
+the existing 1e-13 margin bound. Do not suppress ambiguous rows.
+
+- [ ] **T1125** *(TODO)* T1122. Replace four recorded FP64 margin expectations with independent scalar references. Reject stale margins and swapped operands before the final collection replay.
+
 
 ## P872 — Reconcile measured coverage
 

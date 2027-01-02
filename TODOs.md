@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P909–P911](#p909p911-design-and-acceptance) — **1/3 tasks complete** (T1160–T1162).
+[P909–P911](#p909p911-design-and-acceptance) — **2/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
@@ -9324,9 +9324,9 @@ from a truncated tensor.
 
 ## P910 — Check attention witnesses by coordinate
 
-**Progress** — **0/1 engine tasks complete** (T1161). **P0**
+**Progress** — **1/1 engine tasks complete** (T1161). **P0**
 
-- [ ] **T1161** *(TODO)* T1160. Combine an adjacent midpoint and a separate FP32 product in one check. Require each departure to have its own witness. Reject stale operands, retain strict radius and native equality, and recover exact dot operands from a forced diagnostic.
+- [x] **T1161** *(DONE)* T1160. Combine an adjacent midpoint and a separate FP32 product in one check. Require each departure to have its own witness. Reject stale operands, retain strict radius and native equality, and recover exact dot operands from a forced diagnostic. — Both builds passed 15 cases. The 2,049-term diagnostic recovered both operand vectors exactly. [T1161](calibration/verification.md#t1161-results).
 
 ## P911 — Recheck the hosted counterexamples
 

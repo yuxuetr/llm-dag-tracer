@@ -38813,3 +38813,50 @@ token must stay fixed, only one packed value may change,
 and the full route, cache, scores and logits must match
 the grouped result. This experiment does not establish
 which reduction order a hardware kernel uses.
+
+### T1155 results
+
+Run the [T1148](#t1148-results) comparison with the final
+[T1150](#t1150-results) expert selection. For indexed routing
+run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_warmup or joint_context or joint_cutoff_states or joint_cutoff_rotary or joint_expert'`.
+The 53 selected IDs comprise 30 warmup, 14 attention and
+cutoff, and nine expert tests. They include every one of
+the [13 hosted failures](#t1151-results). Each macOS build
+also ran the combined selection in a single process.
+On Linux take the last result per ID, including the five
+reruns after correcting the crossed order at 2,014.
+
+| Latest result by test ID | macOS locked | macOS source | Linux CPU |
+| --- | ---: | ---: | ---: |
+| Full router | 102 | 102 | 102 |
+| Experts | 152 | 152 | 152 |
+| Indexed routing | 283 | 283 | 283 |
+| Passed / selected | 537 / 537 | 537 / 537 | 537 / 537 |
+
+This is the cumulative inventory over T1148–T1155. Each
+macOS build collected 7,701 tests with generation enabled.
+The four new indexed controls cover reversed rankings,
+two rejected projections at 819, the 63-row chunk and
+an invalid context witness. Pyright passed on src and tests
+in both environments. Ruff checked 127 files. The source
+checkout remained clean at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+The rest of Python and local Rust were not rerun.
+
+Strict exclusions still apply to every ambiguous rank,
+including crossed projections. A controlled midpoint
+replay does not identify an unobserved kernel decision.
+The main run tested 5d63867, before these changes. The
+local tests do not establish whether the new eager FP32
+witness matches the hosted dot products. Compare the next
+hosted run by ID with T1151. For any remaining context
+failure, capture the first differing coordinate, its
+stored probabilities, values and the two recomputed
+products before changing the arithmetic.
+
+No public field was promoted. After the hosted comparison,
+the remaining storage question from [T1118](#t1118-results)
+is whether the separate and packed reconstruction paths
+also agree with numeric FP32 scales at published width.
+Test this on known synthetic values only. Header shapes
+and dtypes cannot determine the released scale contents.

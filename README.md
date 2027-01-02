@@ -2012,6 +2012,9 @@ showed earlier expert differences in all 17 completed prefixes.
 The remaining prefix had an ambiguous FP16 cutoff at query 819.
 [Replaying both projections](calibration/verification.md#t1134-results)
 showed that the rejecting policy depends on the rounded input.
+At the same query [both projections can reject](calibration/verification.md#t1152-results).
+The final chunk has 63 positions. Its query 2,014 check
+separates native rejection from a crossed FP64 projection.
 The [cross-host comparison](calibration/verification.md#t1144-results)
 separates test passes from complete, unambiguous prefixes.
 For each complete prefix, [independent projections](calibration/verification.md#t1141-results)
@@ -2073,15 +2076,19 @@ uses identical rounded operands per head. Two FP16 second-layer
 comparisons required matching the first context by intervention.
 The [cross-host checks](calibration/verification.md#t1137-results)
 replay the two attention operations and check their individual
-errors. The counts above describe the original CPU sample.
+errors. For an adjacent FP16 result outside the midpoint
+limit, the [FP32 witness](calibration/verification.md#t1153-results)
+must use operands that reproduce the FP64 reference. The
+counts above describe the original CPU sample.
 
 Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert`
 for the [independent seed checks](calibration/verification.md#t1069-results).
 With seed 791 and both eager contexts supplied, 17 of 128 FP16
 logits still differed on the original macOS run. The Linux CPU
 probe matched all logits on its own inputs. A [separate
-intervention](calibration/verification.md#t1138-results) reproduces
-the rounding boundary on matched inputs. The [expert checks](calibration/verification.md#t1071-results)
+intervention](calibration/verification.md#t1154-results) replays
+a fixed synthetic input and the two adjacent rounding endpoints
+even when the kernels originally agreed. The [expert checks](calibration/verification.md#t1071-results)
 align grouped and batched products by expert ID. Recomputing
 [one up projection coordinate](calibration/verification.md#t1072-results)
 in FP64 from the exported operands and rounding once to FP16
@@ -2212,7 +2219,10 @@ weighted products](calibration/verification.md#t1146-results)
 inside the parent, including edits hidden by BF16 rounding.
 Negating the down projection of [expert 208 or 89](calibration/verification.md#t1147-results)
 changes the output only while that expert is selected. These
-CPU tests use synthetic weights and BF16 execution after
+tests also [compare the cumulative effect](calibration/verification.md#t1149-results)
+with changing only expert 208 and [check repeated destinations](calibration/verification.md#t1150-results)
+when two tokens share an expert. These CPU tests use
+synthetic weights and BF16 execution after
 reconstruction. They do not test released weights, activation
 quantization or hardware FP8 kernels.
 

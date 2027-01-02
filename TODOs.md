@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P905–P908](#p905p908-design-and-acceptance) — **0/4 tasks complete** (T1156–T1159).
+[P905–P908](#p905p908-design-and-acceptance) — **1/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
@@ -9276,9 +9276,9 @@ from the new tests. Preserve strict exclusions.
 
 ## P905 — Reconstruct numeric FP32 grids at published width
 
-**Progress** — **0/1 engine tasks complete** (T1156). **P0**
+**Progress** — **1/1 engine tasks complete** (T1156). **P0**
 
-- [ ] **T1156** *(TODO)* T1155. Replay decoded FP32 scales for all nine experts, both physical and packed, against the validated UE8M0 products. Reject missing, broadcast, shifted, raw-byte and one-ULP changes.
+- [x] **T1156** *(DONE)* T1155. Replay decoded FP32 scales for all nine experts, both physical and packed, against the validated UE8M0 products. Reject missing, broadcast, shifted, raw-byte and one-ULP changes. — Both macOS builds matched 396,361,728 products in each representation and rejected grid mutations. [T1156](calibration/verification.md#t1156-results).
 
 ## P906 — Verify when the destination rounds
 

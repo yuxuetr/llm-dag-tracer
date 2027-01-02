@@ -2507,9 +2507,16 @@ def check_expert_load(cfg, state, prefix, expected):
       grid = expected[i, part]
       tiles = matrix[i].view(grid.size(0), 128, grid.size(1), 128)
       assert torch.equal(tiles, grid[:, None, :, None].expand_as(tiles)), f"expert {i} {part}"
+  # Pairing by position can conceal a renamed last expert even in exact outputs.
+  required = {
+    f"{prefix}.{i}.{part}.{field}"
+    for i, part in expected
+    for field in ("weight", "weight_scale_inv")
+  }
+  assert state.keys() == required, (required - state.keys(), state.keys() - required)
 
 
-@pytest.mark.parametrize("fault", [None, "missing", "absent", "exchanged", "gate_up"])
+@pytest.mark.parametrize("fault", [None, "missing", "absent", "exchanged", "gate_up", "owner"])
 @torch.no_grad()
 def test_v3_expert_fp8_loader(router_config, fault):
   cfg = deepcopy(router_config)
@@ -2536,6 +2543,9 @@ def test_v3_expert_fp8_loader(router_config, fault):
     del state[up]
   elif fault == "absent":
     state = {k: v for k, v in state.items() if not k.endswith("down_proj.weight_scale_inv")}
+  elif fault == "owner":
+    old = f"{prefix}.15.gate_proj.weight_scale_inv"
+    state[old.replace(".15.", ".16.")] = state.pop(old)
   elif fault in ("exchanged", "gate_up"):
     other = (
       up.replace(".10.", ".2.") if fault == "exchanged" else up.replace("up_proj", "gate_proj")
@@ -2550,6 +2560,7 @@ def test_v3_expert_fp8_loader(router_config, fault):
       "absent": "down_proj",
       "exchanged": "expert 2 up_proj",
       "gate_up": "expert 10 gate_proj",
+      "owner": r"15\.gate_proj\.weight_scale_inv",
     }[fault]
     with pytest.raises(AssertionError, match=failure):
       check_expert_load(cfg, state, prefix, expected)

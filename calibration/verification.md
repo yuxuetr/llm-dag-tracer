@@ -38931,3 +38931,79 @@ the exact complementary missing set for the rest of the model.
 This is a partial in-memory load. The scale values include
 the T1157 non-power-of-two control. No physical checkpoint
 contents, full-model execution or device kernels were tested.
+
+### T1159 results
+
+#### Raw owner check
+
+In the T1158 probe, change only the last gate scale key
+from expert 15 to out-of-range expert 16. Its sorted
+position stays the same. Check the original key set after
+the loaded parameters, so that both checks are exercised.
+The full archive validator already requires the physical
+name. Repeat on the three offline DeepSeek header inventories
+by changing ID 255 to 256 and restoring it after rejection.
+This control needs no production loader or protocol change.
+
+The loader accepted the renamed key. Every output value
+still matched. The original T1158 check failed to detect
+this edit. Comparing all 96 raw keys caught the missing ID.
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k v3_expert_fp8_loader`.
+All six cases passed on both macOS builds and offline
+Linux x86-64 under Rosetta. For each pinned V3, R1 and V3.2
+inventory on macOS, move the entry at
+`model.layers.3.mlp.experts.255.gate_proj.weight_scale_inv`
+to the corresponding key for 256. Both builds rejected
+all three edits in `deepseek_fp8.verify_storage` with the
+exact missing key and reproduced the original result
+after restoration.
+
+#### Offline verification
+
+Repeat [T1123](#t1123-results) with the same locked and
+source builds. Take the union of the 160 expert passes
+and the six loader reruns with one additional ID. Both
+macOS builds and the offline Linux CPU build passed 161
+distinct expert tests each. The Linux run used Python
+3.12.16, PyTorch 2.15.0+cpu and Transformers 5.26.0.
+
+Both macOS builds passed 93 Rust tests with the CLI
+enabled and Pyright on src and tests. Ruff checked 127
+files. All 75 pinned config digests and 16 archive digests
+matched. Rebuilding the native matrix from saved graphs
+reproduced T914 exactly. The 74 FP32 and 336 SDPA profiles
+also matched T919 and T957 byte for byte in each build.
+Across 69 native passes 5,197 of 5,673 applicable fields
+remain verified. Across all 75 public releases the count
+is 5,300 of 6,296. None has every applicable field verified.
+
+For each macOS environment compare the IDs collected by
+`python tests/check_warnings.py -q --with-generation --collect-only`
+with the expert results and a separate run using
+`--with-generation --ignore=tests/test_deepseek_experts.py`.
+That run passed 7,548 tests and skipped the two-rank Gloo
+case in the sandbox. The Gloo case passed separately on
+loopback. The union matched all 7,710 IDs per build, including
+the 13 failures from [T1151](#t1151-results). The 18 reviewed
+warnings comprise 17 tensor assignments during export and
+one legacy weight normalization warning.
+
+#### Hosted comparison
+
+[The a84d2b2 run](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53262672551)
+passed Rust. Python reported 7,594 passes, three failures,
+one skip and 18 warnings. All failures were present in T1151.
+The other ten IDs disappeared from the failure list. This
+run predates T1156–T1159.
+
+| Remaining ID in test_indexed_routing.py | Failing observation |
+| --- | --- |
+| `test_joint_context_heads[dtype1-V3.2]` | Layer 1 SDPA midpoint check |
+| `test_joint_cutoff_states[native-V3.2]` | Layer 1 eager midpoint check |
+| `test_joint_expert_channels[V3.2]` | Layer 1 queries are equal after a change to MoE channel 46 |
+
+The worker showed truncated operands. The first two errors
+do not identify which product or bound failed. Retain
+the native replays and collect precise numerical diagnostics.
+For the expert case check the sum with the residual before
+expecting a difference downstream.

@@ -2221,10 +2221,19 @@ Negating the down projection of [expert 208 or 89](calibration/verification.md#t
 changes the output only while that expert is selected. These
 tests also [compare the cumulative effect](calibration/verification.md#t1149-results)
 with changing only expert 208 and [check repeated destinations](calibration/verification.md#t1150-results)
-when two tokens share an expert. These CPU tests use
-synthetic weights and BF16 execution after
-reconstruction. They do not test released weights, activation
-quantization or hardware FP8 kernels.
+when two tokens share an expert.
+
+The [numeric FP32 scale replay](calibration/verification.md#t1156-results)
+checks every reconstructed entry in both layouts. A
+[rounding control](calibration/verification.md#t1157-results) distinguishes
+rounding each multiplier from rounding the final product. In a
+[partial load of 16 synthetic experts](calibration/verification.md#t1158-results),
+Transformers reported success with all down projection scales
+missing. The resulting parameter stayed in E4M3. The tests check
+the [original expert IDs](calibration/verification.md#t1159-results),
+loaded keys, dtypes and values independently. These synthetic CPU
+tests do not verify released values, activation quantization or
+hardware FP8 kernels.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

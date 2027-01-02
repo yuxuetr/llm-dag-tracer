@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P901–P904](#p901p904-design-and-acceptance) — **3/4 tasks complete** (T1152–T1155).
+[P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
@@ -9250,6 +9250,6 @@ observations. Report what the worker did not expose.
 
 ## P904 — Reconcile the three routing changes
 
-**Progress** — **0/1 engine tasks complete** (T1155). **P1**
+**Progress** — **1/1 engine tasks complete** (T1155). **P1**
 
-- [ ] **T1155** *(TODO)* T1154. Rerun the affected IDs and negative controls on both macOS builds and Linux. Record strict exclusions and remaining gaps relative to the hosted worker.
+- [x] **T1155** *(DONE)* T1154. Rerun the affected IDs and negative controls on both macOS builds and Linux. Record strict exclusions and remaining gaps relative to the hosted worker. — All 537 IDs passed per environment across the series, including the 53 reruns. Hosted verification of the new branch remains separate. [T1155](calibration/verification.md#t1155-results).

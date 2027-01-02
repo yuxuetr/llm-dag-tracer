@@ -39539,3 +39539,41 @@ both builds on these field results.
 | Second folding proof conflicting | conflict |
 | First unknown and second conflicting | conflict |
 | Second folded flag false with representatives | mismatch |
+
+### T1168 results
+
+[Run 53289327928](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53289327928)
+tested 67229719bf0d4f02d880e0b74597ebdce9335e7e on main. Rust
+passed. Python failed with 7,613 passes, two failures, one
+skip and 18 warnings. Compared with [T1159](#t1159-results),
+`test_joint_expert_channels[V3.2]` dropped out of the failures.
+The two remaining IDs are below. Both local builds passed the
+24 [T1162](#t1162-results) tests, including these three IDs.
+
+Read the two exception lines with `gh run view 53289327928 --log-failed`.
+Apply the [T1161](#t1161-results) decoding to each pair of 2,049
+terms. SHA-256 below covers the concatenated little-endian FP64
+probability bytes and FP16 value bytes.
+
+| ID | Layer 1 index | Midpoint distance | Allowed radius |
+| --- | --- | ---: | ---: |
+| `test_joint_context_heads[dtype1-V3.2]` | (0, 2, 0, 62) | 2.42933e-10 | 5.91610e-9 |
+| `test_joint_cutoff_states[native-V3.2]` | (0, 0, 0, 89) | 4.11134e-10 | 6.40212e-9 |
+
+* SDPA `34c058755b06844cbe6ddb400d12bff66ebc5dbf9d13d426733fa7373cc45f6c`
+* Eager `96117d5b18d8e972c81f6280cbc95a0ed00aa540201d79bcb21a2860a3f7ba4d`
+
+Recompute the FP64 reference on the current host. Its SDPA
+product differs from the hosted FP64 value by about 1.36e-18.
+The eager result agrees exactly. For each case, round inputs,
+products and each serial addition to FP32 with `struct`. This
+reproduces the logged FP32 results exactly. Both round to the
+opposite FP16 neighbor from the observation. Local replay of
+the isolated vectors in both builds reproduced both rejections.
+The rounded FP64 control passed. With the recorded observations,
+missing inputs and a rolled value vector failed separately.
+
+A fixed four-accumulator FP32 order reproduced both observations
+within the original radii. Balanced reduction of the entire
+vector did not. This provides a candidate arithmetic explanation.
+It cannot establish the hosted kernel's internal order.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P894–P897](#p894p897-design-and-acceptance) — **2/4 tasks complete** (T1145–T1148).
+[P894–P897](#p894p897-design-and-acceptance) — **3/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
@@ -9177,9 +9177,9 @@ execution or new public field coverage.
 
 ## P896 — Exchange active and idle roles
 
-**Progress** — **0/1 engine tasks complete** (T1147). **P1**
+**Progress** — **1/1 engine tasks complete** (T1147). **P1**
 
-- [ ] **T1147** *(TODO)* T1146. Intervene on experts 208 and 89 separately. Check the idle call exactly, the selected slot against an independent replacement, the seven peers and the changed parent. Restore and recheck both calls.
+- [x] **T1147** *(DONE)* T1146. Intervene on experts 208 and 89 separately. Check the idle call exactly, the selected slot against an independent replacement, the seven peers and the changed parent. Restore and recheck both calls. — All 15 FP8 tests passed per build, including six active and idle comparisons. [T1147](calibration/verification.md#t1147-results).
 
 ## P897 — Reconcile CPU and hosted results
 

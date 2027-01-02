@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P882](#p882--check-direct-fp16-rounding) — **0/1 tasks complete** (T1133).
+[P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
 
@@ -9037,7 +9037,7 @@ Do not count a rejected path as a complete validation.
 
 ## P882 — Check direct FP16 rounding
 
-**Progress** — **0/1 engine tasks complete** (T1133). **P0**
+**Progress** — **1/1 engine tasks complete** (T1133). **P0**
 
 The Linux T1132 replay missed a 2^-52 edit above the
 midpoint at 1 + 2^-11. The current comparison casts both
@@ -9046,4 +9046,4 @@ binary16 encoder directly on the FP64 scalars. Preserve
 the FP64 bound, verify even and odd ties on both sides
 and rerun the native and exported rotary interventions.
 
-- [ ] **T1133** *(TODO)* T1132. Check FP64 to binary16 rounding independently on rotary deltas and reconcile all affected test IDs.
+- [x] **T1133** *(DONE)* T1132. Check FP64 to binary16 rounding independently on rotary deltas and reconcile all affected test IDs. — Both macOS builds passed 515 tests each. The Linux CPU sample passed 65 of 90, including 25 of the 50 failures on main. [T1133 and next priorities](calibration/verification.md#t1133-results).

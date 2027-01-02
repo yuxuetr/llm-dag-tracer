@@ -38242,3 +38242,40 @@ internal precision.
 Both macOS builds passed nine tests each. The offline
 Linux reruns passed both swaps, both head comparisons
 and the midpoint controls.
+
+### T1138 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert`.
+Keep both live seed controls. The untouched first FP16
+query at seed 791 matched across the macOS and Linux CPU
+probes, but 146 key, 211 value, two stored probability and
+five context entries differed. With both eager contexts
+supplied to export, the live Linux branch matched all
+logits. The [original macOS branch](#t1069-results) differed
+at 17. Rebuild the logits in both cases, check the actual
+shared and router operands and require any difference in
+the sum to stay at channel 46.
+
+The normalized expert input differed at coordinates 19 and
+46. The dot for expert 3, packed row 34, changed from
+−0.03843688691267744 to −0.03843579062959179. On the latter
+input both products gave −0.038421630859375. Testing subsets
+of the five different context entries identified a three-entry
+intervention recovering the former dot. Use the recorded
+[T1072](#t1072-results) first context at head 2 channels
+56 and 107 and head 3 channel 2, requiring every donor to
+be identical or one FP16 step away. Check the same treatment
+on both hosts. Reject missing or more distant operands.
+
+Under this intervention require the original projection,
+activation, down, weighted, routed and shared channel lists.
+The grouped and batched results again differed at packed
+coordinate 34. The difference survived the shared addition
+at channel 46 and reached 74 query entries. The Linux
+intervention changed 20 logits. Replay each channel and
+require all 128 output values to match the predicted endpoint.
+The FP64 dot substitution restores every native logit.
+These are conditional replays, separate from the unedited
+decode and the ambiguous prefix at query 1113.
+Both macOS builds passed nine tests each. The Linux CPU
+probe passed the six failures and the new context control.

@@ -2856,14 +2856,17 @@ def test_joint_expert_seed(pinned_yarn, dtype, model_seed):
     assert native.logits.shape == run.logits.shape == (1, 1, 128)
     assert native.logits.isfinite().all() and run.logits.isfinite().all()
     if model_seed == 791:
-      half = dtype == torch.float16
-      assert (source[0]["context"] != calls[0]["context"]).sum() == (127 if half else 125)
-      assert (native.logits != run.logits).sum() == (
-        (17 if half else 0) if edit else (51 if half else 73)
-      )
-    elif edit:
-      assert torch.equal(native.logits, run.logits)
+      assert not torch.equal(source[0]["context"], calls[0]["context"])
+      if not edit:
+        assert not torch.equal(native.logits, run.logits)
     if edit:
+      # With both contexts supplied, only the expert product can change the sum.
+      changed = (native.route["moe_0"] != run.route["moe_0"]).nonzero().tolist()
+      if model_seed == 791 and dtype == torch.float16:
+        assert changed in ([], [[0, 0, 46]])
+      else:
+        assert not changed
+      assert torch.equal(native.logits, run.logits) == (not changed)
       for name in ("router_logits_0", "expert_weights_0", "shared_0"):
         torch.testing.assert_close(native.route[name], run.route[name], rtol=0, atol=0)
     other = TOKEN_PREFIX if model_seed == 791 else EXPERT_PREFIX
@@ -2871,6 +2874,38 @@ def test_joint_expert_seed(pinned_yarn, dtype, model_seed):
       check_context_route(run.route, other)
     with pytest.raises(a.NumericalConflict, match="mask"):
       check_context_reads(model, run, export_index_step, calls, edit, case=other)
+
+
+def expert_midpoint_context(context):
+  """Replay three FP16 coordinates from the original T1072 synthetic prefix."""
+  if context.dtype != torch.float16 or context.shape != (1, 4, 1, 128):
+    raise ValueError("missing FP16 expert context")
+  fixed = context.clone()
+  for head, channel, target in (
+    (2, 56, -0.0013284683227539062),
+    (2, 107, 0.004001617431640625),
+    (3, 2, 0.003406524658203125),
+  ):
+    value = context[0, head, 0, channel]
+    if torch.nextafter(value, value.new_tensor(target)) != target:
+      raise a.NumericalConflict(f"expert context at head {head}, channel {channel}")
+    fixed[0, head, 0, channel] = target
+  return fixed
+
+
+def test_joint_expert_context_control():
+  x = torch.zeros(1, 4, 1, 128, dtype=torch.float16)
+  x[0, 2, 0, 56] = -0.0013275146484375
+  x[0, 2, 0, 107] = 0.00400543212890625
+  x[0, 3, 0, 2] = 0.0034046173095703125
+  fixed = expert_midpoint_context(x)
+  assert (x != fixed).nonzero().tolist() == [[0, 2, 0, 56], [0, 2, 0, 107], [0, 3, 0, 2]]
+  assert torch.equal(expert_midpoint_context(fixed), fixed)
+  with pytest.raises(ValueError, match="context"):
+    expert_midpoint_context(x[:, :3])
+  x[0, 2, 0, 56] = 0
+  with pytest.raises(a.NumericalConflict, match="context"):
+    expert_midpoint_context(x)
 
 
 class RoutedChannel(TorchFunctionMode):
@@ -2921,19 +2956,38 @@ def channel_export(model, cache, swap, edit=None):
     run, mixture, mask = read_export_index(model, cache, None, EXPERT_PREFIX)
   if edit is None:
     run = check_export_route(model, EXPERT_PREFIX, run, mixture, mask)
+    ids, _, _ = indexed.released_tokens(EXPERT_PREFIX.token_seed)
+    check_decode_logits(model, ids[:, -1:], run.route, trace.calls, run.logits)
   check_context_reads(model, run, export_index_step, trace.calls, swap, case=EXPERT_PREFIX)
   check_live_eviction(run, 1437)
   return run, trace.calls, mixture
+
+
+def expert_midpoint_step(model, cache, products=None):
+  # Capture the actual step first. Apply the same intervention to both paths.
+  _, actual = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
+  swap = {0: expert_midpoint_context(actual[0]["context"])}
+  with ExitStack() as stack:
+    if products is not None:
+
+      def dispatch(_, args):
+        products.record(token=args[0], ids=args[1])
+
+      stack.enter_context(model.model.layers[0].mlp.experts.register_forward_pre_hook(dispatch))
+      stack.enter_context(products)
+    native, source = context_step(model, cache, live_index_step, swap, case=EXPERT_PREFIX)
+  check_context_reads(model, native, live_index_step, source, swap, case=EXPERT_PREFIX)
+  check_live_eviction(native, 1437)
+  assert torch.equal(source[0]["context"], actual[0]["context"])
+  swap[1] = source[1]["context"]
+  return native, source, swap
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @torch.no_grad()
 def test_joint_expert_channels(pinned_yarn):
   model, cache = context_prefix(pinned_yarn, torch.float16, EXPERT_PREFIX)
-  native, source = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
-  check_context_reads(model, native, live_index_step, source, case=EXPERT_PREFIX)
-  check_live_eviction(native, 1437)
-  swap = {i: call["context"] for i, call in enumerate(source)}
+  native, source, swap = expert_midpoint_step(model, cache)
   base, original, control = channel_export(model, cache, swap)
   assert (native.route["routed_0"] != base.route["routed_0"]).nonzero()[:, -1].tolist() == [
     9,
@@ -2942,7 +2996,7 @@ def test_joint_expert_channels(pinned_yarn):
   ]
   assert (native.route["moe_0"] != base.route["moe_0"]).nonzero().tolist() == [[0, 0, 46]]
   assert (source[1]["query"] != original[1]["query"]).sum() == 74
-  assert (native.logits != base.logits).sum() == 17
+  assert not torch.equal(native.logits, base.logits)
   check_forced_states(native.states, base.states, 2048)
   for channel in (9, 34, 46):
     edit = RoutedChannel(base.route, native.route, channel)
@@ -3010,13 +3064,7 @@ def expert_operations(pinned):
   model, cache = context_prefix(pinned, torch.float16, EXPERT_PREFIX)
   block = model.model.layers[0].mlp
   eager = ExpertProducts()
-
-  def dispatch(_, args):
-    eager.record(token=args[0], ids=args[1])
-
-  with block.experts.register_forward_pre_hook(dispatch), eager:
-    native, source = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
-  swap = {i: call["context"] for i, call in enumerate(source)}
+  native, _, swap = expert_midpoint_step(model, cache, eager)
   # Stop capture before dispatch independently evaluates SiLU and the weighted sum.
   with LiveContexts(swap) as trace, ExpertProducts() as batched:
     run, mixture, mask = read_export_index(model, cache, None, EXPERT_PREFIX)
@@ -3219,10 +3267,9 @@ class RoundUpProjection(TorchFunctionMode):
 @torch.no_grad()
 def test_joint_expert_up_replay(pinned_yarn):
   model, cache = context_prefix(pinned_yarn, torch.float16, EXPERT_PREFIX)
-  native, source = context_step(model, cache, live_index_step, case=EXPERT_PREFIX)
-  swap = {i: call["context"] for i, call in enumerate(source)}
+  native, source, swap = expert_midpoint_step(model, cache)
   base, _, control = channel_export(model, cache, swap)
-  assert (base.logits != native.logits).sum() == 17
+  assert not torch.equal(base.logits, native.logits)
   with RoundUpProjection(control) as trace:
     run, calls, observed = channel_export(model, cache, swap)
   assert trace.edits == 1

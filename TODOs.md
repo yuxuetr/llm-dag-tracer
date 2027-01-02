@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P898–P900](#p898p900-design-and-acceptance) — **2/3 tasks complete** (T1149–T1151).
+[P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
@@ -9214,6 +9214,6 @@ reduction. Keep hosted conclusions tied to the pushed SHA.
 
 ## P900 — Compare the hosted run by test ID
 
-**Progress** — **0/1 engine tasks complete** (T1151). **P0**
+**Progress** — **1/1 engine tasks complete** (T1151). **P0**
 
-- [ ] **T1151** *(TODO)* T1150. Reconcile new local cases and the completed 5d63867 run. Identify recurring or newly failing IDs against e802b61 and prioritize any remaining counterexamples.
+- [x] **T1151** *(DONE)* T1150. Reconcile new local cases and the completed 5d63867 run. Identify recurring or newly failing IDs against e802b61 and prioritize any remaining counterexamples. — All 533 local IDs passed per environment. Hosted main had 12 recurring failures and one new failure. [T1151](calibration/verification.md#t1151-results).

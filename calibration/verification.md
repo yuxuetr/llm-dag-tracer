@@ -39420,3 +39420,33 @@ Repeat after the fix. Separately enlarge the first output's
 last dimension and remove one incoming edge. Both builds
 rejected all 210 changes and recovered all 36 original
 profiles. Internal kernel FLOPs remain unknown.
+
+### T1175 results
+
+Use T1172's paired results. Group by repository, resolved revision
+and configuration digest. Retain cases with exactly six unresolved
+applicable cells, the three partial arithmetic fields in each mode.
+Join each profile to its graph digest and to the T1173 replay.
+Both builds reproduced 258 subtotals over 43 releases and 86
+profiles each. The local export `out/verification-matrix/t1175/closest-43.csv`
+has 172 rows. All fields except build and graph digest agreed.
+Every profile still uses an SDPA reference. Eight also have
+conditional work (Zamba-7B-v1, granite-4.0-h-micro, Bamba-9B
+and NVIDIA-Nemotron-Nano-9B-v2, both modes).
+
+For Qwen2.5-7B-Instruct at batch one, the pinned dimensions in
+`test_qwen25_dense_subtotals` give these independent checks.
+
+| Mode | Traced product FLOPs | Expanded product FLOPs | Explicit scalar FLOPs | SDPA scalar reference |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill 8 | 12,449,611,776 | 113,150,263,296 | 28,904,392 | 194,432 |
+| Decode 1 after 13 | 1,556,287,488 | 14,146,191,360 | 3,613,049 | 43,120 |
+
+The products already include SDPA matrices. The reference scalar
+schedule cannot certify the kernel's internal work. Removing a
+profile failed in 86 controls per build. Claiming full coverage
+and both totals while leaving explicit scalar work partial used
+to pass all three filtered queries in the regression test.
+After checking the scalar peer, each build rejected 258 such
+claims and passed all 681 tests in `tests/test_verification_matrix.py`.
+Ruff and Pyright passed.

@@ -1661,6 +1661,14 @@ and category, with source pointers relative to the matrix case.
 `no_sites` means no matching sites in that capture. The original
 FLOP verdicts remain in `claims`. No overall FLOP total is implied.
 
+In the [fresh native replay](calibration/verification.md#t1172-results),
+43 releases have exactly six remaining checks. Each of the two
+requests has partial traced products, expanded products and explicit
+scalar work. The [Qwen2.5-7B control](calibration/verification.md#t1175-results)
+checks all three against separate formulas. SDPA arithmetic outside
+the two matrix products remains a reference. A filtered query rejects
+a complete total if the same request still has a partial scalar row.
+
 During the [full-depth replay](calibration/verification.md#t890-results),
 the verifier checks original module calls against the folded graph.
 It compares input shapes, effective dtypes, arguments and multiplicity

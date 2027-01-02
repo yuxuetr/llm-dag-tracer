@@ -329,7 +329,11 @@ def backed_compute(case: dict, row: dict) -> bool:
 
   # A filter must not hide an opaque site, a duplicate or a partial total.
   activation = field in byte_fields
-  fields = byte_fields if activation else ("coverage", "traced_flops", "full_flops", "opaque_flops")
+  fields = (
+    byte_fields
+    if activation
+    else ("coverage", "traced_flops", "full_flops", "scalar_flops", "opaque_flops")
+  )
   peers = {}
   for cell in case["cells"]:
     key = cell["field"]

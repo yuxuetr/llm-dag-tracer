@@ -778,6 +778,39 @@ def test_separate_replayed_subtotals(capture):  # noqa: F811
   assert run(original) == clean
 
 
+@pytest.mark.parametrize("mode,tokens,keys", [("prefill", 8, 8), ("decode", 1, 14)])
+def test_qwen25_dense_subtotals(tmp_path, mode, tokens, keys):
+  from test_sharded_headers import unpack_pair
+
+  from llm_dag_tracer import trace_model
+
+  raw, _, _ = unpack_pair(tmp_path, "Qwen/Qwen2.5-7B-Instruct")
+  cfg = json.loads(raw)
+  graph = trace_model(cfg, mode=mode, seq_len=8, cache_len=13, enrich=False)
+  model = matrix.full_model(cfg)
+  # Independent pinned dimensions. A single traced block stands for all 28.
+  depth, h, kv, width, vocab, head = 28, 3584, 512, 18944, 152064, 128
+  block = 2 * h * (h + kv) + 3 * h * width + 2 * h * keys
+  assert sum(matrix.traced_products(graph).values()) == 2 * tokens * (block + h * vocab)
+  assert sum(matrix.expanded_products(model, graph).values()) == 2 * tokens * (
+    depth * block + h * vocab
+  )
+  counts = matrix.operator_audit([("graph", graph)])
+  scalar = matrix.scalar_work(graph, counts)["explicit_flops"]
+  norms = 2 * depth + 1
+  # RMSNorm, residuals, Q/K rotation, gated SiLU, QKV biases and shared rotary tables.
+  per_token = (
+    norms * (4 * h + 1)
+    + depth * (2 * h + 3 * (h + kv) + 4 * width + h + 2 * kv)
+    + head // 2
+    + 2 * head
+  )
+  assert sum(scalar.values()) == counts["scalar_flops"] == tokens * per_token
+  assert counts["sdpa"]["matrix_flops"] == 4 * depth * tokens * h * keys
+  assert counts["sdpa"]["scalar_flops"] > 0
+  assert matrix.arithmetic.graph_coverage(graph) == "partial"
+
+
 def test_traced_products_are_replayed_independently(capture):  # noqa: F811
   _, doc, _, graphs = capture
   graph = matrix.GraphIR.model_validate_json(graphs["decode"])
@@ -2128,6 +2161,7 @@ def test_filtered_complete_compute_needs_both_totals(field):
     [dict(other, profile={"mode": "decode"})],
     [dict(other, comparisons=[])],
     [other, dict(other, field="opaque_flops", status="unknown")],
+    [other, dict(other, field="scalar_flops", status="partial", reason="explicit_operators_only")],
   ):
     case["cells"] = [coverage, selected, *hidden]
     with pytest.raises(ValueError, match="evidence"):

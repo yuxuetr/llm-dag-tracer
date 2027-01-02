@@ -37756,3 +37756,61 @@ terms into consecutive blocks of sizes 1, 2, 4, 8, 16, 32,
 within and across blocks in FP32. None reproduced a gap at
 or below 1e-6. The old log lacks the operands, so it cannot
 distinguish a fixture difference from a numerical one.
+
+### T1123 results
+
+Reconcile the offline test IDs as in [T1118](#t1118-results).
+Use Python 3.12.9, PyTorch 2.15.0, diffusers 0.43.0 and
+Transformers 5.26.0 or 5.28.0.dev0 at clean commit
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+Each macOS arm64 build passed 7,668 unique Python tests,
+matching the complete collection with generation enabled.
+The inventory skip passed separately on Gloo loopback.
+The 13 new IDs include eight V3.2 FP8 tests, two V2
+shared-shape controls and three full-router controls.
+The expert and full-router files now contain 141 and 100
+tests. Each build passed 93 Rust tests with the CLI and
+Pyright on src and tests. Ruff checked 127 files. The 17
+reviewed tensor assignment warnings, one legacy weight
+normalization warning and xcrun SDK diagnostics remain.
+
+All 75 pinned configurations and 16 archive digests matched.
+Rebuilding from saved graphs reproduced T914 byte for byte.
+The 74 FP32 and 336 SDPA profiles reproduced T919 and T957.
+The 69 native passes still have 5,197 verified fields of
+5,673 applicable. The remaining 476 comprise 414 partial
+compute fields, 36 unknown kernel costs, 15 fields missing
+headers, five absent position limits, three conflicting
+index totals and three mismatches. V3, R1 and V3.2 each
+remain at 82 of 91 verified. Across 75 public releases
+5,300 of 6,296 applicable fields are verified. Six lack a
+native pass and none is fully verified. The synthetic CPU
+conversions add no evidence about actual checkpoint values.
+
+#### Ubuntu comparison and next priorities
+
+[Run 53165949369](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53165949369)
+tested the preceding main commit `38940bc`. Rust passed.
+Python reported 7,501 passes, 50 failures and one skip.
+All 50 failing test IDs passed locally in both environments.
+No Linux rerun of this branch is included in those numbers.
+
+1. Recheck the two V2 shared failures and four FP64 margin
+   assertions addressed by [T1124](#t1124-results) and
+   [T1125](#t1125-results) on Linux. Compare the seven
+   full-gate ambiguity failures with [T1126](#t1126-results)
+   using the input, weight and bias digests before comparing
+   reductions. Continue rejecting ambiguous decisions.
+2. Of the other 37 indexed-routing failures, 14 warmup
+   cases and one early warmup need the first differing
+   layer, token and ranking margin. Six cutoff cases share
+   the first failing assertion in `check_cutoff_rank`. Replay
+   query 1,113 on fixed operands, preserving the rejection
+   and testing the rounded and pre-cast projections separately.
+   Review the remaining 16 context, expert, native, holdout
+   and precision comparisons on the same operands. Do not
+   replace local changed-element counts with Linux counts.
+3. Extend [T1122](#t1122-results) to the nine-expert bank in
+   bounded batches after the cross-host comparisons. Track
+   cumulative reconstruction separately from the single
+   expert replay and verify repeated tokens and idle slots.

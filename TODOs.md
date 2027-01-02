@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P927](#p927--require-an-observed-folded-trace) — **0/1 tasks complete** (T1178).
+[P927](#p927--require-an-observed-folded-trace) — **1/1 tasks complete** (T1178).
 [P917–P926](#p917p926-design-and-acceptance) — **9/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
@@ -9472,7 +9472,7 @@ released weight values.
 
 ## P927 — Require an observed folded trace
 
-**Progress** — **0/1 engine tasks complete** (T1178). **P0**
+**Progress** — **1/1 engine tasks complete** (T1178). **P0**
 
 At 5459319 both builds still report a matching V3.2 MLP
 partition with an empty trace list. Strict evaluation rejects
@@ -9482,4 +9482,4 @@ Check for a trace before interpreting its representatives.
 Preserve explicit folding conflicts in the shared comparison.
 Keep the existing strict report check and the protocol unchanged.
 
-- [ ] **T1178** *(TODO)* T1170. Require the raw and full-model partition checks to agree on empty traces, conflicting flags, absent evidence and a valid folded graph. Run both versions and the neighboring verifier tests.
+- [x] **T1178** *(DONE)* T1170. Require the raw and full-model partition checks to agree on empty traces, conflicting flags, absent evidence and a valid folded graph. Run both versions and the neighboring verifier tests. — Both builds agreed on six pinned controls and passed 614 verifier tests each. [T1178](calibration/verification.md#t1178-results).

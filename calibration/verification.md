@@ -38199,3 +38199,46 @@ The synthetic reference at one FP32 step above the midpoint
 at 1 passes both neighboring values, while two steps reject
 the lower value. BF16 retains exact agreement. A matching
 replay cannot establish the kernel's reduction order.
+
+### T1137 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_context`.
+A one-step edit to an eager head initially escaped
+`compare_context_heads`. Now require identical operands,
+independent eager stages, exact SDPA replay, per-head error
+comparisons and the FP64 midpoint check. At most one SDPA
+coordinate per FP16 pair may miss. BF16 requires none.
+
+The [original counts](#t1065-results) reflect one CPU.
+Layer 0 retained 77 differences in both precisions. Linux
+gave 44 and 49 differences in layer 1 for BF16 and FP16
+respectively, and 53 and 60 changed logits. Across the
+two directions the Linux single FP16 swaps left 53, 48,
+55 and 45 differences from the donor. Every such result
+differed from both endpoints. The first BF16 swap preserved
+the receiver, the second reproduced the donor, and swapping
+both layers reproduced the donor in either precision.
+Rebuild all 128 logits per run and check the exact query,
+keys, values, six states and scores after each intervention.
+The counts describe a sample. The controls check the
+resulting tensors and the causal relationships.
+
+The Linux SDPA miss in layer 1 at head 2, channel 114,
+was 0.000262696 FP16 steps from a midpoint. It failed
+the original 0.0002 check. Rebuild the masked FP64
+probabilities. The FP64 product gave −0.02024078769982427.
+Casting only the operands of the final product to FP32
+gave −0.020240772515535355, rounding to the observed
+−0.020233154296875. This additional check is confined
+to SDPA. Require the independent FP32 product to
+reproduce every differing coordinate and the midpoint
+distance to fit one FP32 epsilon times the sum of
+absolute weighted values. Retain adjacency, exact native
+replay and the single-miss limit. Reject a failed FP32
+reproduction or an excessive distance independently.
+This experiment does not identify the SDPA kernel's
+internal precision.
+
+Both macOS builds passed nine tests each. The offline
+Linux reruns passed both swaps, both head comparisons
+and the midpoint controls.

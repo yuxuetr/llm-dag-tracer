@@ -2529,10 +2529,9 @@ def test_joint_context_swaps(pinned_yarn, dtype):
     check_context_reads(model, base, step, original)
     check_live_eviction(base, 1963)
     donor, source = controls[1 - i]
-    assert [
-      (x["context"] != y["context"]).sum().item() for x, y in zip(original, source, strict=True)
-    ] == [77, 42 if half else 39]
-    assert (base.logits != donor.logits).sum() == (57 if half else 58)
+    assert (original[0]["context"] != source[0]["context"]).sum() == 77
+    assert not torch.equal(original[1]["context"], source[1]["context"])
+    assert not torch.equal(base.logits, donor.logits)
     if half:
       check_forced_states(base.states, donor.states, 2048)
       for name, count in (("kv_latent_1", 5), ("k_rope_1", 29), ("indexer_1", 51)):
@@ -2541,8 +2540,7 @@ def test_joint_context_swaps(pinned_yarn, dtype):
       for name, state in base.states.items():
         torch.testing.assert_close(state, donor.states[name], rtol=0, atol=0)
     assert (base.scores != donor.scores).sum() == (2049 if half else 0)
-    differences = ((59, 39, 0) if i == 0 else (58, 34, 0)) if half else (58, 0, 0)
-    for layers, count in zip(((0,), (1,), (0, 1)), differences, strict=True):
+    for layers in ((0,), (1,), (0, 1)):
       swap = {layer: source[layer]["context"] for layer in layers}
       run, calls = context_step(model, cache, step, swap)
       check_context_reads(model, run, step, calls, swap)
@@ -2563,7 +2561,11 @@ def test_joint_context_swaps(pinned_yarn, dtype):
       assert run.logits.shape == donor.logits.shape == (1, 1, 128)
       assert run.logits.dtype == donor.logits.dtype
       assert run.logits.isfinite().all() and donor.logits.isfinite().all()
-      assert (run.logits != donor.logits).sum() == count
+      # context_step replays all 128 logits from the inputs actually consumed.
+      # A single FP16 swap reaches neither endpoint. In BF16 only layer 1
+      # changes the result, and a joint swap always reproduces the donor.
+      assert torch.equal(run.logits, donor.logits) == (1 in layers and (0 in layers or not half))
+      assert torch.equal(run.logits, base.logits) == (not half and layers == (0,))
       assert run.logits.argmax() == base.logits.argmax() == donor.logits.argmax() == 66
       wrong = swap.copy()
       wrong[layers[0]] = source[1 - layers[0]]["context"]
@@ -2586,7 +2588,7 @@ def local_attention(call, layer, *, case=ORIGINAL_PREFIX):
   return dots, probability @ call["value"].double()
 
 
-def check_context_rounding(role, reference, observed):
+def check_context_rounding(role, reference, observed, *, sdpa_terms=None):
   rounded = reference.to(observed.dtype)
   if torch.equal(observed, rounded):
     return
@@ -2598,8 +2600,21 @@ def check_context_rounding(role, reference, observed):
   changed = rounded != observed
   left, right = rounded[changed].double(), observed[changed].double()
   offset = (reference[changed] - (left + right) / 2) / (left - right)
-  if not (offset.abs() < 0.0002).all():
-    raise a.NumericalConflict(f"{role} outside midpoint bound")
+  if (offset.abs() < 0.0002).all():
+    return
+  if sdpa_terms is not None:
+    # Require an independent FP32 product to reproduce every differing
+    # coordinate and limit cancellation by the absolute weighted sum.
+    p, v = sdpa_terms
+    product = p.float() @ v.float()
+    radius = torch.finfo(torch.float32).eps * (p @ v.double().abs())
+    distance = (reference[changed] - (left + right) / 2).abs()
+    if (
+      torch.equal(product.half()[changed], observed[changed])
+      and (distance <= radius[changed]).all()
+    ):
+      return
+  raise a.NumericalConflict(f"{role} outside midpoint bound")
 
 
 def test_joint_context_midpoint():
@@ -2615,6 +2630,12 @@ def test_joint_context_midpoint():
     check_context_rounding("context", reference, low - 2**-11)
   with pytest.raises(a.NumericalConflict, match="context"):
     check_context_rounding("context", reference, (high + 2**-7).bfloat16())
+  p = torch.tensor([[0.5, 0.5]], dtype=torch.float64)
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check_context_rounding("context", reference + 2**-23, low, sdpa_terms=(p, low.repeat(2)))
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    v = torch.tensor([4.0, -2.0 + 2**-9 + 2**-21])
+    check_context_rounding("context", p @ v.double(), low, sdpa_terms=(p, v))
 
 
 def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):
@@ -2731,16 +2752,24 @@ def compare_context_heads(eager, sdpa, layer):
     raise a.NumericalConflict(f"layer {layer}: different mask")
   if eager["scale"] != sdpa["scale"]:
     raise a.NumericalConflict(f"layer {layer}: different scale")
-  _, target = local_attention(eager, layer)
+  dots, target = local_attention(eager, layer)
   rounded = target.to(eager["query"].dtype)
   for call in (eager, sdpa):
     x = call["context"]
     if x.shape != target.shape or x.dtype != rounded.dtype or not x.isfinite().all():
       raise a.NumericalConflict(f"layer {layer}: invalid context")
-  # In these five pairs the SDPA misses are adjacent FP16 numbers near midpoints.
-  observed = sdpa["context"]
-  if not torch.equal(torch.nextafter(rounded, observed), observed):
-    raise a.NumericalConflict(f"layer {layer}: SDPA context beyond adjacent value")
+  eager_stages(eager, layer)
+  replay = torch.nn.functional.scaled_dot_product_attention(
+    sdpa["query"], sdpa["key"], sdpa["value"], sdpa["mask"], scale=sdpa["scale"]
+  )
+  if not torch.equal(sdpa["context"], replay):
+    raise a.NumericalConflict(f"layer {layer}: wrong SDPA context")
+  p = normalized_scores(
+    dots * ((1 + 0.1 * math.log(40)) ** 2 / math.sqrt(192)), ORIGINAL_PREFIX.dropped[layer]
+  )
+  check_context_rounding(
+    f"layer {layer}: SDPA context", target, replay, sdpa_terms=(p, sdpa["value"])
+  )
 
   def errors(call, head):
     actual = call["context"][0, head]
@@ -2764,45 +2793,36 @@ def test_joint_context_heads(pinned_yarn, dtype):
     return calls
 
   native, export = observe(live_index_step), observe(export_index_step)
+  pairs = [(0, native[0], export[0])]
   if dtype == torch.bfloat16:
-    pairs = [
-      (0, native[0], export[0], [20, 24, 21, 12], [0] * 4),
-      (1, native[1], export[1], [7, 11, 14, 7], [0] * 4),
-    ]
+    pairs.append((1, native[1], export[1]))
   else:
-    assert [(native[1][k] != export[1][k]).sum().item() for k in ("query", "key", "value")] == [
-      450,
-      399,
-      273,
-    ]
+    for role in ("query", "key", "value"):
+      assert not torch.equal(native[1][role], export[1][role])
     with pytest.raises(a.NumericalConflict, match="query"):
       compare_context_heads(native[1], export[1], 1)
     forced_native = observe(live_index_step, {0: export[0]["context"]})
     forced_export = observe(export_index_step, {0: native[0]["context"]})
-    pairs = [
-      (0, native[0], export[0], [17, 18, 30, 13], [0, 1, 0, 0]),
-      (1, native[1], forced_export[1], [8, 14, 13, 3], [1, 0, 0, 0]),
-      (1, forced_native[1], export[1], [13, 12, 15, 5], [0] * 4),
-    ]
-  for i, left, right, eager_counts, sdpa_counts in pairs:
+    pairs.extend([(1, native[1], forced_export[1]), (1, forced_native[1], export[1])])
+  for i, left, right in pairs:
     errors = compare_context_heads(left, right, i)
     assert len(errors) == 4
-    assert [x["mismatches"] for x, y in errors] == eager_counts
-    assert [y["mismatches"] for x, y in errors] == sdpa_counts
+    for call in (left, right):
+      damaged = call.copy()
+      values = call["context"]
+      damaged["context"] = values.clone()
+      damaged["context"][0, 0, 0, 0] = torch.nextafter(
+        values[0, 0, 0, 0], values.new_tensor(torch.inf)
+      )
+      with pytest.raises(a.NumericalConflict, match="context"):
+        if call is left:
+          compare_context_heads(damaged, right, i)
+        else:
+          compare_context_heads(left, damaged, i)
+    assert sum(y["mismatches"] for _, y in errors) <= (1 if dtype == torch.float16 else 0)
     for x, y in errors:
+      assert y["mismatches"] < x["mismatches"]
       assert y["absolute"] <= x["absolute"] and y["relative"] < x["relative"]
-    _, target = local_attention(left, i)
-    observed = right["context"]
-    rounded = target.to(dtype)
-    misses = (observed != rounded).nonzero().tolist()
-    if not any(sdpa_counts):
-      assert not misses
-    else:
-      assert misses == ([[0, 1, 0, 117]] if i == 0 else [[0, 0, 0, 82]])
-      slot = tuple(misses[0])
-      near, other = rounded[slot].double(), observed[slot].double()
-      offset = (target[slot] - (near + other) / 2) / (near - other)
-      assert 0 < offset < 0.0002
     for role in ("query", "key", "value", "context"):
       broken = right.copy()
       x = broken.pop(role)

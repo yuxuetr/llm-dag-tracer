@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P876–P880](#p876p880-design-and-acceptance) — **4/5 tasks complete** (T1127–T1131).
+[P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
@@ -9010,6 +9010,6 @@ production dependencies or public schema changes.
 
 ## P880 — Reconcile the cross-host evidence
 
-**Progress** — **0/1 engine tasks complete** (T1131). **P1**
+**Progress** — **1/1 engine tasks complete** (T1131). **P1**
 
-- [ ] **T1131** *(TODO)* T1130. Recheck affected suites, inventory remaining failures and distinguish local, Linux CPU and hosted results. Prioritize unresolved routing gaps before nine-expert FP8 reconstruction. Keep synthetic evidence separate from public field coverage.
+- [x] **T1131** *(DONE)* T1130. Recheck affected suites, inventory remaining failures and distinguish local, Linux CPU and hosted results. Prioritize unresolved routing gaps before nine-expert FP8 reconstruction. Keep synthetic evidence separate from public field coverage. — Both macOS builds passed all 511 affected cases. The Linux sample passed 55 of 79, including 28 previous failures. Two new ambiguous comparisons require T1132. [T1131](calibration/verification.md#t1131-results).

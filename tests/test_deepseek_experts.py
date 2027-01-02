@@ -2145,6 +2145,22 @@ def check_expert_stack(physical, ids, parts, bank):
         ), f"expert {expert} {part} {label}"
 
 
+def check_numeric_expert(ops, key, entry, scales):
+  """Replay verified UE8M0 tiles with their decoded multipliers stored as FP32."""
+  weight, encoded, expected = entry
+  if scales is None or scales.dtype != torch.float32 or scales.shape != encoded.shape:
+    raise ValueError(f"wrong FP32 grid for {key}")
+  assert torch.equal(scales, encoded.float()), f"{key} numeric scales"
+  if weight.ndim == 2:
+    result = ops.reverse_op.convert({"weight": weight, "weight_scale_inv": scales})["weight"]
+  else:
+    (result,) = ops.reverse_op.convert({key: weight, key + "_scale_inv": scales})[key]
+  # These power-of-two products were independently checked by restore_expert.
+  assert result.dtype == torch.float32 and torch.equal(
+    result.view(torch.int32), expected.float().view(torch.int32)
+  ), f"{key} FP32 reconstruction"
+
+
 def convert_expert_stack(ops, config, key, ids, matrices):
   parts = ("gate_proj", "up_proj") if key == "gate_up_proj" else (key,)
   physical = {}
@@ -2162,6 +2178,9 @@ def convert_expert_stack(ops, config, key, ids, matrices):
   bank = out[key], out[key + "_scale_inv"], restored
   assert bank[1].dtype == torch.float8_e8m0fnu
   check_expert_stack(physical, ids, parts, bank)
+  for (expert, part), entry in physical.items():
+    check_numeric_expert(ops, f"expert {expert} {part}", entry, entry[1].float())
+  check_numeric_expert(ops, key, bank, bank[1].float())
   return physical, parts, bank
 
 
@@ -2184,6 +2203,30 @@ def test_v3_expert_fp8_stacked(router_config, expert_fp8_ops, fp8_208, key):
   ids = (89, 208)
   matrices = (other.get_parameter(key)[0], original.get_parameter(key)[0])
   physical, parts, bank = convert_expert_stack(expert_fp8_ops, router_config, key, ids, matrices)
+  # A raw exponent cast, a wrong column and a one-ULP edit all preserve shape.
+  numeric = partial(check_numeric_expert, expert_fp8_ops, key, bank)
+  scales = bank[1].float()
+  for missing in (None, scales.bfloat16(), scales[:1], scales[:, :, :1], scales.transpose(-1, -2)):
+    with pytest.raises(ValueError, match=key):
+      numeric(missing)
+  edited = scales.clone()
+  edited.view(torch.int32)[1, 0, 0] += 1
+  assert torch.equal(edited.bfloat16(), scales.bfloat16())
+  for wrong_scale in (
+    edited,
+    scales.roll(1, -1),
+    scales.flip(0),
+    bank[1].view(torch.uint8).float(),
+  ):
+    with pytest.raises(AssertionError, match=key):
+      numeric(wrong_scale)
+  with pytest.raises(AssertionError, match="89"):
+    check_numeric_expert(
+      expert_fp8_ops,
+      f"expert 89 {parts[0]}",
+      physical[89, parts[0]],
+      physical[208, parts[0]][1].float(),
+    )
   restored = bank[2]
   with pytest.raises(ValueError, match="expert ownership"):
     check_expert_stack(physical, ids, parts, (bank[0], bank[1][:1], restored))

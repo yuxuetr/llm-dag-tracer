@@ -38860,3 +38860,27 @@ is whether the separate and packed reconstruction paths
 also agree with numeric FP32 scales at published width.
 Test this on known synthetic values only. Header shapes
 and dtypes cannot determine the released scale contents.
+
+### T1156 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k 'v3_expert_fp8_stacked or v3_expert_fp8_bank'`.
+Both [T1155](#t1155-results) macOS builds passed four cases.
+Keep the [T1145](#t1145-results) weights and decode each
+UE8M0 scale as a numeric FP32 multiplier. The nine synthetic
+experts give 27 × 56 × 16 = 24,192 multipliers (96,768
+bytes as FP32) per representation. The 27 physical and 18
+packed conversions each reproduced all 396,361,728 results
+bitwise in FP32, including signed zeros. The reference is
+the prior independently checked E4M3 product promoted from
+BF16. These power-of-two products are representable in both
+formats for the values tested.
+
+In the two-expert control the second expert's first scale
+was raised by one FP32 ULP. Casting to BF16 hid the edit.
+The scale comparison still rejected it, along with an absent,
+truncated, transposed, exchanged, shifted or downcast grid
+and exponent bytes promoted as numbers. A 2D grid borrowed
+from expert 208 also failed for expert 89. On expert 208,
+using exponent byte 114 directly gives 72 × 114 = 8208
+instead of 72 × 2⁻¹³ = 0.0087890625. None of these synthetic
+values is inferred from a published scale tensor.

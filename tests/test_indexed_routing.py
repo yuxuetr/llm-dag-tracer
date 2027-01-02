@@ -4109,8 +4109,11 @@ def test_joint_warmup_last_chunk():
   for length in (62, 64):
     with pytest.raises(ValueError, match="2014"):
       check_rejected_gate(torch.zeros(1, length, 48).half(), weight, bias, 2014, "expert", [6, 3])
-  crossed = partial(ambiguous_expert, chunk, weight.double(), query=2014, expected=[5, 8, 6, 3])
+  crossed = partial(crossed_2014, chunk, weight.double())
   assert crossed(bias.double())
+  bias[3], bias[6] = 0.01, 0.0099994
+  assert crossed(bias.double())
+  bias[3], bias[6] = 0.0099994, 0.01
   bias[3] -= 1e-5
   assert not crossed(bias.double())
   with pytest.raises(a.NumericalConflict, match="gap"):
@@ -4148,6 +4151,13 @@ def test_joint_warmup_1383_margin():
     check(row[:, :39], weight, bias)
   with pytest.raises(a.NumericalConflict, match="candidates"):
     check(row, weight, bias.roll(1))
+
+
+def crossed_2014(chunk, weight, bias):
+  require_gate_chunk(chunk, 2014)
+  scores = scalar_choice(chunk[0, 2014 % 64], weight, bias)
+  pair = sorted((6, 3), key=lambda i: float(scores[i]), reverse=True)
+  return ambiguous_expert(chunk, weight, bias, 2014, [5, 8, *pair])
 
 
 def rejected_819(chunk, raw, bias, constructor):
@@ -4280,10 +4290,12 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
     excluded = (698, 1443) if seed == 790 and dtype == torch.bfloat16 else ()
     check = partial(gate_effects, weights, gate, reference_input, terms, excluded)
     if dtype == torch.float16:
-      query, candidates = (2014, [5, 8, 6, 3]) if seed == 790 else (1383, [6, 7, 11, 9])
-      if ambiguous_expert(
-        inputs[query // 64], source.weight, source.e_score_correction_bias, query, candidates
-      ):
+      query = 2014 if seed == 790 else 1383
+      args = inputs[query // 64], source.weight, source.e_score_correction_bias
+      rejected = (
+        crossed_2014(*args) if seed == 790 else ambiguous_expert(*args, query, [6, 7, 11, 9])
+      )
+      if rejected:
         with pytest.raises(ValueError, match=rf"^ambiguous expert cutoff at \[0, {query}\]$"):
           check(live, assignments)
         return

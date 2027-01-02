@@ -38733,8 +38733,8 @@ reported gap on these cases and the 2,014 rejection.
 The final chunk runs from 1,984 through 2,046. The old
 64-row requirement rejected its 63 valid rows. Compare
 the native constructor at offset 30 against experts 6
-and 3. For the parameters policy check the separate
-FP64 projection with candidates 5, 8, 6, 3. If ambiguous,
+and 3. For the parameters policy require 5 and 8 first,
+then order 6 and 3 by scalar FP64 scores. If ambiguous,
 require the full input-only calculation to reject exactly
 query 2,014. Synthetic controls reject 62 or 64 rows, a
 wrong pair and a clear gap.
@@ -38744,6 +38744,14 @@ for the constructor and 1.682981e-6 for the crossed FP64
 case. Both remain above the threshold. The hosted failures
 are evidence of exclusions on that worker. No rejected
 path contributes a complete validation.
+
+The initial Linux replay rejected the fixed order 6, 3
+in the crossed projection. Its measured order was 3, 6
+with gap 3.807508e-6. Both orders now have synthetic
+controls. Check all four IDs and the independently
+computed signed gap. The final five tests selected by
+`-k 'joint_warmup and (last_chunk or (parameters and (790 or 791)))'`
+passed on all three environments.
 
 ### T1153 results
 

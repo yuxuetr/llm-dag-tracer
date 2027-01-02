@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P868–P872](#p868p872-design-and-acceptance) — **2/5 tasks complete** (T1119–T1123).
+[P868–P872](#p868p872-design-and-acceptance) — **3/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 
 
@@ -8916,9 +8916,9 @@ Leave ambiguous routing decisions visible.
 
 ## P870 — Replay the rounding endpoints
 
-**Progress** — **0/1 engine tasks complete** (T1121). **P0**
+**Progress** — **1/1 engine tasks complete** (T1121). **P0**
 
-- [ ] **T1121** *(TODO)* T1120. Substitute each endpoint through the official parent with fixed factors. Separate the slot, reduction and shared addition, including the idle expert control.
+- [x] **T1121** *(DONE)* T1120. Substitute each endpoint through the official parent with fixed factors. Separate the slot, reduction and shared addition, including the idle expert control. — Both builds detected the single FP32 slot difference. The two BF16 sums agreed and a larger control edit reached only parent channel 2,053. [T1121](calibration/verification.md#t1121-results).
 
 ## P871 — Compare physical and stacked expert conversion
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **1/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **2/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9070,9 +9070,9 @@ Report strict rejections separately from complete paths.
 
 ## P884 — Replay all layer one warmup rankings
 
-**Progress** — **0/1 engine tasks complete** (T1135). **P0**
+**Progress** — **1/1 engine tasks complete** (T1135). **P0**
 
-- [ ] **T1135** *(TODO)* T1134. Reconstruct both group and expert changes across seeds 789–791 from the captured inputs and independently checked weights. Preserve strict cutoffs, crossed effects, the terminal chunk, and rejection of missing or shifted rows.
+- [x] **T1135** *(DONE)* T1134. Reconstruct both group and expert changes across seeds 789–791 from the captured inputs and independently checked weights. Preserve strict cutoffs, crossed effects, the terminal chunk, and rejection of missing or shifted rows. — Both macOS builds passed 31 checks. The Linux comparison is tracked in T1140. [T1135](calibration/verification.md#t1135-results).
 
 ## P885 — Check the context reduction
 

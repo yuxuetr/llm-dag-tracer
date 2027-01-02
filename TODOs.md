@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P901–P904](#p901p904-design-and-acceptance) — **2/4 tasks complete** (T1152–T1155).
+[P901–P904](#p901p904-design-and-acceptance) — **3/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
@@ -9244,9 +9244,9 @@ observations. Report what the worker did not expose.
 
 ## P903 — Separate native agreement and midpoint stress
 
-**Progress** — **0/1 engine tasks complete** (T1154). **P0**
+**Progress** — **1/1 engine tasks complete** (T1154). **P0**
 
-- [ ] **T1154** *(TODO)* T1153. Reproduce equal grouped and batched results as a control. Check unmodified products on their inputs. Replay both adjacent endpoints independently through expert 3, reduction, the shared sum and logits. Do not require an unobserved hardware divergence.
+- [x] **T1154** *(DONE)* T1153. Reproduce equal grouped and batched results as a control. Check unmodified products on their inputs. Replay both adjacent endpoints independently through expert 3, reduction, the shared sum and logits. Do not require an unobserved hardware divergence. — Both macOS builds passed nine tests with equal-kernel and opposing-endpoint replays. [T1154](calibration/verification.md#t1154-results).
 
 ## P904 — Reconcile the three routing changes
 

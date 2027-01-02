@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P868–P872](#p868p872-design-and-acceptance) — **1/5 tasks complete** (T1119–T1123).
+[P868–P872](#p868p872-design-and-acceptance) — **2/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 
 
@@ -8910,9 +8910,9 @@ Leave ambiguous routing decisions visible.
 
 ## P869 — Check original-width FP8 conversion
 
-**Progress** — **0/1 engine tasks complete** (T1120). **P0**
+**Progress** — **1/1 engine tasks complete** (T1120). **P0**
 
-- [ ] **T1120** *(TODO)* T1119. Verify both projections of expert 208, isolate their effects, and check the channel 2,053 BF16 rounding boundary against independent sums.
+- [x] **T1120** *(DONE)* T1119. Verify both projections of expert 208, isolate their effects, and check the channel 2,053 BF16 rounding boundary against independent sums. — Both builds matched all 44,040,192 E4M3 codes and checked three reconstruction variants against FP64. A one-bit weight edit failed. [T1120](calibration/verification.md#t1120-results).
 
 ## P870 — Replay the rounding endpoints
 

@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P894–P897](#p894p897-design-and-acceptance) — **0/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
@@ -9139,3 +9140,49 @@ rounding hides it. All changes stay in synthetic CPU checks.
 **Progress** — **1/1 engine tasks complete** (T1144). **P1**
 
 - [x] **T1144** *(DONE)* T1143. Rerun changed cases on both builds and the offline Linux CPU. Record the remaining limits of the comparison with e802b61. — All 525 affected IDs passed per macOS build and all 116 Linux sample IDs passed. Hosted results remain separate. [T1144](calibration/verification.md#t1144-results).
+
+## P894–P897 design and acceptance
+
+[Main at 5d63867](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53250046754)
+is the first hosted run with T1134–T1144. Compare it by ID
+with the 26 failures on e802b61. Keep the offline probes
+separate while the worker runs. Prioritize any remaining
+counterexample when its operands become available.
+
+[T1121](calibration/verification.md#t1121-results) put one
+reconstructed expert in a BF16 bank. T1122 compared two
+stored rows. Neither covers an eight-slot reduction when
+all nine potential experts have undergone conversion.
+Use seed 792, token 83, both correction buffers and the
+published dimensions. Stream one original ID at a time
+into a separate fixture. Keep the original bank tests,
+the 256-way gate and the shared MLP unchanged. Evaluate
+the isolated experts from separately named weight matrices
+and the bank from packed matrices. This is a synthetic
+CPU reconstruction experiment. It cannot establish
+checkpoint values, activation quantization, fused FP8
+execution or new public field coverage.
+
+## P894 — Reconstruct the nine expert rows
+
+**Progress** — **0/1 engine tasks complete** (T1145). **P0**
+
+- [ ] **T1145** *(TODO)* T1144. Compare all 27 physical projections with 18 packed matrices, checking E4M3 codes, UE8M0 grids and reconstructed BF16 by original ID. Exercise missing, exchanged and corrupted evidence. Verify the isolated projections against FP64.
+
+## P895 — Check the products consumed by the parent
+
+**Progress** — **0/1 engine tasks complete** (T1146). **P0**
+
+- [ ] **T1146** *(TODO)* T1145. Replay both single-token selections with batched, grouped and eager experts. Check every consumed projection, factor, term, reduction and shared addition. Detect a product change even if the final output is unchanged.
+
+## P896 — Exchange active and idle roles
+
+**Progress** — **0/1 engine tasks complete** (T1147). **P1**
+
+- [ ] **T1147** *(TODO)* T1146. Intervene on experts 208 and 89 separately. Check the idle call exactly, the selected slot against an independent replacement, the seven peers and the changed parent. Restore and recheck both calls.
+
+## P897 — Reconcile CPU and hosted results
+
+**Progress** — **0/1 engine tasks complete** (T1148). **P1**
+
+- [ ] **T1148** *(TODO)* T1147. Reconcile the expert suite on both macOS builds, the Linux CPU sample and the available main CI results. Record tested IDs, versions, exclusions and any remaining hosted failures separately.

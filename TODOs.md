@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P890–P893](#p890p893-design-and-acceptance) — **1/4 tasks complete** (T1141–T1144).
+[P890–P893](#p890p893-design-and-acceptance) — **2/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
@@ -9124,9 +9124,9 @@ rounding hides it. All changes stay in synthetic CPU checks.
 
 ## P891 — Separate paired and single projections
 
-**Progress** — **0/1 engine tasks complete** (T1142). **P0**
+**Progress** — **1/1 engine tasks complete** (T1142). **P0**
 
-- [ ] **T1142** *(TODO)* T1141. Recompute V2 reductions using each call's own projections and multipliers. Preserve the shared sum, FP64 checks and fixed-weight replay. Test a differing product and a corrupted reduction.
+- [x] **T1142** *(DONE)* T1141. Recompute V2 reductions using each call's own projections and multipliers. Preserve the shared sum, FP64 checks and fixed-weight replay. Test a differing product and a corrupted reduction. — Both macOS builds passed eight checks with strict per-call reductions. [T1142](calibration/verification.md#t1142-results).
 
 ## P892 — Check visible cache changes after rounding
 

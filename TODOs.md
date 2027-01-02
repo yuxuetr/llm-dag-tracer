@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P876–P880](#p876p880-design-and-acceptance) — **1/5 tasks complete** (T1127–T1131).
+[P876–P880](#p876p880-design-and-acceptance) — **2/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
@@ -8992,9 +8992,9 @@ production dependencies or public schema changes.
 
 ## P877 — Isolate full-width routing inputs
 
-**Progress** — **0/1 engine tasks complete** (T1128). **P0**
+**Progress** — **1/1 engine tasks complete** (T1128). **P0**
 
-- [ ] **T1128** *(TODO)* T1127. Compare seeded and fixed operands at rows 74 and 129. Separate strict rejection on the original batch from stable replay for normalization and parent checks. Exercise both sides of the boundary.
+- [x] **T1128** *(DONE)* T1127. Compare seeded and fixed operands at rows 74 and 129. Separate strict rejection on the original batch from stable replay for normalization and parent checks. Exercise both sides of the boundary. — Both builds passed 161 tests. The 27 Linux controls include all 13 previous full-router and expert failures. [T1128](calibration/verification.md#t1128-results).
 
 ## P878 — Locate the first warmup disagreement
 

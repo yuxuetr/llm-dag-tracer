@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P901–P904](#p901p904-design-and-acceptance) — **1/4 tasks complete** (T1152–T1155).
+[P901–P904](#p901p904-design-and-acceptance) — **2/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
@@ -9238,9 +9238,9 @@ observations. Report what the worker did not expose.
 
 ## P902 — Verify the eager FP16 context witness
 
-**Progress** — **0/1 engine tasks complete** (T1153). **P0**
+**Progress** — **1/1 engine tasks complete** (T1153). **P0**
 
-- [ ] **T1153** *(TODO)* T1152. Verify a cancellation example with known FP16 terms, independent FP32 and FP64 results and a changed operand. Recheck context rounding, matched heads, cutoff states and rotary paths without relaxing native equality.
+- [x] **T1153** *(DONE)* T1152. Verify a cancellation example with known FP16 terms, independent FP32 and FP64 results and a changed operand. Recheck context rounding, matched heads, cutoff states and rotary paths without relaxing native equality. — Both macOS builds passed 14 cases, including rejection of a stale FP64 reference. [T1153](calibration/verification.md#t1153-results).
 
 ## P903 — Separate native agreement and midpoint stress
 

@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P901–P904](#p901p904-design-and-acceptance) — **0/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
@@ -9217,3 +9218,38 @@ reduction. Keep hosted conclusions tied to the pushed SHA.
 **Progress** — **1/1 engine tasks complete** (T1151). **P0**
 
 - [x] **T1151** *(DONE)* T1150. Reconcile new local cases and the completed 5d63867 run. Identify recurring or newly failing IDs against e802b61 and prioritize any remaining counterexamples. — All 533 local IDs passed per environment. Hosted main had 12 recurring failures and one new failure. [T1151](calibration/verification.md#t1151-results).
+
+## P901–P904 design and acceptance
+
+[The 13 hosted failures](calibration/verification.md#t1151-results)
+have three different causes to investigate. No runner profile
+or wider tolerance may stand in for arithmetic. A rejected
+rank is still excluded. Compare the exact scalar candidates
+and the live stage. For context products require a native
+replay and a bounded witness for every exception. Keep
+controlled expert interventions separate from unmodified
+observations. Report what the worker did not expose.
+
+## P901 — Replay all five warmup counterexamples
+
+**Progress** — **0/1 engine tasks complete** (T1152). **P0**
+
+- [ ] **T1152** *(TODO)* T1151. Check both gates at 819 independently, derive the order of 9 and 11 at 1,274, and verify 2,014 in the final 63 rows including the FP64 input-only replay. Reject a mismatched stage, pair, shape or clear margin.
+
+## P902 — Verify the eager FP16 context witness
+
+**Progress** — **0/1 engine tasks complete** (T1153). **P0**
+
+- [ ] **T1153** *(TODO)* T1152. Verify a cancellation example with known FP16 terms, independent FP32 and FP64 results and a changed operand. Recheck context rounding, matched heads, cutoff states and rotary paths without relaxing native equality.
+
+## P903 — Separate native agreement and midpoint stress
+
+**Progress** — **0/1 engine tasks complete** (T1154). **P0**
+
+- [ ] **T1154** *(TODO)* T1153. Reproduce equal grouped and batched results as a control. Check unmodified products on their inputs. Replay both adjacent endpoints independently through expert 3, reduction, the shared sum and logits. Do not require an unobserved hardware divergence.
+
+## P904 — Reconcile the three routing changes
+
+**Progress** — **0/1 engine tasks complete** (T1155). **P1**
+
+- [ ] **T1155** *(TODO)* T1154. Rerun the affected IDs and negative controls on both macOS builds and Linux. Record strict exclusions and remaining gaps relative to the hosted worker.

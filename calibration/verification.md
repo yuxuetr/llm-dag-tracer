@@ -38019,3 +38019,42 @@ extension behind these comparisons. No public matrix
 fields changed. The separate [main CI](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53228413813)
 runs commit `1aec60c` without this branch. Rust passed and
 Python was still running at this check.
+
+### T1132 results
+
+Run the [T1127](#t1127-results) setup with
+`-k 'joint_warmup and (1383 or dtype15 or dtype16 or dtype17)'`.
+For the two new [T1131](#t1131-results) failures preserve
+the original host sampler as an independent positive control.
+It must finish all 2,047 tokens with changed experts at
+1,383 and 1,756 and no changed groups. Require the original
+crossed gate effects for the parameter cast.
+
+On matched draws, rerank query 1,383 from chunk 22, offset
+39. Project the whole chunk to retain the native batch
+shape. Check the group cutoff and the eligible order 6,
+7, 11, 9. Compare the signed 11 minus 9 gap against scalar
+dot products within 1e-7 for FP32 and 1e-14 for FP64.
+The decision boundary stays at 1e-6. Missing rows and
+edited candidate order fail. An independent zero-input
+control exercises both sides of the threshold.
+
+| Matched seed 791, FP16 | macOS | Linux CPU |
+| --- | ---: | ---: |
+| Gate input SHA-256 prefix | 14b5aa7b8a94 | 4ffbe93110fd |
+| Constructor FP32 gap | 2.02656e-6 | 5.96046e-7 |
+| Parameter cast FP32 gap | 1.48416e-5 | 1.33514e-5 |
+| Input only, original matrix in FP64 | 2.07022e-6 | 5.91729e-7 |
+
+On Linux the matched constructor must reject the live
+ranking. The parameter cast must finish the live prefix
+and reject only the input-only projection in the crossed
+comparison. Neither rejection qualifies as a complete
+numerical comparison. Both macOS builds completed the
+matched paths and checked their positions and effects.
+
+All six cases passed on each of the three local runs.
+The 29 warmup tests passed per macOS build. The Linux
+command also reran the new midpoint edit from T1130 and
+exposed a separate missed rejection. Track that control
+in T1133 before reporting the final Linux sample.

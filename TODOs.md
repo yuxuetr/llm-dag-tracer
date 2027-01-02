@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P905–P908](#p905p908-design-and-acceptance) — **2/4 tasks complete** (T1156–T1159).
+[P905–P908](#p905p908-design-and-acceptance) — **3/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
@@ -9288,9 +9288,9 @@ from the new tests. Preserve strict exclusions.
 
 ## P907 — Load the physical names through Transformers
 
-**Progress** — **0/1 engine tasks complete** (T1158). **P0**
+**Progress** — **1/1 engine tasks complete** (T1158). **P0**
 
-- [ ] **T1158** *(TODO)* T1157. Load shuffled synthetic expert keys via the official pre-quantized conversion mapping. Check numeric order across IDs 2 and 10, gate/up ownership, down projection and exact partial load scope. Detect missing or exchanged scale entries.
+- [x] **T1158** *(DONE)* T1157. Load shuffled synthetic expert keys via the official pre-quantized conversion mapping. Check numeric order across IDs 2 and 10, gate/up ownership, down projection and exact partial load scope. Detect missing or exchanged scale entries. — Both builds passed eight controls. Missing a whole down grid group left an E4M3 parameter despite a clean loader report. [T1158](calibration/verification.md#t1158-results).
 
 ## P908 — Reconcile numerical evidence and hosted CI
 

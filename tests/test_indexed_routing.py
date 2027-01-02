@@ -2622,22 +2622,37 @@ def check_context_rounding(role, reference, observed, *, operands=None):
   changed = rounded != observed
   left, right = rounded[changed].double(), observed[changed].double()
   offset = (reference[changed] - (left + right) / 2) / (left - right)
-  if (offset.abs() < 0.0002).all():
-    return
-  if operands is not None:
-    # Require an independent FP32 product to reproduce every differing
-    # coordinate and limit cancellation by the absolute weighted sum.
-    p, v = operands
-    product = p.float() @ v.float()
-    radius = torch.finfo(torch.float32).eps * (p @ v.double().abs())
-    distance = (reference[changed] - (left + right) / 2).abs()
-    if (
-      torch.equal(p @ v.double(), reference)
-      and torch.equal(product.half()[changed], observed[changed])
-      and (distance <= radius[changed]).all()
-    ):
+  near = offset.abs() < 0.0002
+  if operands is None:
+    if near.all():
       return
-  raise a.NumericalConflict(f"{role} outside midpoint bound")
+    raise a.NumericalConflict(f"{role} outside midpoint bound")
+  p, v = operands
+  if not torch.equal(p @ v.double(), reference):
+    raise a.NumericalConflict(f"{role} stale midpoint reference")
+  if near.all():
+    return
+  # A different coordinate can need an FP32 witness even in the same head.
+  product = p.float() @ v.float()
+  radius = torch.finfo(torch.float32).eps * (p @ v.double().abs())
+  distance = (reference[changed] - (left + right) / 2).abs()
+  witnessed = (product.half()[changed] == observed[changed]) & (distance <= radius[changed])
+  failed = ~near & ~witnessed
+  if not failed.any():
+    return
+  first = failed.nonzero()[0, 0].item()
+  index = tuple(changed.nonzero()[first].tolist())
+  detail = (
+    f"{role} outside midpoint bound index={index} fp64={reference[index].item()} "
+    f"fp32={product[index].item()} observed={observed[index].item()} "
+    f"distance={distance[first].item()} radius={radius[index].item()}"
+  )
+  if p.ndim == v.ndim and p.ndim >= 2:
+    # Tensor repr elides most of a 2,049-term dot on the hosted worker.
+    for label, vector in (("p", p[index[:-1]]), ("v", v[index[:-2] + (slice(None), index[-1])])):
+      raw = bytes(vector.contiguous().view(torch.uint8).tolist())
+      detail += f" {label}_dtype={vector.dtype} {label}_hex={raw.hex()}"
+  raise a.NumericalConflict(detail)
 
 
 def test_joint_context_midpoint():
@@ -2678,6 +2693,30 @@ def test_joint_context_witness():
   damaged[1] = 0
   with pytest.raises(a.NumericalConflict, match="midpoint"):
     check(operands=(p, damaged))
+
+
+def test_joint_context_mixed_witnesses():
+  p = torch.full((1, 1, 1, 4), 0.25, dtype=torch.float64)
+  values = torch.tensor(
+    [[64.0, 4.0], [2**-20, 2**-21], [2**-9, 2**-9], [-60.0, 0.0]], dtype=torch.float16
+  ).view(1, 1, 4, 2)
+  reference = p @ values.double()
+  observed = torch.ones_like(reference, dtype=torch.float16)
+  # Only channel 0 needs the FP32 witness. Channel 1 passes the tight midpoint test.
+  assert reference.flatten().tolist() == [1 + 2**-11 + 2**-22, 1 + 2**-11 + 2**-23]
+  assert (p.float() @ values.float()).half().flatten().tolist() == [1, 1 + 2**-10]
+  check_context_rounding("context", reference, observed, operands=(p, values))
+  values[0, 0, 1, 1] *= 2
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check_context_rounding("context", reference, observed, operands=(p, values))
+  with pytest.raises(a.NumericalConflict, match="midpoint") as exc:
+    check_context_rounding("context", p @ values.double(), observed, operands=(p, values))
+  message = str(exc.value)
+  assert "index=(0, 0, 0, 1)" in message
+  assert "fp32=1.000488519668579" in message and "fp64=1.000488519668579" in message
+  for label, expected in (("p", p.flatten()), ("v", values[0, 0, :, 1])):
+    data = bytearray.fromhex(message.split(f" {label}_hex=")[1].split()[0])
+    assert torch.equal(torch.frombuffer(data, dtype=expected.dtype), expected)
 
 
 def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):

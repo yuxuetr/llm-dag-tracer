@@ -39030,3 +39030,34 @@ Reject a rolled query or a single changed value in any
 new state. The three routed differences, the single MoE
 difference, different logits and exact channel replays
 remain required.
+
+### T1161 results
+
+Run the T1160 command with
+`-k 'joint_context or joint_cutoff_states or joint_cutoff_rotary'`.
+Both macOS builds passed 15 cases. Combine the T1153
+four-term column with [4, 2⁻²¹, 2⁻⁹, 0] and use uniform
+probabilities of 1/4. The second FP64 product lies 2⁻²³
+above the midpoint between 1 and 1 + 2⁻¹⁰. For an observed
+1 the first column needs the verified FP32 dot while
+the second qualifies under the original 0.0002-step
+limit. The old whole-tensor decision rejected the pair.
+Require one valid explanation per changed coordinate,
+an unchanged FP64 reference for supplied operands, and
+exact native replay at each attention call site. The
+adjacency, radius and head mismatch limits are unchanged.
+
+Doubling only the second term of the second column
+rejected both the stale reference and the recomputed
+product. The latter identified coordinate (0, 0, 0, 1).
+Decode the failure's `p_hex` and `v_hex` with
+`torch.frombuffer(bytearray.fromhex(field), dtype=dtype)`
+in the recorded dtypes and host byte order. Also tested
+on the locked build at layer 1 of the T1153 request by
+moving (0, 2, 0, 75) one FP16 step above the rounded
+reference. All 2,049 FP64 probabilities and FP16 values
+were recovered exactly on both paths. For SDPA the
+probabilities belong to the mathematical reference.
+The fused kernel's internal weights remain unobserved.
+The mixed control does not prove that the hosted failure
+had the same cause.

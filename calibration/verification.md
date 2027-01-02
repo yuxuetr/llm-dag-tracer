@@ -38884,3 +38884,23 @@ from expert 208 also failed for expert 89. On expert 208,
 using exponent byte 114 directly gives 72 × 114 = 8208
 instead of 72 × 2⁻¹³ = 0.0087890625. None of these synthetic
 values is inferred from a published scale tensor.
+
+### T1157 results
+
+Repeat T1156 with the additional selection
+`or v3_expert_fp8_destination`. Both macOS builds passed
+seven tests. Construct a BF16 meta MoE with two experts,
+hidden size 256 and intermediate size 128. Use the shared
+gate as a 2D destination and the routed gate/up and down
+parameters as 3D destinations. Test E4M3 values 1.5,
+−1.5, 1.125 and negative zero against the exact multiplier
+257/256. Form the reference in FP64 and cast the exact
+product to FP32. Without a destination, both reverse paths
+returned FP32. Supplying the model and full parameter name
+gave the same product rounded to BF16, including zero signs.
+
+For 1.5 the two results were 1.505859375 and 1.5078125.
+Rounding the scale first would give 1.5 and failed all
+three comparisons at both precisions. This reverse-only
+test deliberately uses a scale outside UE8M0. It says
+nothing about which multipliers were released.

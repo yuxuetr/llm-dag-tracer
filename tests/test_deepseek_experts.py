@@ -2145,20 +2145,26 @@ def check_expert_stack(physical, ids, parts, bank):
         ), f"expert {expert} {part} {label}"
 
 
-def check_numeric_expert(ops, key, entry, scales):
-  """Replay verified UE8M0 tiles with their decoded multipliers stored as FP32."""
-  weight, encoded, expected = entry
-  if scales is None or scales.dtype != torch.float32 or scales.shape != encoded.shape:
+def check_numeric_expert(ops, key, entry, scales, *, model=None):
+  """Compare a numeric FP32 grid and the conversion at the destination precision."""
+  weight, reference, expected = entry
+  if scales is None or scales.dtype != torch.float32 or scales.shape != reference.shape:
     raise ValueError(f"wrong FP32 grid for {key}")
-  assert torch.equal(scales, encoded.float()), f"{key} numeric scales"
+  assert torch.equal(scales, reference.float()), f"{key} numeric scales"
+  target = key if model is not None else None
+  name = "weight" if weight.ndim == 2 else key
+  result = ops.reverse_op.convert(
+    {name: weight, name + "_scale_inv": scales}, model=model, full_layer_name=target
+  )
   if weight.ndim == 2:
-    result = ops.reverse_op.convert({"weight": weight, "weight_scale_inv": scales})["weight"]
+    actual = result[target or name]
   else:
-    (result,) = ops.reverse_op.convert({key: weight, key + "_scale_inv": scales})[key]
-  # These power-of-two products were independently checked by restore_expert.
-  assert result.dtype == torch.float32 and torch.equal(
-    result.view(torch.int32), expected.float().view(torch.int32)
-  ), f"{key} FP32 reconstruction"
+    (actual,) = result[key]
+  # Only round after the FP32 product. Compare signed zeros as well.
+  dtype = torch.float32 if model is None else torch.bfloat16
+  assert actual.dtype == dtype and torch.equal(
+    actual.view(torch.uint8), expected.to(dtype).view(torch.uint8)
+  ), f"{key} {dtype} reconstruction"
 
 
 def convert_expert_stack(ops, config, key, ids, matrices):
@@ -2438,3 +2444,27 @@ def test_v3_expert_fp8_pair(fp8_bank, monkeypatch):
     capture_parent(parent, rows, active, projections=down)
   assert swap.hits == 1
   check_wide_pair(fp8_bank)
+
+
+@pytest.mark.parametrize(
+  "key", ["shared_experts.gate_proj.weight", "experts.gate_up_proj", "experts.down_proj"]
+)
+def test_v3_expert_fp8_destination(router_config, expert_fp8_ops, key):
+  cfg = deepcopy(router_config)
+  cfg.hidden_size, cfg.moe_intermediate_size, cfg.n_routed_experts = 256, 128, 2
+  with torch.device("meta"):
+    target = DeepseekV32MoE(cfg).bfloat16()
+  shape = target.get_parameter(key).shape
+  # Reverse-only inputs. This scale cannot be encoded as a UE8M0 exponent.
+  scales = torch.full(tuple(shape[:-2]) + (shape[-2] // 128, shape[-1] // 128), 1 + 1 / 256)
+  weight = torch.tensor([1.5, -1.5, 1.125, -0.0]).repeat(math.prod(shape) // 4).view(shape)
+  encoded = weight.to(torch.float8_e4m3fn)
+  product = (weight.double() * (257 / 256)).float()
+  early = weight * float(scales.flatten()[0].bfloat16())
+  assert product.flatten()[0].item() == 1.505859375
+  assert product.bfloat16().flatten()[0].item() == 1.5078125
+  assert early.flatten()[0].item() == 1.5
+  for model in (None, target):
+    check_numeric_expert(expert_fp8_ops, key, (encoded, scales, product), scales, model=model)
+    with pytest.raises(AssertionError, match="reconstruction"):
+      check_numeric_expert(expert_fp8_ops, key, (encoded, scales, early), scales, model=model)

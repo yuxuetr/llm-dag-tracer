@@ -39450,3 +39450,30 @@ to pass all three filtered queries in the regression test.
 After checking the scalar peer, each build rejected 258 such
 claims and passed all 681 tests in `tests/test_verification_matrix.py`.
 Ruff and Pyright passed.
+
+### T1176 results
+
+Run `python tests/check_warnings.py -q tests/test_upstream.py tests/test_sharded_headers.py tests/test_verification_matrix.py -k 'rwkv_single_token_decode_checks_independent_rows or rwkv_fixed_state_decode or missing_rwkv_batches or verified_rwkv_shape or smollm_declared_and_physical_dtype or deepseek_fp8_release'`.
+Both builds passed 13 tests. Independently repeat with the T1172
+revisions and raw digests, reading only local artifacts.
+
+* Load the original RWKV-4-169M config with `full_model` on meta,
+  keep all 12 layers and call the eval model with 13 tokens,
+  then one token with the returned state. Batch one returns
+  [1, 1, 50277]. Batches two and three return [2, 2, 50277] and
+  [3, 3, 50277]. The requested length stays one. Preserve both
+  mismatches. The separate small numerical test checks isolated rows.
+* For each archive from `unpack_pair`, read the little-endian header
+  length, skip `__metadata__`, sort the tensor offsets, require
+  contiguous ranges from zero within each shard and sum end minus
+  start. SmolLM-135M declares BF16 while all 272 stored tensors
+  are F32 (538,060,032 bytes). Keep the storage dtype mismatch.
+* Sum the shape products independently. All three index totals
+  equal twice that element count. Compare to the byte spans below.
+  All three conflicts remain. These are metadata checks only.
+
+| Release | Shards | Index total (bytes) | Tensor spans (bytes) |
+| --- | ---: | ---: | ---: |
+| DeepSeek-V3 | 163 | 1,369,062,772,000 | 688,574,839,360 |
+| DeepSeek-R1 | 163 | 1,369,062,772,000 | 688,574,839,360 |
+| DeepSeek-V3.2 | 163 | 1,370,793,842,752 | 689,471,107,200 |

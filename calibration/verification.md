@@ -38615,3 +38615,42 @@ channels. For the paired inputs from T1117 the BF16
 buffer selected seven shared experts with some at different
 slot indices. Test both observations inside the parent,
 without requiring fixed counts of rounded differences.
+
+### T1149 results
+
+Run the T1145 command with
+`-k 'v3_expert_fp8_cumulative or v3_expert_fp8_bank_parent or v3_expert_fp8_idle'`.
+Both macOS builds passed all four checks. The original
+projection comparison failed on the reconstructed bank
+before the substitution was installed.
+
+Regenerate the nine original BF16 experts individually.
+Save only their batched down vectors and FP64 references.
+Keep the T1145 bank in the parent. At the output of its
+second batched multiplication substitute the original
+vectors in all slots, then keep the reconstructed vector
+only at ID 208. For the third call leave the parent
+untouched. Check each consumed projection, term, reduction
+and shared addition against the corresponding operands.
+Replacing just the first restored slot with its original
+vector must be detected. Each of the eight selected
+projections differs from its original in at least one
+channel. The 208-only intervention changes the output only
+when selected.
+
+Count unequal routed and parent channels out of 7,168 on
+the locked macOS build, using the same single-row factors
+for all three calculations. These counts describe this
+input and CPU. They are not acceptance thresholds.
+
+| Correction | Comparison | Routed | Parent |
+| --- | --- | ---: | ---: |
+| FP32 | 208 only vs original | 6,340 | 5,736 |
+| FP32 | All vs original | 6,893 | 6,668 |
+| FP32 | All vs 208 only | 6,880 | 6,604 |
+| BF16 | 208 only vs original | 0 | 0 |
+| BF16 | All vs original | 6,882 | 6,641 |
+| BF16 | All vs 208 only | 6,882 | 6,641 |
+
+The first two calls replay projections. They do not load
+separate full banks or estimate checkpoint accuracy.

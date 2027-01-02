@@ -2315,3 +2315,51 @@ def test_v3_expert_fp8_idle(fp8_bank, monkeypatch, expert):
     exact(capture_parent(parent, row, active, projections=down), baseline)
     parent.gate = idle[0]
     exact(capture_parent(parent, row, active, projections=peers), control)
+
+
+@torch.no_grad()
+def test_v3_expert_fp8_cumulative(fp8_bank, monkeypatch):
+  parent, row, active, selections, ideal, isolated, shared64 = fp8_bank
+  monkeypatch.setattr(parent.experts.config, "_experts_implementation", "batched_mm")
+  monkeypatch.setitem(parent._modules, "gate", selections[0][0])
+  # Keep the original projections only. A second nine-expert bank is unnecessary.
+  original, reference = {}, {}
+  unit = torch.ones(1, 1)
+  for expert in active.tolist():
+    net, _ = isolated_expert(parent.config, expert, row.dtype, DeepseekV32Experts)
+    original[expert] = net(row, torch.zeros_like(unit, dtype=torch.long), unit)[0]
+    reference[expert] = isolated_projection(net, row)[0]
+
+  shared = parent.shared_experts(row.unsqueeze(0))[0]
+  for gate, _, _ in selections:
+    parent.gate = gate
+    _, weights, ids = gate(row)
+    full = isolated["batched_mm"][torch.searchsorted(active, ids)]
+    before = torch.stack([original[i] for i in ids[0].tolist()])[None]
+    assert (full != before).any(-1).all()
+    only = torch.where((ids == 208).unsqueeze(-1), full, before)
+    incomplete = full.clone()
+    incomplete[:, 0] = before[:, 0]
+    with (
+      SwapProduct("down", full[0], incomplete[0]),
+      pytest.raises(AssertionError, match="consumed projections"),
+    ):
+      capture_parent(parent, row, active, projections=full)
+
+    outputs = []
+    selected = ids[0].tolist()
+    for down, restored in ((before, ()), (only, (208,)), (full, selected)):
+      target = torch.stack([(ideal if i in restored else reference)[i] for i in selected])
+      expected = (target * weights.double().T).sum(0, keepdim=True), shared64
+      routed = (down * weights.unsqueeze(-1)).sum(1).to(row.dtype)
+      if down is full:
+        dispatch, observed = capture_parent(parent, row, active, projections=full)
+      else:
+        with SwapProduct("down", full[0], down[0]) as swap:
+          dispatch, observed = capture_parent(parent, row, active, projections=down)
+        assert swap.hits == 1
+      check_parent(row, ids, weights, routed, shared, expected, dispatch, observed)
+      outputs.append(observed[-1])
+    base, single, complete = outputs
+    assert torch.equal(base, single) == (208 not in ids)
+    assert not torch.equal(complete, single) and not torch.equal(complete, base)

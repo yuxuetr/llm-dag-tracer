@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P898–P900](#p898p900-design-and-acceptance) — **0/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
@@ -9186,3 +9187,33 @@ execution or new public field coverage.
 **Progress** — **1/1 engine tasks complete** (T1148). **P1**
 
 - [x] **T1148** *(DONE)* T1147. Reconcile the expert suite on both macOS builds, the Linux CPU sample and the available main CI results. Record tested IDs, versions, exclusions and any remaining hosted failures separately. — Each environment passed all 531 IDs including the 26 earlier hosted failures. Rust passed on main. [T1148](calibration/verification.md#t1148-results).
+
+## P898–P900 design and acceptance
+
+The [T1148 measurements](calibration/verification.md#t1148-results)
+show why one substituted expert cannot characterize a full
+reconstruction. Keep one bank in memory. Substitute isolated
+projections inside the actual batched parent while holding
+the input, gate, slot order and shared branch constant. For
+the paired case reuse the T1117 geometry and per-call FP64
+references. An expert ID can occur in different slots on the
+two rows. Check both the destination and the operand before
+reduction. Keep hosted conclusions tied to the pushed SHA.
+
+## P898 — Separate single and cumulative effects
+
+**Progress** — **0/1 engine tasks complete** (T1149). **P1**
+
+- [ ] **T1149** *(TODO)* T1148. Compare original BF16 products, only expert 208 restored and all selected experts restored under each gate. Check exact weighted sums, the idle policy and unchanged peers. Reject a missing replacement.
+
+## P899 — Verify repeated expert destinations
+
+**Progress** — **0/1 engine tasks complete** (T1150). **P1**
+
+- [ ] **T1150** *(TODO)* T1149. Run paired and single calls on the reconstructed bank in each mode. Check seven or eight repeated IDs, live products and destination order. Swap one repeated expert's inputs to the reduction across tokens and reject the mismatch.
+
+## P900 — Compare the hosted run by test ID
+
+**Progress** — **0/1 engine tasks complete** (T1151). **P0**
+
+- [ ] **T1151** *(TODO)* T1150. Reconcile new local cases and the completed 5d63867 run. Identify recurring or newly failing IDs against e802b61 and prioritize any remaining counterexamples.

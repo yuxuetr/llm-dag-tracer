@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **3/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **4/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9082,9 +9082,9 @@ Report strict rejections separately from complete paths.
 
 ## P886 — Reconcile context swaps and head errors
 
-**Progress** — **0/1 engine tasks complete** (T1137). **P0**
+**Progress** — **1/1 engine tasks complete** (T1137). **P0**
 
-- [ ] **T1137** *(TODO)* T1136. Compare equal-input head pairs, then replay both single-layer and joint substitutions through cache, support and logits. Retain wrong-source and missing-input controls.
+- [x] **T1137** *(DONE)* T1136. Compare equal-input head pairs, then replay both single-layer and joint substitutions through cache, support and logits. Retain wrong-source and missing-input controls. — Both local builds passed nine tests. Linux passed all four previously failing tests and the midpoint control. [T1137](calibration/verification.md#t1137-results).
 
 ## P887 — Reproduce expert 3 projections
 

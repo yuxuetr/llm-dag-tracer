@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P912–P916](#p912p916-design-and-acceptance) — **3/5 tasks complete** (T1163–T1167).
+[P912–P916](#p912p916-design-and-acceptance) — **4/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
@@ -9373,9 +9373,9 @@ bounds. The remote run at a84d2b2 predates T1160–T1162.
 
 ## P915 — Replay loaded experts at published width
 
-**Progress** — **0/1 engine tasks complete** (T1166). **P1**
+**Progress** — **1/1 engine tasks complete** (T1166). **P1**
 
-- [ ] **T1166** *(TODO)* T1165. Load physical gate, up and down pairs for the exchanged experts through the official mapping. Compare every BF16 entry with the independently reconstructed bank and replay both gate selections through the parent. Detect an exchanged row.
+- [x] **T1166** *(DONE)* T1165. Load physical gate, up and down pairs for the exchanged experts through the official mapping. Compare every BF16 entry with the independently reconstructed bank and replay both gate selections through the parent. Detect an exchanged row. — Both builds matched all 88,080,384 BF16 entries, rejected the down swap and replayed both policies in three modes. [T1166](calibration/verification.md#t1166-results).
 
 ## P916 — Reconcile offline and hosted evidence
 

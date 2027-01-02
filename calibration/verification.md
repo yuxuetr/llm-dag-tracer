@@ -37617,3 +37617,38 @@ The FP64 bounds are unchanged. A change to the captured
 shared result alone must still fail. Remove the hook
 and check restoration. This control does not establish
 what kernel the Ubuntu runner used.
+
+### T1120 results
+
+Run the [T1119](#t1119-results) command with `-k v3_expert_fp8`.
+For each scaled magnitude a, set e to the larger of −9 and
+floor(log2(a)) − 3, using −9 for zero. Round a / 2^e to
+nearest even and add 8(e + 9). Include the sign bit even
+for negative zero. The tile scales already bound a by 448.
+This reconstructs E4M3 codes without a reference FP8 cast.
+A one-bit edit survived the scale and reverse checks alone
+and failed the independent byte comparison. A unit-scale
+tile checks subnormal ties, signed zero, the change of step
+at one and the finite maximum.
+
+For expert 208 from [T1118](#t1118-results), both builds
+matched all 44,040,192 codes and the reconstruction of
+both projections. Compare each BF16 implementation with
+FP64 evaluated on its own reconstructed weights. The
+following local observations use batched multiplication.
+The counts compare each variant with the original BF16
+output on the same row.
+
+| Reconstructed weights | Changed / 7,168 | Max change | Max error vs FP64 |
+| --- | ---: | ---: | ---: |
+| Packed only | 6,839 | 0.10546875 | 0.013283 |
+| Down only | 6,686 | 0.0625 | 0.009937 |
+| Both | 6,872 | 0.12109375 | 0.011735 |
+
+Independently round the FP64 packed projection, SiLU and
+product to BF16. With both reconstructed matrices the
+2,048 exact FP32 products at channel 2,053 reproduce the
+two sides of the midpoint in T1118. Each of the three live
+implementations must return one of those adjacent values.
+The check fails on channel 2,054. The two summation orders
+are controls and do not identify the kernel's internal order.

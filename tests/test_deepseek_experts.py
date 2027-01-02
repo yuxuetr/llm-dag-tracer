@@ -1830,6 +1830,15 @@ def restore_expert(ops, key: str, source: torch.Tensor, converted: dict) -> torc
   expected = torch.where(peaks == 0, 1.0, (peaks / 448).log2().ceil().exp2()).float()
   values = (scale.float() - 127).exp2() if scale.dtype == torch.uint8 else scale.float()
   torch.testing.assert_close(values, expected, rtol=0, atol=0, msg=name)
+  # Encode magnitude independently of the framework's FP8 cast. Eight codes per
+  # power of two, with the lowest interval sharing the subnormal spacing.
+  for matrix, factors, actual in zip(tiles, expected, weight, strict=True):
+    scaled = matrix.float() / factors[:, None, :, None]
+    magnitude = scaled.abs()
+    step = (magnitude.log2().floor() - 3).clamp_min(-9)
+    codes = (magnitude / step.exp2()).round() + 8 * (step + 9)
+    bits = codes.byte() | (scaled.signbit().byte() << 7)
+    assert torch.equal(bits.view_as(actual), actual.view(torch.uint8)), f"{key} E4M3 bytes"
   (restored,) = ops.reverse_op.convert(converted)[key]
   dtype = torch.float32 if scale.dtype == torch.float32 else torch.bfloat16
   assert restored.shape == source.shape and restored.dtype == dtype, key
@@ -1867,3 +1876,83 @@ def test_v3_expert_fp8_grid(expert_fp8_ops, dtype):
   restored = check({key: out[key], name: scales})
   assert restored.dtype == (torch.float32 if dtype == torch.float32 else torch.bfloat16)
   torch.testing.assert_close(restored, x.to(restored.dtype), rtol=0, atol=0)
+
+
+def test_v3_expert_fp8_rounding(expert_fp8_ops):
+  # The peak fixes the scale at 1. Include ties around zero and on both sides of 1.
+  x = torch.zeros(1, 128, 128, dtype=torch.bfloat16)
+  x[0, 0, :7] = torch.tensor([448.0, 2**-10, -(2**-10), 3 * 2**-10, 0.96875, 1.0625, 1.1875])
+  out = expert_fp8_ops.convert({"down_proj": x})
+  bits = out["down_proj"].view(torch.uint8)
+  assert bits[0, 0, :7].tolist() == [126, 0, 128, 2, 56, 56, 58]
+  for missing in (None, x, out["down_proj"][:, :-1]):
+    with pytest.raises(ValueError, match="E4M3 weight"):
+      restore_expert(expert_fp8_ops, "down_proj", x, dict(out, down_proj=missing))
+  bits[0, 0, 5] ^= 1
+  with pytest.raises(AssertionError, match="down_proj E4M3"):
+    restore_expert(expert_fp8_ops, "down_proj", x, out)
+  bits[0, 0, 5] ^= 1
+  restored = restore_expert(expert_fp8_ops, "down_proj", x, out)
+  assert restored[0, 0, :7].tolist() == [448.0, 0.0, -0.0, 2**-8, 1.0, 1.0, 1.25]
+
+
+@pytest.fixture(scope="module")
+@torch.no_grad()
+def fp8_208(router_config, expert_fp8_ops):
+  x, first, second = routing.bias_pair(router_config, 792, torch.bfloat16)
+  assert 208 in first[1][2][83] and 208 not in second[1][2][83]
+  original, _ = isolated_expert(router_config, 208, x.dtype, DeepseekV32Experts)
+  restored = deepcopy(original)
+  for key, source in original.named_parameters():
+    out = expert_fp8_ops.convert({key: source})
+    scale = out[key + "_scale_inv"]
+    assert scale.dtype == torch.float8_e8m0fnu
+    recovered = restore_expert(expert_fp8_ops, key, source, out)
+    assert recovered.dtype == source.dtype and not torch.equal(source, recovered)
+    restored.get_parameter(key).copy_(recovered)
+  return x[83:84], original, restored
+
+
+def fp8_midpoint(net, row, channel=2053):
+  packed = (row.double() @ net.gate_up_proj[0].double().T).bfloat16()
+  gate, up = packed[0].double().chunk(2)
+  active = (gate * gate.sigmoid()).bfloat16() * up.bfloat16()
+  terms = active.float() * net.down_proj[0, channel].float()
+  assert terms.shape == (2048,)
+  zero = torch.zeros((), dtype=torch.float32)
+  serial = sum(terms, zero)
+  split = sum(terms[::2], zero) + sum(terms[1::2], zero)
+  low, high = split.bfloat16(), serial.bfloat16()
+  assert torch.nextafter(low, low.new_tensor(torch.inf)) == high, "midpoint endpoints"
+  center = (low.double() + high.double()) / 2
+  assert split < center < serial and center < terms.double().sum() < high, "midpoint order"
+  return low.item(), high.item()
+
+
+@torch.no_grad()
+def test_v3_expert_fp8_width(fp8_208):
+  row, original, restored = fp8_208
+  assert row.shape == (1, 7168) and restored.intermediate_dim == 2048
+  local, unit = torch.zeros((1, 1), dtype=torch.long), torch.ones((1, 1))
+  baseline = original(row, local, unit)
+  outputs = [baseline]
+  low, high = fp8_midpoint(restored, row)
+  assert (low, high) == (0.006988525390625, 0.00701904296875)
+  for keys in (("gate_up_proj",), ("down_proj",), ("gate_up_proj", "down_proj")):
+    net = deepcopy(original)
+    for name in keys:
+      net.get_parameter(name).copy_(restored.get_parameter(name))
+    ideal = isolated_projection(net, row)
+    for mode in ("batched_mm", "grouped_mm", "eager"):
+      net.config._experts_implementation = mode
+      observed = net(row, local, unit)
+      torch.testing.assert_close(
+        observed.double(), ideal, rtol=0, atol=2 * torch.finfo(row.dtype).eps
+      )
+      if len(keys) == 2:
+        assert observed[0, 2053].item() in (low, high)
+      if mode == "batched_mm":
+        assert all(not torch.equal(observed, earlier) for earlier in outputs)
+        outputs.append(observed)
+  with pytest.raises(AssertionError, match="midpoint"):
+    fp8_midpoint(restored, row, channel=2054)

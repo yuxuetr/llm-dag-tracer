@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P917–P926](#p917p926-design-and-acceptance) — **4/10 tasks complete** (T1168–T1177).
+[P917–P926](#p917p926-design-and-acceptance) — **5/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9441,9 +9441,9 @@ released weight values.
 
 ## P922 — Identify the remaining arithmetic evidence
 
-**Progress** — **0/1 engine tasks complete** (T1173). **P1**
+**Progress** — **1/1 engine tasks complete** (T1173). **P1**
 
-- [ ] **T1173** *(TODO)* T1172. Reconcile the 414 partial claims by mode and operator coverage. Distinguish independently reproduced products, explicit scalar work, conditional bounds and omitted costs.
+- [x] **T1173** *(DONE)* T1172. Reconcile the 414 partial claims by mode and operator coverage. Distinguish independently reproduced products, explicit scalar work, conditional bounds and omitted costs. — All 414 scoped subtotals reproduced on each build. Both builds rejected 828 single-cell edits and omissions. [T1173](calibration/verification.md#t1173-results).
 
 ## P923 — Audit opaque operators
 

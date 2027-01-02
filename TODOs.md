@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P890–P893](#p890p893-design-and-acceptance) — **0/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
@@ -9103,3 +9104,38 @@ Report strict rejections separately from complete paths.
 **Progress** — **1/1 engine tasks complete** (T1140). **P1**
 
 - [x] **T1140** *(DONE)* T1139. Compare the new Linux results by test ID with T1133, run the affected cases in both macOS builds and record the separate hosted status. Reassess nine-expert FP8 work after the cross-host checks. — Both local builds passed 520 tests each and Linux passed 111. Hosted main reported 26 failures before this batch. [T1140](calibration/verification.md#t1140-results).
+
+## P890–P893 design and acceptance
+
+The [hosted run](calibration/verification.md#t1140-results)
+provides a third counterexample to fixed warmup and output
+counts. Use independent projections for every complete prefix
+and keep the original positions as additional scalar probes.
+Verify individual rejection stages using the captured scores
+and input. Compare single and paired products on their own
+operands. Check the effect of an actual cache read even when
+rounding hides it. All changes stay in synthetic CPU checks.
+
+## P890 — Verify warmup changes from arithmetic
+
+**Progress** — **0/1 engine tasks complete** (T1141). **P0**
+
+- [ ] **T1141** *(TODO)* T1140. Replace the two position profiles with independent ranks and changed-position checks. Require strict rejection for the two new cutoffs only on the matching policy, chunk, pair and margin. Test a wrong pair and an unambiguous row.
+
+## P891 — Separate paired and single projections
+
+**Progress** — **0/1 engine tasks complete** (T1142). **P0**
+
+- [ ] **T1142** *(TODO)* T1141. Recompute V2 reductions using each call's own projections and multipliers. Preserve the shared sum, FP64 checks and fixed-weight replay. Test a differing product and a corrupted reduction.
+
+## P892 — Check visible cache changes after rounding
+
+**Progress** — **0/1 engine tasks complete** (T1143). **P0**
+
+- [ ] **T1143** *(TODO)* T1142. Check visibility, the hybrid replay and the masked negative control, then require a measurable intervention on every visible path without assuming that one BF16 edit must change logits.
+
+## P893 — Reconcile hosted follow-ups
+
+**Progress** — **0/1 engine tasks complete** (T1144). **P1**
+
+- [ ] **T1144** *(TODO)* T1143. Rerun changed cases on both builds and the offline Linux CPU. Record the remaining limits of the comparison with e802b61.

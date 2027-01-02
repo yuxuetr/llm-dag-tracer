@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P909–P911](#p909p911-design-and-acceptance) — **0/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
@@ -9297,3 +9298,38 @@ from the new tests. Preserve strict exclusions.
 **Progress** — **1/1 engine tasks complete** (T1159). **P1**
 
 - [x] **T1159** *(DONE)* T1158. Recheck the expert suite on the locked and source builds and offline Linux. Compare the hosted a84d2b2 run with T1151 by ID, record remaining gaps and prioritize reproducible failures. — All 7,710 IDs passed on each macOS build and 161 expert IDs on Linux. Three of the 13 hosted IDs still failed. [T1159](calibration/verification.md#t1159-results).
+
+## P909–P911 design and acceptance
+
+[The a84d2b2 worker](calibration/verification.md#t1159-results)
+saw equal second-layer queries after changing MoE channel 46.
+On the locked CPU a two-step decrease of the FP16 residual
+at that channel left distinct normalized inputs with identical
+query projections. Check both actual projections and cache
+writes from their own inputs. Preserve exact output replay.
+
+The context check currently applies one test to all changed
+coordinates at once. A close midpoint and a different channel
+with an FP32 witness can each pass alone and fail together.
+Keep the same per-coordinate limits, replay and operand checks.
+On failure retain the exact inputs needed to reproduce the
+first unexplained product. Do not infer the worker's terms
+from a truncated tensor.
+
+## P909 — Replay the second layer after the expert sum
+
+**Progress** — **0/1 engine tasks complete** (T1160). **P0**
+
+- [ ] **T1160** *(TODO)* T1159. Recompute query inputs and the three new cache entries from each actual residual. Keep peer slots, earlier state, the three routed edits and final logits checked. Reject a changed latent or cache entry.
+
+## P910 — Check attention witnesses by coordinate
+
+**Progress** — **0/1 engine tasks complete** (T1161). **P0**
+
+- [ ] **T1161** *(TODO)* T1160. Combine an adjacent midpoint and a separate FP32 product in one check. Require each departure to have its own witness. Reject stale operands, retain strict radius and native equality, and recover exact dot operands from a forced diagnostic.
+
+## P911 — Recheck the hosted counterexamples
+
+**Progress** — **0/1 engine tasks complete** (T1162). **P1**
+
+- [ ] **T1162** *(TODO)* T1161. Run the three remaining IDs, adjacent controls and negative tests on both macOS builds and offline Linux. Identify what still requires a hosted run.

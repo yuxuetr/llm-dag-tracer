@@ -39514,3 +39514,28 @@ independent implementations contribute no native passes.
 tests/test_phimoe.py tests/test_xlstm.py tests/test_openelm.py tests/test_deepseek_ocr.py tests/test_deepseek_v41.py \
   -k 'phi_full_inventory or phi_class_identity or phi_config_identity or phi_cache_and_routing or phi_generation_crosses_boundary or native_config_rejects_all_requested_kernels or release_identity or native_full_inventory or native_recurrence_follows_each_token or official_mapping or test_release or missing_or_mixed_sources or full_and_folded or no_unverified_replay or parent_inventory or parent_generation_handoff or ocr_release_prompt_order or svg_vllm_recipe or published_prompt_and_first_two_decode_positions or backbone_meta_shapes_match_independent_release_formulas or vision_full_meta_inventory or checkpoint_full_release_and_missing_shards or checkpoint_binds_index or neighbor_cannot_claim_this_release'
 ```
+
+### T1178 results
+
+The four-layer test in `tests/test_verify.py` first matched
+an empty trace list. With the empty case fixed, an explicit
+folding conflict still became unknown. The report-wide
+`no_traces` guard had already failed closed. The field itself
+now requires folding evidence and retains the conflict.
+Both builds passed all 614 tests in that file, Ruff and Pyright.
+
+Reopen the T1172 V3.2 report and pinned raw declaration.
+Check raw bytes against `raw_config_sha256` and canonical JSON
+against `config_sha256`. Run `compare_config` and
+`compare_framework_fields` with the full meta model on
+separate copies of the report. The two checks agreed in
+both builds on these field results.
+
+| Change to the two traces | MLP partition |
+| --- | --- |
+| None | match |
+| Empty list | unknown |
+| First folding proof unknown | unknown |
+| Second folding proof conflicting | conflict |
+| First unknown and second conflicting | conflict |
+| Second folded flag false with representatives | mismatch |

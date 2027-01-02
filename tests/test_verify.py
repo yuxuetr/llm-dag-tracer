@@ -3793,9 +3793,15 @@ def test_indexed_mlp_partition_without_headers():
   del trace["folded"]
   assert check()["status"] == "unknown"
   trace["folded"] = True
+  item["traces"] = []
+  assert check()["status"] == "unknown"
+  item["traces"] = [trace]
   doc["evidence"]["/components/0/traces/0/folded"] = {"state": "unknown"}
   assert check()["status"] == "unknown"
+  doc["evidence"]["/components/0/traces/0/folded"] = {"state": "conflict"}
+  assert check()["status"] == "conflict"
   del doc["evidence"]["/components/0/traces/0/folded"]
+  assert check()["status"] == "match"
   del layers[1]["representative"]
   assert check()["status"] == "unknown"
   layers[1]["representative"] = True

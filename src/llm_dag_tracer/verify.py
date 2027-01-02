@@ -393,12 +393,20 @@ def _indexed_mlp_partition(doc: dict, item: dict, path: str, kinds: list, source
   row = _row(doc, "mlp_partition", path, observed or None, expected, source, "indices")
   if not layers or None in observed:
     return dict(row, status="unknown", reason="missing_folded_partition")
-  for i, trace in enumerate(item.get("traces", [])):
+  traces = item.get("traces", [])
+  missing = not traces
+  for i, trace in enumerate(traces):
     pointer = f"{path.removesuffix('/layers')}/traces/{i}/folded"
-    if not _known_field(doc, pointer, trace.get("folded")):
-      return dict(row, status="unknown", reason="missing_folding_evidence")
-    if trace.get("folded") is not True:
+    folded = trace.get("folded")
+    proof = _field_evidence(doc, pointer, folded)
+    if proof.get("state") == "conflict":
+      return dict(row, status="conflict", reason="conflicting_layer_folding")
+    if folded is None or proof.get("state") != "known" or not proof.get("sources"):
+      missing = True
+    elif folded is not True:
       return dict(row, status="mismatch", reason="inconsistent_layer_folding")
+  if missing:
+    return dict(row, status="unknown", reason="missing_folding_evidence")
   return _check_layer_map(doc, layers, row, ["indexed_attention"] * len(kinds), "representative")
 
 

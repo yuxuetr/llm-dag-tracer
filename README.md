@@ -745,7 +745,9 @@ or declared dense prefix. The full meta comparison reads the original
 MLP classes independently. Both checks can locate a change of group.
 The same grouping can represent a global exchange of dense and sparse
 labels. Use the graph parameters or physical tensors to verify the
-labels themselves. An unfolded layer list leaves this check unknown.
+labels themselves. An unfolded layer list or an empty trace list
+leaves this check unknown. Conflicting folding evidence is reported
+as a [conflict](calibration/verification.md#t1178-results).
 
 When the declarations establish active V3 or V3.2 routers, the
 [group checks](calibration/verification.md#t1171-results) reject

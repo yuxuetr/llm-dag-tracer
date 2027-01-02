@@ -2468,3 +2468,88 @@ def test_v3_expert_fp8_destination(router_config, expert_fp8_ops, key):
     check_numeric_expert(expert_fp8_ops, key, (encoded, scales, product), scales, model=model)
     with pytest.raises(AssertionError, match="reconstruction"):
       check_numeric_expert(expert_fp8_ops, key, (encoded, scales, early), scales, model=model)
+
+
+def check_expert_load(cfg, state, prefix, expected):
+  from transformers import DeepseekV32ForCausalLM, FineGrainedFP8Config
+  from transformers.conversion_mapping import get_model_conversion_mapping
+  from transformers.core_model_loading import (
+    WeightConverter,
+    WeightRenaming,
+    convert_and_load_state_dict_in_model,
+  )
+  from transformers.modeling_utils import LoadStateDictConfig
+  from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
+
+  with torch.device("meta"):
+    model = DeepseekV32ForCausalLM(cfg).bfloat16()
+  quant = FineGrainedFP8Config.from_dict(dict(cfg.quantization_config, dequantize=True))
+  assert isinstance(quant, FineGrainedFP8Config)
+  loader = FineGrainedFP8HfQuantizer(quant, pre_quantized=True)
+  mapping = []
+  for transform in get_model_conversion_mapping(model, hf_quantizer=loader):
+    assert isinstance(transform, (WeightConverter, WeightRenaming))
+    mapping.append(transform)
+  options = LoadStateDictConfig(hf_quantizer=loader, weight_mapping=mapping, dtype=torch.bfloat16)
+  targets = {prefix + ".gate_up_proj", prefix + ".down_proj"}
+  missing = model.state_dict().keys() - targets
+  info, _ = convert_and_load_state_dict_in_model(model, state, options)
+  assert not info.conversion_errors, info.conversion_errors
+  assert not info.error_msgs and not info.unexpected_keys and not info.mismatched_keys
+  assert info.missing_keys == missing
+  assert {k for k, v in model.state_dict().items() if not v.is_meta} == targets
+  for name in targets:
+    assert model.get_parameter(name).dtype == torch.bfloat16, name
+  gate, up = model.get_parameter(prefix + ".gate_up_proj").chunk(2, dim=1)
+  down = model.get_parameter(prefix + ".down_proj")
+  for i in range(cfg.n_routed_experts):
+    for part, matrix in (("gate_proj", gate), ("up_proj", up), ("down_proj", down)):
+      grid = expected[i, part]
+      tiles = matrix[i].view(grid.size(0), 128, grid.size(1), 128)
+      assert torch.equal(tiles, grid[:, None, :, None].expand_as(tiles)), f"expert {i} {part}"
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "absent", "exchanged", "gate_up"])
+@torch.no_grad()
+def test_v3_expert_fp8_loader(router_config, fault):
+  cfg = deepcopy(router_config)
+  cfg.hidden_size, cfg.moe_intermediate_size, cfg.n_routed_experts = 256, 128, 16
+  cfg.num_hidden_layers = cfg.first_k_dense_replace + 1
+  cfg.mlp_layer_types = cfg.mlp_layer_types[: cfg.num_hidden_layers]
+  prefix = f"model.layers.{cfg.first_k_dense_replace}.mlp.experts"
+  weights, scales, expected = {}, {}, {}
+  # Distinguish a natural sort from both insertion order and lexical order.
+  for i in reversed(range(cfg.n_routed_experts)):
+    for j, part in enumerate(("gate_proj", "up_proj", "down_proj")):
+      name = f"{prefix}.{i}.{part}.weight"
+      value = (1 + (i + 4) % 8 / 8) * 2**j * (1 if i < 8 else -1)
+      grid = torch.tensor([[1 + 1 / 256, 0.5]]) * (1 + 3 * i + j)
+      if j == 2:
+        grid = grid.T
+      source = torch.full((128 * grid.size(0), 128 * grid.size(1)), value)
+      weights[name] = source.to(torch.float8_e4m3fn)
+      scales[name + "_scale_inv"] = grid
+      expected[i, part] = (grid.double() * value).bfloat16()
+  state = {**weights, **dict(sorted(scales.items()))}
+  up = f"{prefix}.10.up_proj.weight_scale_inv"
+  if fault == "missing":
+    del state[up]
+  elif fault == "absent":
+    state = {k: v for k, v in state.items() if not k.endswith("down_proj.weight_scale_inv")}
+  elif fault in ("exchanged", "gate_up"):
+    other = (
+      up.replace(".10.", ".2.") if fault == "exchanged" else up.replace("up_proj", "gate_proj")
+    )
+    state[up], state[other] = state[other], state[up]
+
+  if fault is None:
+    check_expert_load(cfg, state, prefix, expected)
+  else:
+    failure = {
+      "missing": "gate_up_proj",
+      "absent": "down_proj",
+      "exchanged": "expert 2 up_proj",
+      "gate_up": "expert 10 gate_proj",
+    }[fault]
+    with pytest.raises(AssertionError, match=failure):
+      check_expert_load(cfg, state, prefix, expected)

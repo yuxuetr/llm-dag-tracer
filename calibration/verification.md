@@ -38904,3 +38904,30 @@ Rounding the scale first would give 1.5 and failed all
 three comparisons at both precisions. This reverse-only
 test deliberately uses a scale outside UE8M0. It says
 nothing about which multipliers were released.
+
+### T1158 results
+
+Run the T1156 command with
+`-k 'v3_expert_fp8_loader or v3_expert_fp8_destination'`.
+Both macOS builds passed eight cases. Construct a four-layer
+meta `DeepseekV32ForCausalLM` with the first sparse block at
+index 3, 16 experts, hidden size 256 and inner width 128.
+Pass in-memory E4M3 weights in descending ID order and FP32
+scale keys in lexical order. Use the model's conversion
+mapping with a pre-quantized FineGrainedFP8 quantizer and
+dequantization enabled. Load via
+`convert_and_load_state_dict_in_model`. The only materialized
+parameters must be the BF16 gate/up and down matrices. Require
+the exact complementary missing set for the rest of the model.
+
+| Synthetic inputs | Loader observation | Independent check |
+| --- | --- | --- |
+| 48 weights and 48 scales | Two BF16 parameters | All 16 × 3 × 256 × 128 entries matched |
+| Missing one up scale | Conversion error for gate/up | Rejected the partial result |
+| Missing all down scales | Both targets reported loaded | Down remained E4M3, rejected |
+| Swap up scales for 2 and 10 | Clean loading report | Rejected expert 2 up |
+| Exchange gate and up scales at 10 | Clean loading report | Rejected expert 10 gate |
+
+This is a partial in-memory load. The scale values include
+the T1157 non-power-of-two control. No physical checkpoint
+contents, full-model execution or device kernels were tested.

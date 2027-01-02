@@ -37721,3 +37721,38 @@ competing IDs, edit a weight to cross the cutoff, truncate
 the input or bank, and change the global normalization
 without changing a group winner. The other ambiguous
 ranking failures still require their own investigation.
+
+### T1126 results
+
+Run the T1125 command with `-k 'full_router_cutoff_evidence or full_router_ambiguous or full_router_input_only_cutoffs or full_router_export_faults'`.
+On a full-gate ambiguity, the exception retains its original
+type and message. Its JSON note records the first affected
+row, stage, candidate IDs, scores, margin, dtypes and SHA-256
+digests of the raw contiguous input row, gate weight and
+bias. Missing rankings still raise without a cutoff note.
+Seven tests passed on both builds. With a zero row, a weight
+edit changed the weight digest alone. Both group and expert
+negative controls still failed at the original threshold.
+
+Seven Ubuntu test failures in [T1124](#t1124-results) refer
+to two rows. Recreate them using `operands(seed)` with FP16
+inputs and weights. Project in FP32, apply sigmoid and add
+the original or cast correction. Check the eighth and ninth
+eligible experts for seed 795 and the fourth and fifth groups
+for seed 796. The two local environments agreed. Below are
+the live batch margins and local digest prefixes for comparison
+with future failure notes. These are measurements on macOS
+arm64, never acceptance constants.
+
+| Seed, row | Candidates | FP32 bias gap | FP16 bias gap | Input | Weight | FP32 bias | FP16 bias |
+| --- | --- | ---: | ---: | --- | --- | --- | --- |
+| 795, 74 | Experts 98, 139 | 9.53674e-6 | 1.31130e-6 | 892ffeb1fe3d | 57ef86d21b8e | 676b8730cb7f | 86df547f2140 |
+| 796, 129 | Groups 1, 3 | 6.19888e-6 | 7.39098e-6 | 9ca766a28be0 | 930620c60ce3 | 89e17c65b625 | 1b2d555ac659 |
+
+Repeat using a single matrix-vector projection and a double
+precision dot. Also multiply elementwise, group the 7,168
+terms into consecutive blocks of sizes 1, 2, 4, 8, 16, 32,
+64, 128, 256, 512, 1,024, 1,792, 3,584 and 7,168, then sum
+within and across blocks in FP32. None reproduced a gap at
+or below 1e-6. The old log lacks the operands, so it cannot
+distinguish a fixture difference from a numerical one.

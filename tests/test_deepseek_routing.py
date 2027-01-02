@@ -1,5 +1,6 @@
 """Published DeepSeek gate dimensions with synthetic weights and activations."""
 
+import hashlib
 import json
 import math
 from copy import deepcopy
@@ -149,14 +150,45 @@ class Rankings(TorchFunctionMode):
 
 def check_live(cfg, gate, x, calls, output) -> Route:
   logits, scales, ids = output
-  groups, chosen, weights = a.check_router(
-    cfg.model_type,
-    SimpleNamespace(config=cfg, gate=gate),
-    x,
-    logits,
-    calls,
-    valid=torch.ones(x.size(0), dtype=torch.bool),
-  )
+  try:
+    groups, chosen, weights = a.check_router(
+      cfg.model_type,
+      SimpleNamespace(config=cfg, gate=gate),
+      x,
+      logits,
+      calls,
+      valid=torch.ones(x.size(0), dtype=torch.bool),
+    )
+  except ValueError as error:
+    # Only the failing path needs to fingerprint the full gate.
+    if str(error).startswith("ambiguous ") and len(calls) == 3:
+      for stage, k, (scores, _) in (
+        ("group", cfg.topk_group, calls[1]),
+        ("expert", cfg.num_experts_per_tok, calls[2]),
+      ):
+        values, indices = scores.sort(-1, descending=True)
+        gaps = values[:, k - 1] - values[:, k]
+        rows = (gaps <= 1e-6).nonzero()
+        if not rows.numel():
+          continue
+        row = int(rows[0, 0])
+        evidence = {
+          "stage": stage,
+          "row": row,
+          "gap": gaps[row].item(),
+          "ids": indices[row, k - 1 : k + 1].tolist(),
+          "scores": values[row, k - 1 : k + 1].tolist(),
+        }
+        for name, tensor in (
+          ("input", x[row]),
+          ("weight", gate.weight),
+          ("bias", gate.e_score_correction_bias),
+        ):
+          data = tensor.detach().contiguous().view(torch.uint8).numpy()
+          evidence[name] = {"dtype": str(tensor.dtype), "sha256": hashlib.sha256(data).hexdigest()}
+        error.add_note(json.dumps(evidence))
+        break
+    raise
   torch.testing.assert_close(ids, chosen, rtol=0, atol=0, msg="slot IDs")
   torch.testing.assert_close(scales, weights, rtol=0, atol=0, msg="slot weights")
   return Route(logits, groups, ids.sort(-1).values)
@@ -941,3 +973,38 @@ def test_full_router_scalar_margins():
   assert changed == pytest.approx(v2_selection((bank @ x)[None])[1]["group"].item(), abs=1e-13)
   with pytest.raises(ValueError, match="160"):
     scalar_v2_group_margin(x, bank[:-1])
+
+
+@pytest.mark.parametrize("boundary", ["group", "expert"])
+def test_full_router_cutoff_evidence(router_config, boundary):
+  x, weight, _ = operands(791)
+  row = torch.zeros_like(x[:1])
+  gate = make_gate(router_config, weight, boundary_bias(boundary, 5e-7))
+
+  def rejected():
+    with Rankings() as trace:
+      output = gate(row)
+    with pytest.raises(ValueError, match="missing MoE topk") as missing:
+      check_live(router_config, gate, row, trace.calls[:-1], output)
+    assert not getattr(missing.value, "__notes__", [])
+    with pytest.raises(ValueError, match=f"ambiguous deepseek_v32.{boundary}") as error:
+      check_live(router_config, gate, row, trace.calls, output)
+    (note,) = error.value.__notes__
+    evidence = json.loads(note)
+    assert evidence["stage"] == boundary and evidence["row"] == 0
+    left, right = evidence["ids"]
+    if boundary == "group":
+      assert (left, right) == (3, 4)
+    else:
+      assert left in (96, 97) and right == 2
+    scores = trace.calls[1 if boundary == "group" else 2][0][0]
+    assert evidence["scores"] == scores[[left, right]].tolist()
+    assert 0 < evidence["gap"] == (scores[left] - scores[right]).item() <= 1e-6
+    assert evidence["input"]["sha256"] == hashlib.sha256(bytes(row.nbytes)).hexdigest()
+    return evidence
+
+  first = rejected()
+  gate.weight[0, 0] += 1
+  second = rejected()
+  assert first.pop("weight")["sha256"] != second.pop("weight")["sha256"]
+  assert first == second

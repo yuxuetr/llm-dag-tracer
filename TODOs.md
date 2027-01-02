@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **6/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9100,6 +9100,6 @@ Report strict rejections separately from complete paths.
 
 ## P889 — Reconcile the affected suites
 
-**Progress** — **0/1 engine tasks complete** (T1140). **P1**
+**Progress** — **1/1 engine tasks complete** (T1140). **P1**
 
-- [ ] **T1140** *(TODO)* T1139. Compare the new Linux results by test ID with T1133, run the affected cases in both macOS builds and record the separate hosted status. Reassess nine-expert FP8 work after the cross-host checks.
+- [x] **T1140** *(DONE)* T1139. Compare the new Linux results by test ID with T1133, run the affected cases in both macOS builds and record the separate hosted status. Reassess nine-expert FP8 work after the cross-host checks. — Both local builds passed 520 tests each and Linux passed 111. Hosted main reported 26 failures before this batch. [T1140](calibration/verification.md#t1140-results).

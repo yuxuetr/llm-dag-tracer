@@ -39319,3 +39319,42 @@ one more than available or the top-k to one above selected
 capacity. Both builds rejected all 18 changes by key.
 Standalone tensor storage establishes geometry only. Ruff
 and Pyright passed.
+
+### T1172 results
+
+Repeat the two [T546 cohorts](#t546-acceptance-plan) with
+the [T636 cache](#t636-results), the [T1163 builds](#t1163-results)
+and the offline [paired headers](../README.md#checkpoint-shape-and-sharing-evidence).
+Use fresh directories. The older local P122 graph directories
+lack the required digest manifests. The initial replay stopped
+at that check. Capture prefill and decode again from the pinned
+configs with `TRACER_AUDIT_GRAPHS` enabled. Both builds passed
+15 of 19 and 54 of 56 accessible releases. The six other
+outcomes and one separate access exclusion match T914 by
+revision, digest, stage and status.
+
+Run [native replay](../README.md#per-release-field-verification)
+against T914 with those captures. Retain the result of
+`verification_matrix.rebuild_native` for subsequent checks.
+In both builds `matrix_report.native_delta` reported 22
+changed releases. Only `graph_sha256` and `operator_inputs`
+differed. All 69 evidence export digests and 5,995 ordered
+cells matched. Halving the expected V3.2 expert count in
+a candidate copy produced exactly one additional field
+change at architecture.num_experts.
+
+Of 138 graph byte streams per build, 116 were identical.
+All 22 differences concern decode. To diagnose them,
+map current meta_loader.py lines to the identical source
+blocks in 8fc718c using `difflib.SequenceMatcher`. In memory
+only, substitute those line numbers immediately following
+`"source_file":"meta_loader.py"`. This alone reproduces all
+22 historical hashes. Do not change the stored graphs,
+manifests or strict drift verdict.
+
+Both matrices retain 5,197 verified of 5,673 applicable,
+322 inapplicable, 414 partial, 56 unknown, three conflicts
+and three mismatches. The first T1167 Python selection
+passed 1,008 tests per build. All 16 archive digests,
+Ruff, Pyright and 93 Rust tests per build passed. This was
+a targeted Python regression run.

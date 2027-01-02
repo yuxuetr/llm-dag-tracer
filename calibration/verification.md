@@ -37970,3 +37970,52 @@ All 12 tests passed in each local build and in the Linux
 probe. The extra FP16 midpoint control within the analytic
 test was added after the Linux run and passed on both local
 builds. Other long warmups and context tests are separate.
+
+### T1131 results
+
+On macOS use both [T1123](#t1123-results) builds and run
+`python tests/check_warnings.py -q tests/test_deepseek_routing.py tests/test_deepseek_experts.py tests/test_indexed_routing.py`.
+The union of disjoint pytest selections matched all 511
+IDs from these files in both builds, with 102 full-router,
+141 expert and 268 indexed passes per build. Ruff checked
+127 files and Pyright reported no errors or warnings.
+The complete collection has 7,675 IDs with generation.
+The rest of that collection and Rust were not rerun locally
+for the test-only changes.
+
+For Linux use the [T1127](#t1127-results) setup. Take the
+27 [T1128](#t1128-results) cases, all 26 warmup and 10 cutoff
+tests, and the other 16 indexed failures in the original
+[Ubuntu log](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53165949369).
+Keep the final result per test ID after replaying both
+forced-prefix cases. The measurements span T1128 to T1130,
+with the initial failures kept for diagnosis.
+
+| Linux CPU selection | Passed | Failed |
+| --- | ---: | ---: |
+| Full-router and expert | 27 | 0 |
+| Warmup, both mixture positions | 12 | 14 |
+| Query 1,113 and controls | 10 | 0 |
+| Remaining original failures | 6 | 10 |
+| Total | 55 | 24 |
+
+Of the 50 previous failures, 28 passed this probe. Two
+additional FP16 cases failed at seed 791, query 1,383. The
+original sampler passed both on the same Linux runtime.
+The matched constructor rejected a gap of 5.96046e-7.
+With rounded gate weights the live decision cleared the
+threshold, but the input-only FP64 comparison rejected
+5.91729e-7. On macOS that input-only gap was 2.07022e-6.
+Both comparisons ranked experts 6, 7, 11 and 9 in order.
+The gate input digests differed despite matching initial
+weights. Check that rejection independently in T1132.
+
+The other 22 are 12 warmup comparisons, four attention
+context swaps or head comparisons and six expert cases.
+Start with query 819 at seed 789, then isolate the first
+changed hidden input before the output projections at
+seeds 789 and 791. Keep the synthetic nine-expert FP8
+extension behind these comparisons. No public matrix
+fields changed. The separate [main CI](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53228413813)
+runs commit `1aec60c` without this branch. Rust passed and
+Python was still running at this check.

@@ -39243,3 +39243,26 @@ hosted run seen during this review still predates T1160.
 A fresh hosted run is needed to evaluate these three IDs
 on that worker. No Linux or full Python suite rerun is
 included in this result.
+
+### T1169 results
+
+Use the two [T1163 environments](#t1163-results) with
+
+```sh
+python tests/check_warnings.py -q tests/test_config.py tests/test_verify.py tests/test_sharded_headers.py \
+  -k 'deepseek_local_expert_alias or null_deepseek_expert_declaration or deepseek_fp8 or router_declarations or deepseek_v32_legacy_expert_source'
+```
+
+At 6722971 nine cases failed. The two official config classes
+both accepted a local-only count of 64. A null local alias
+overwrote a live count, whereas null `num_experts` left the
+count intact. Both builds rejected a null native field even
+when a valid alias was present. Preserve that distinction at
+input. Prefer the native name when equal aliases coexist.
+
+Eleven tests passed per build after the change. In copies of
+the pinned V3, R1 and V3.2 configs replace the native count
+with the local alias, then repeat with the legacy name for
+V3.2 only. Each layout matched its original 116 banks and
+separate predictor exactly. No input was rewritten. The
+three index conflicts remain. Ruff and Pyright passed.

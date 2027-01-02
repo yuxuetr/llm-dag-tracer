@@ -63,6 +63,7 @@ from llm_dag_tracer.repo_probe import (
 )
 from llm_dag_tracer.schema import (
   _FOLDABLE_LAYER_TOKENS,
+  DEEPSEEK_EXPERT_KEYS,
   NON_ROTARY_TEXT_FAMILIES,
   BufferStats,
   LayerFoldingInfo,
@@ -2582,8 +2583,8 @@ def _config_sources(
     "num_experts": _routing_keys(type(cfg), _EXPERT_COUNTS),
     "num_experts_per_tok": _routing_keys(type(cfg), _ROUTING_COUNTS),
   }
-  if cfg.model_type == "deepseek_v32":
-    scoped["num_experts"] += ("num_experts",)
+  if cfg.model_type in DEEPSEEK_EXPERT_KEYS:
+    scoped["num_experts"] = DEEPSEEK_EXPERT_KEYS[cfg.model_type]
   elif cfg.model_type == "distilbert":
     scoped["intermediate_size"] = ("hidden_dim",)
     scoped["activation"] = ("activation",)

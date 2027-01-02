@@ -1173,6 +1173,11 @@ def test_deepseek_fp8_release(tmp_path, repo):
   with pytest.raises(ValueError, match="quantization"):
     verify.stacked_expert_layout(graph, cfg, archive.tensors)
   block[0] = 128
+  for alias in ("num_local_experts", "num_experts") if indexed else ("num_local_experts",):
+    edited = cfg.copy()
+    edited[alias] = edited.pop("n_routed_experts")
+    assert verify.stacked_expert_layout(graph, edited, archive.tensors) == dict(result, mtp=mtp)
+    assert "n_routed_experts" not in edited
   if indexed:
     # Keep the same total number of experts, but exchange two adjacent layers.
     schedule = model.config.mlp_layer_types.copy()

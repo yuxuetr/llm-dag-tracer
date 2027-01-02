@@ -2536,6 +2536,16 @@ def test_router_declarations_are_local_to_the_selected_class(pair):
   assert rows["num_experts_per_tok"]["source"] is None
 
 
+@pytest.mark.parametrize("family", ["deepseek_v3", "deepseek_v32"])
+def test_null_deepseek_expert_declaration(pair, family):
+  _, doc = pair
+  raw = {"model_type": family, "n_routed_experts": 64, "num_local_experts": 64}
+  assert fields((raw, doc))["num_experts"]["source"] == "/n_routed_experts"
+  for key in ("num_local_experts", "n_routed_experts"):
+    with pytest.raises(ValueError, match=key):
+      fields(({**raw, key: None}, doc))
+
+
 def test_sparse_and_hybrid_mutations(pair):
   config, doc = pair
   config["model_type"] = "qwen3_moe"
@@ -3163,6 +3173,18 @@ def test_deepseek_fp8_scope(pair, family):
   result = check(tensors)
   assert result["status"] == "matched_inventory" and result["unique_params"] == unique
   assert check(tensors, changes={"num_local_experts": 4}) == result
+  count = cfg.pop("n_routed_experts")
+  assert check(tensors, changes={"num_local_experts": count}) == result
+  if indexed:
+    assert check(tensors, changes={"num_experts": count}) == result
+    with pytest.raises(ValueError, match="num_experts"):
+      check(tensors, changes={"num_local_experts": count, "num_experts": 2})
+  else:
+    with pytest.raises(ValueError, match="n_routed_experts"):
+      check(tensors, changes={"num_experts": count})
+  with pytest.raises(ValueError, match="n_routed_experts"):
+    check(tensors, changes={"num_experts": None})
+  cfg["n_routed_experts"] = count
   if indexed:
     from llm_dag_tracer.deepseek_fp8 import verify_storage
 

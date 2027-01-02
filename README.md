@@ -730,8 +730,12 @@ and predictor scale counts and cross-shard pairs in `storage_delta.fp8`.
 The matrix reader also checks each dtype's byte count separately.
 The scale format declaration and the header's stored dtype are distinct.
 The [FP8 layout check](calibration/verification.md#t1164-results)
-requires the local expert count to agree with the routed count.
-For V3.2 it also checks the legacy `num_experts` input and each
+accepts `n_routed_experts` or `num_local_experts` on V3 and V3.2.
+V3.2 also accepts a legacy `num_experts` count. All supplied counts
+must agree. A null legacy input is ignored, while a null live alias
+is invalid. The [source check](calibration/verification.md#t1169-results)
+retains the original key and prefers the native name when both agree.
+For V3.2 the inventory also checks each
 explicit `mlp_layer_types` entry against the stored dense prefix
 and sparse suffix. The appended predictor is counted separately.
 

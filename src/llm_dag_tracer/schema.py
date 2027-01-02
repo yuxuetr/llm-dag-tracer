@@ -320,6 +320,13 @@ def check_generation_count(family: str | None, value: Any, prefix: str = "") -> 
     raise ValueError(f"Invalid {prefix}num_logits_to_keep={value!r}")
 
 
+# Raw names in provenance order. Only V3.2 consumes num_experts during construction.
+DEEPSEEK_EXPERT_KEYS = {
+  "deepseek_v3": ("n_routed_experts", "num_local_experts"),
+  "deepseek_v32": ("n_routed_experts", "num_local_experts", "num_experts"),
+}
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -348,6 +355,11 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
+  if family in DEEPSEEK_EXPERT_KEYS:
+    # The live attribute alias can erase an otherwise valid routed count.
+    for key in ("n_routed_experts", "num_local_experts"):
+      if key in data and data[key] is None:
+        raise ValueError(f"Invalid {prefix}{key}=None")
   if family == "falcon":
     check_falcon_layout(data, prefix)
   if family == "recurrent_gemma":

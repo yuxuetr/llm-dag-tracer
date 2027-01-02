@@ -19,6 +19,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING, AutoConf
 
 from llm_dag_tracer import arithmetic, deepseek_fp8, indexed_attention
 from llm_dag_tracer.schema import (
+  DEEPSEEK_EXPERT_KEYS,
   NON_ROTARY_TEXT_FAMILIES,
   ROTARY_ARRAYS,
   ROTARY_NUMBERS,
@@ -236,9 +237,8 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
       keys = (key, *aliases)
       official = {cls.attribute_map.get(k, k) for k in keys if k in native}
       declarations[field] = (unit, *(k for k in keys if cls.attribute_map.get(k, k) in official))
-  if cls.model_type == "deepseek_v32":
-    # Unlike V3, V3.2 also reads this legacy keyword in __post_init__.
-    declarations["num_experts"] += ("num_experts",)
+  if cls.model_type in DEEPSEEK_EXPERT_KEYS:
+    declarations["num_experts"] = ("experts", *DEEPSEEK_EXPERT_KEYS[cls.model_type])
   elif cls.model_type == "distilbert":
     declarations["intermediate_size"] = ("channels", "hidden_dim")
     declarations["activation"] = ("function", "activation")
@@ -5992,7 +5992,7 @@ def stacked_expert_layout(graph: GraphIR, config: dict, tensors: dict) -> dict:
       config,
       decoder,
       deepseek_fp8.TASKS[family],
-      "n_routed_experts",
+      deepseek_fp8.expert_count_key(config),
       config["first_k_dense_replace"],
     )
     return {**layout, **storage}

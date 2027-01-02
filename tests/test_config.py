@@ -1298,6 +1298,22 @@ def test_routing_aliases_checked_before_normalization(family, first, second, tmp
   assert getattr(load_config(data)[0], first) == 8
 
 
+@pytest.mark.parametrize("family", ["deepseek_v3", "deepseek_v32"])
+def test_deepseek_local_expert_alias(family):
+  raw = {"model_type": family, "num_local_experts": 64}
+  assert tf.CONFIG_MAPPING[family].from_dict(raw).n_routed_experts == 64
+  assert (
+    prepare_meta_model(raw).metadata.config_sources["num_experts"] == "declared:num_local_experts"
+  )
+  both = dict(raw, n_routed_experts=64)
+  assert (
+    prepare_meta_model(both).metadata.config_sources["num_experts"] == "declared:n_routed_experts"
+  )
+  for key in ("num_local_experts", "n_routed_experts"):
+    with pytest.raises(ValueError, match=key):
+      load_config_json(json.dumps({**both, key: None}))
+
+
 def test_deepseek_v32_legacy_expert_source():
   raw = {"model_type": "deepseek_v32", "num_experts": 64}
   prep = prepare_meta_model(raw)

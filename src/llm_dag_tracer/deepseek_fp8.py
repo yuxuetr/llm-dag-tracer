@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from llm_dag_tracer.schema import normalize_safetensors_dtype, tensor_bytes, tensor_numel
+from llm_dag_tracer.schema import (
+  DEEPSEEK_EXPERT_KEYS,
+  normalize_safetensors_dtype,
+  tensor_bytes,
+  tensor_numel,
+)
 
 TASKS = {"deepseek_v3": "DeepseekV3ForCausalLM", "deepseek_v32": "DeepseekV32ForCausalLM"}
+
+
+def expert_count_key(cfg: dict) -> str:
+  keys = DEEPSEEK_EXPERT_KEYS[cfg["model_type"]]
+  return next((k for k in keys if k in cfg and (k != "num_experts" or cfg[k] is not None)), keys[0])
 
 
 def verify_storage(cfg: dict, tensors: dict) -> dict:
@@ -48,7 +58,8 @@ def verify_storage(cfg: dict, tensors: dict) -> dict:
     dimension("qk_nope_head_dim"),
     dimension("v_head_dim"),
   )
-  experts, width = dimension("n_routed_experts"), dimension("moe_intermediate_size")
+  count_key = expert_count_key(cfg)
+  experts, width = dimension(count_key), dimension("moe_intermediate_size")
   shared = dimension("n_shared_experts") * width
   if (
     dense >= depth
@@ -61,10 +72,10 @@ def verify_storage(cfg: dict, tensors: dict) -> dict:
 
   # Raw inventories can arrive without passing through the config loader.
   if "num_local_experts" in cfg and dimension("num_local_experts") != experts:
-    raise ValueError("DeepSeek FP8 num_local_experts conflicts with n_routed_experts")
+    raise ValueError(f"DeepSeek FP8 num_local_experts conflicts with {count_key}")
   if indexed:
     if cfg.get("num_experts") is not None and dimension("num_experts") != experts:
-      raise ValueError("DeepSeek FP8 num_experts conflicts with n_routed_experts")
+      raise ValueError(f"DeepSeek FP8 num_experts conflicts with {count_key}")
     # V3.2 dispatches by the explicit schedule when present. The supported
     # release layout has a dense prefix and a separately appended predictor.
     schedule = cfg.get("mlp_layer_types")

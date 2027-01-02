@@ -3080,6 +3080,31 @@ def expert_midpoint_step(model, cache, products=None):
   return native, source, swap
 
 
+def check_expert_consumer(model, hidden, query, states):
+  # Distinct residuals can round to the same query. Replay each consumer.
+  layer = model.model.layers[1]
+  x = layer.input_layernorm(hidden)
+  attn = layer.self_attn
+  latent = attn.q_a_layernorm(attn.q_a_proj(x))
+  if query.dtype != latent.dtype or not torch.equal(query, latent):
+    raise a.NumericalConflict("expert residual to query")
+  angle = model.model.rotary_emb.inv_freq * 163839
+  c, s = angle.cos().to(x), angle.sin().to(x)
+  kv, rope = attn.kv_a_proj_with_mqa(x).split([attn.kv_lora_rank, 64], -1)
+  even, odd = rope[..., ::2], rope[..., 1::2]
+  # The indexer uses split halves, while MLA reads interleaved pairs.
+  key = attn.indexer.k_norm(attn.indexer.wk(x))
+  left, right, rest = key.split([32, 32, 64], -1)
+  expected = {
+    "kv_latent_1": attn.kv_a_layernorm(kv).unsqueeze(1),
+    "k_rope_1": torch.cat((even * c - odd * s, odd * c + even * s), -1).unsqueeze(1),
+    "indexer_1": torch.cat((left * c - right * s, right * c + left * s, rest), -1),
+  }
+  for name, target in expected.items():
+    if states[name].dtype != target.dtype or not torch.equal(states[name][..., -1:, :], target):
+      raise a.NumericalConflict(f"expert residual to {name}")
+
+
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
 @torch.no_grad()
 def test_joint_expert_channels(pinned_yarn):
@@ -3092,9 +3117,25 @@ def test_joint_expert_channels(pinned_yarn):
     46,
   ]
   assert (native.route["moe_0"] != base.route["moe_0"]).nonzero().tolist() == [[0, 0, 46]]
-  assert not torch.equal(source[1]["query"], original[1]["query"])
+  residual = control.calls["add"][1][0]
+  for run, reads in ((native, source), (base, original)):
+    check = partial(check_expert_consumer, model, residual + run.route["moe_0"])
+    query = reads[1]["residual"]
+    check(query, run.states)
+    with pytest.raises(a.NumericalConflict, match="query"):
+      check(query.roll(1, -1), run.states)
+    for name in ("kv_latent_1", "k_rope_1", "indexer_1"):
+      stale = run.states[name].clone()
+      stale[..., -1, 0] += 1
+      with pytest.raises(a.NumericalConflict, match=name):
+        check(query, {**run.states, name: stale})
   assert not torch.equal(native.logits, base.logits)
-  check_forced_states(native.states, base.states, 2048)
+  assert len(native.states) == len(base.states) == 6
+  for name, before in native.states.items():
+    after = base.states[name]
+    if name.endswith("_1"):
+      before, after = before[..., :-1, :], after[..., :-1, :]
+    torch.testing.assert_close(before, after, rtol=0, atol=0)
   for channel in (9, 34, 46):
     edit = RoutedChannel(base.route, native.route, channel)
     run, calls, mixture = channel_export(model, cache, swap, edit)

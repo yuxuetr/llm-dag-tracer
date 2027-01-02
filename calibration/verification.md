@@ -39007,3 +39007,26 @@ do not identify which product or bound failed. Retain
 the native replays and collect precise numerical diagnostics.
 For the expert case check the sum with the residual before
 expecting a difference downstream.
+
+### T1160 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert`.
+Both macOS builds passed nine cases. On the locked build
+subtract two from the positive FP16 bit pattern of channel
+46 of the residual entering the second add in
+`test_joint_expert_channels`. Add each of the two actual
+MoE results separately. This gave 0.0006284713745117188
+and 0.0006303787231445312. The normalized hidden vectors
+differed at one coordinate. The low-rank queries and the
+expanded query projections were identical. This control
+does not identify the residual on the hosted worker.
+
+On each live path replay the residual through the second
+input normalization and low-rank query, KV and indexer
+projections. Check the two different rotary conventions
+at position 163,839 and the three state writes at slot
+2,048. Keep the old slots and the first layer identical.
+Reject a rolled query or a single changed value in any
+new state. The three routed differences, the single MoE
+difference, different logits and exact channel replays
+remain required.

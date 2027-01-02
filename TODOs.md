@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P898–P900](#p898p900-design-and-acceptance) — **1/3 tasks complete** (T1149–T1151).
+[P898–P900](#p898p900-design-and-acceptance) — **2/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
@@ -9208,9 +9208,9 @@ reduction. Keep hosted conclusions tied to the pushed SHA.
 
 ## P899 — Verify repeated expert destinations
 
-**Progress** — **0/1 engine tasks complete** (T1150). **P1**
+**Progress** — **1/1 engine tasks complete** (T1150). **P1**
 
-- [ ] **T1150** *(TODO)* T1149. Run paired and single calls on the reconstructed bank in each mode. Check seven or eight repeated IDs, live products and destination order. Swap one repeated expert's inputs to the reduction across tokens and reject the mismatch.
+- [x] **T1150** *(DONE)* T1149. Run paired and single calls on the reconstructed bank in each mode. Check seven or eight repeated IDs, live products and destination order. Swap one repeated expert's inputs to the reduction across tokens and reject the mismatch. — undefined [T1150](calibration/verification.md#t1150-results).
 
 ## P900 — Compare the hosted run by test ID
 

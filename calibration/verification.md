@@ -38360,3 +38360,33 @@ change stored logits. Recheck these before expanding the
 FP8 intervention to nine experts. The current synthetic
 results leave the [public field totals](#t1123-results)
 unchanged.
+
+### T1141 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_warmup`.
+The third set of observations at [T1140](#t1140-results)
+supersedes the two-list acceptance rule in [T1135](#t1135-results).
+Build the expected changed positions from independently
+normalized residuals, FP64 elementwise products and the
+full-prefix reference. Require exact live IDs everywhere.
+Use all historical and newly predicted changed positions
+as extra scalar dot-product probes. Rotating the IDs at a
+changed position preserves its membership in the change
+list but fails the exact ID comparison.
+
+Recompute the independent input-only and joint projections.
+Compare the set-based overlap, cancellation and joint-only
+counts with boolean masks over every eligible row. The
+weight-only sets and both BF16 exclusions remain fixed.
+Do not use any host identifier to select expectations.
+
+Only seed 789 whole FP16 at query 1,274 and seed 790
+parameters FP16 at 1,862 gained new rejection checks.
+Require the original exception stage and offset, exact
+input count, all 12 corrected scores against scalar arithmetic,
+ordered boundary pair and positive gap no larger than 1e-6.
+The two synthetic rows reject reversed IDs and clear gaps.
+Neither rejected path is complete. Both local CPUs evaluated
+the real requests without these two hosted rejections.
+Both macOS builds passed 27 tests each. See T1144 for
+the separate Linux reruns.

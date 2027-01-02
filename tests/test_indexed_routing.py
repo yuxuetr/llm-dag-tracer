@@ -1539,33 +1539,12 @@ def gate_effects(weights, gate, original, terms, excluded, live, assignments):
   return effects
 
 
-# T1046. Per role, freeze the input-only and weight-only differences,
-# followed by the counts for overlap, cancellation and joint-only changes.
-GATE_EFFECTS = {
-  (790, torch.bfloat16): {
-    "group_ids": ([212, 929, 1090, 1152, 1862, 2017], [1862], (1, 1, 1)),
-    "expert_ids": (
-      [197, 212, 273, 306, 371, 698, 929, 1080, 1090, 1115, 1152, 1764, 1862, 2017],
-      [1764, 1773, 1862],
-      (2, 1, 4),
-    ),
-  },
-  (790, torch.float16): {
-    "group_ids": ([1361], [1361], (1, 0, 0)),
-    "expert_ids": ([1361], [1361], (1, 0, 0)),
-  },
-  (791, torch.bfloat16): {
-    "group_ids": ([90, 780, 962, 1620], [323], (0, 1, 1)),
-    "expert_ids": (
-      [90, 780, 962, 1179, 1229, 1383, 1620, 1756],
-      [42, 215, 323, 1383, 1440, 1756],
-      (2, 4, 3),
-    ),
-  },
-  (791, torch.float16): {
-    "group_ids": ([], [], (0, 0, 0)),
-    "expert_ids": ([1383, 1756], [1383, 1756], (2, 0, 0)),
-  },
+# Weight-only changes from T1046 do not depend on the live hidden states.
+WEIGHT_CHANGES = {
+  (790, torch.bfloat16): ([1862], [1764, 1773, 1862]),
+  (790, torch.float16): ([1361], [1361]),
+  (791, torch.bfloat16): ([323], [42, 215, 323, 1383, 1440, 1756]),
+  (791, torch.float16): ([], [1383, 1756]),
 }
 
 
@@ -3662,21 +3641,6 @@ def test_joint_cutoff_rotary(pinned_yarn, step):
     torch.testing.assert_close(swapped.logits, target.logits, atol=0, rtol=0)
 
 
-# Symmetric differences from the original T1040 position lists. A replay must
-# reproduce one entire pair of lists, including the independently ranked IDs.
-WARMUP_DELTAS = {
-  (789, torch.bfloat16, "whole"): ([], [1257]),
-  (789, torch.float16, "whole"): ([], [1274]),
-  (790, torch.bfloat16, "constructor"): ([], [698]),
-  (790, torch.bfloat16, "parameters"): ([], [1281]),
-  (790, torch.bfloat16, "whole"): ([], [1761]),
-  (790, torch.float16, "constructor"): ([1361], [1361, 2014]),
-  (791, torch.bfloat16, "constructor"): ([230, 780], [230, 780, 854, 1665]),
-  (791, torch.bfloat16, "parameters"): ([780], [215, 780, 854]),
-  (791, torch.bfloat16, "whole"): ([780], [780]),
-}
-
-
 def replay_gate(residuals, weight, bias, eps, inputs):
   """Rebuild unit-gain RMSNorm and rank all 12 experts without live top-k or masks."""
   if not inputs or len(inputs) != len(residuals):
@@ -3692,14 +3656,49 @@ def replay_gate(residuals, weight, bias, eps, inputs):
       query = i * 64 + int((row != observed).nonzero()[0, 1])
       raise a.NumericalConflict(f"gate input at query {query}")
     rows.append(row)
-  x = torch.cat(rows, dim=1).double()
-  logits = (x.unsqueeze(-2) * weight.double()).sum(-1)
+  return projected_ids(torch.cat(rows, dim=1), weight, bias)
+
+
+def projected_ids(x, weight, bias):
+  logits = (x.double().unsqueeze(-2) * weight.double()).sum(-1)
   choice = 1 / (1 + (-logits).exp()) + bias.double()
   groups = choice.unflatten(-1, (4, 3))
   winners = a.ranked(groups.sum(-1) - groups.amin(-1), 2, "replayed group")
   pool = (winners.unsqueeze(-1) * 3 + torch.arange(3)).flatten(-2)
   leaders = a.ranked(choice.gather(-1, pool), 3, "replayed expert")
   return winners.sort(-1).values, pool.gather(-1, leaders).sort(-1).values
+
+
+def scalar_choice(row, weight, bias):
+  values = row.tolist()
+  return (
+    torch.tensor(
+      [1 / (1 + math.exp(-math.sumprod(values, w))) for w in weight.tolist()], dtype=torch.float64
+    )
+    + bias.double()
+  )
+
+
+def check_rejected_gate(chunk, weight, bias, query, role, pair):
+  if chunk.shape != (1, 64, 48) or chunk.dtype != torch.float16:
+    raise ValueError(f"missing FP16 chunk for query {query}")
+  row = query % 64
+  choice = (chunk[0].float() @ weight.float().T).sigmoid()[row] + bias
+  scalar = scalar_choice(chunk[0, row], weight, bias)
+  torch.testing.assert_close(choice.double(), scalar, rtol=0, atol=1e-7)
+  groups = choice.view(4, 3).sort(-1).values[:, -2:].sum(-1)
+  if role == "group":
+    scores, ids = groups.sort(descending=True)
+    k = 2
+  else:
+    winners = a.ranked(groups, 2, f"query {query} group")
+    pool = (winners[:, None] * 3 + torch.arange(3)).flatten()
+    scores, slots = choice[pool].sort(descending=True)
+    ids, k = pool[slots], 3
+  if ids[k - 1 : k + 1].tolist() != pair:
+    raise a.NumericalConflict(f"query {query}: wrong {role} pair")
+  if not 0 < scores[k - 1] - scores[k] <= 1e-6:
+    raise a.NumericalConflict(f"query {query}: unconfirmed {role} gap")
 
 
 def test_joint_warmup_reconstruction():
@@ -3962,6 +3961,24 @@ def test_joint_warmup_native_1383(pinned_yarn, policy, monkeypatch):
   check_warmup(model, weights, grid, 791, torch.float16, policy, [], [1383, 1756])
 
 
+@pytest.mark.parametrize("query,role,pair", [(1274, "expert", [9, 11]), (1862, "group", [1, 3])])
+def test_joint_warmup_hosted_cutoff(query, role, pair):
+  x = torch.zeros(1, 64, 48, dtype=torch.float16)
+  w = torch.zeros(12, 48)
+  bias = torch.zeros(12)
+  if role == "expert":
+    bias[3], bias[4], bias[9], bias[11] = 0.04, 0.03, 0.01, 0.0099995
+  else:
+    bias[0], bias[3], bias[9] = 0.04, 0.01, 0.0099995
+  check = partial(check_rejected_gate, x, w, bias, query, role)
+  check(pair)
+  with pytest.raises(a.NumericalConflict, match="pair"):
+    check(pair[::-1])
+  bias[11 if role == "expert" else 9] -= 1e-5
+  with pytest.raises(a.NumericalConflict, match="gap"):
+    check(pair)
+
+
 def test_joint_warmup_819_margin():
   chunk = torch.zeros(1, 64, 48, dtype=torch.float16)
   weight = torch.zeros(12, 48)
@@ -4015,6 +4032,31 @@ def ambiguous_expert(chunk, weight, bias, query, expected):
   return gap <= 1e-6
 
 
+def compare_warmup(terms, chunks, projected, gate, live, probes):
+  changes = []
+  for role, target in zip(("group_ids", "expert_ids"), projected, strict=True):
+    changed = (terms[role][:, :2047] != target).any(-1)[0].nonzero().flatten().tolist()
+    changes.append(changed)
+    probes.update(changed)
+  assignments = warmup_assignments(terms, changes[0], changes[1], chunks, layer=1)
+  for role, target in zip(("group_ids", "expert_ids"), projected, strict=True):
+    if not torch.equal(target, assignments[role]):
+      query = int((target != assignments[role]).nonzero()[0, 1])
+      raise a.NumericalConflict(f"replayed {role} at query {query}")
+
+  # The original T1040 positions are additional scalar probes. They cannot
+  # predict which inputs will change on a different reduction backend.
+  for query in sorted(probes):
+    row = scalar_choice(live[0, query], gate.weight, gate.e_score_correction_bias)
+    strength = row.view(4, 3).sort(-1).values[:, -2:].sum(-1)
+    selected = a.ranked(strength, 2, "scalar group")
+    pool = (selected[:, None] * 3 + torch.arange(3)).flatten()
+    picked = pool[a.ranked(row[pool], 3, "scalar expert")]
+    assert torch.equal(selected.sort().values, projected[0][0, query])
+    assert torch.equal(picked.sort().values, projected[1][0, query])
+  return assignments
+
+
 def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, paired=False):
   chunks = []
   observe = partial(observe_warmup, model, chunks, 1)
@@ -4039,6 +4081,15 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
         and str(error) == "ambiguous warm.1408.expert cutoff at [39]"
       ):
         assert len(chunks) == 21 and len(inputs) == 22
+      elif dtype == torch.float16 and (seed, policy) in ((789, "whole"), (790, "parameters")):
+        query, role, pair = (1274, "expert", [9, 11]) if seed == 789 else (1862, "group", [1, 3])
+        index, slot = divmod(query, 64)
+        if str(error) != f"ambiguous warm.{64 * (index + 1)}.{role} cutoff at [{slot}]":
+          raise
+        assert len(chunks) == index and len(inputs) == index + 1
+        check_rejected_gate(
+          inputs[index], gate.weight, gate.e_score_correction_bias, query, role, pair
+        )
       else:
         raise
       history = None
@@ -4066,25 +4117,21 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
   projected = replay_gate(
     residuals, gate.weight, gate.e_score_correction_bias, norm.variance_epsilon, inputs
   )
-  changes = []
-  for role, target, positions in zip(
-    ("group_ids", "expert_ids"), projected, (groups, experts), strict=True
-  ):
-    actual = torch.cat([chunk[role + "_1"] for chunk in chunks], dim=1)
-    if not torch.equal(target, actual):
-      query = int((target != actual).nonzero()[0, 1])
-      raise a.NumericalConflict(f"replayed {role} at query {query}")
-    changed = (terms[role][:, :2047] != target).any(-1)[0].nonzero().flatten().tolist()
-    changes.append(sorted(set(positions) ^ set(changed)))
-  alternate = tuple(changes) == WARMUP_DELTAS.get((seed, dtype, policy))
-  if alternate:
-    groups = sorted(set(groups) ^ set(changes[0]))
-    experts = sorted(set(experts) ^ set(changes[1]))
-  assignments = warmup_assignments(terms, groups, experts, chunks, layer=1)
+  live = torch.cat(inputs, dim=1)
+  assignments = compare_warmup(terms, chunks, projected, gate, live, set(groups) | set(experts))
+  if seed == 789 and policy == "whole" and dtype == torch.bfloat16:
+    # Keep the same changed positions while corrupting the expert IDs.
+    query = int((terms["expert_ids"][:, :2047] != projected[1]).nonzero()[0, 1])
+    index, slot = divmod(query, 64)
+    modified = chunks.copy()
+    modified[index] = chunks[index].copy()
+    ids = chunks[index]["expert_ids_1"].clone()
+    ids[0, slot] = ids[0, slot].roll(1)
+    modified[index]["expert_ids_1"] = ids
+    with pytest.raises(a.NumericalConflict, match=f"replayed expert_ids at query {query}"):
+      compare_warmup(terms, modified, projected, gate, live, set())
 
   if policy == "parameters" and seed in (790, 791):
-    assert len(inputs) == 32
-    live = torch.cat(inputs, dim=1)
     excluded = (698, 1443) if seed == 790 and dtype == torch.bfloat16 else ()
     check = partial(gate_effects, weights, gate, reference_input, terms, excluded)
     if paired and ambiguous_expert(
@@ -4094,25 +4141,23 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
         check(live, assignments)
       return
     effects = check(live, assignments)
-    expected = GATE_EFFECTS[seed, dtype]
-    # The input-only projection uses the constructor precision. Recheck
-    # it independently even if both joint projections have the same IDs.
-    if seed == 790 and dtype == torch.float16:
-      alternate = effects["group_ids"][0] == []
-    if alternate:
-      deltas = WARMUP_DELTAS[seed, dtype, "constructor"]
-      counts = {
-        (790, torch.float16): ((0, 0, 0), (0, 1, 0)),
-        (790, torch.bfloat16): ((1, 1, 1), (2, 1, 5)),
-        (791, torch.bfloat16): ((0, 1, 0), (2, 6, 2)),
-      }[seed, dtype]
-      expected = {
-        role: (sorted(set(rows) ^ set(delta)), rounded, count)
-        for (role, (rows, rounded, _)), delta, count in zip(
-          expected.items(), deltas, counts, strict=True
-        )
-      }
-    assert effects == expected
+    inputs_only = projected_ids(live, source.weight, source.e_score_correction_bias)
+    for role, raw, both, rounded in zip(
+      ("group_ids", "expert_ids"), inputs_only, projected, WEIGHT_CHANGES[seed, dtype], strict=True
+    ):
+      target = terms[role][0, :2047]
+      left = (raw[0] != target).any(-1)
+      right = torch.zeros_like(left)
+      right[rounded] = True
+      joint = (both[0] != target).any(-1)
+      valid = torch.ones_like(left)
+      valid[list(excluded)] = False
+      counts = (
+        int((left & right).sum()),
+        int(((left | right) & ~joint & valid).sum()),
+        int((joint & ~(left | right) & valid).sum()),
+      )
+      assert effects[role] == (left.nonzero().flatten().tolist(), rounded, counts)
     if seed == 790 and dtype == torch.float16:
       for damaged in (live[:, :-1], live.float(), torch.full_like(live, torch.nan)):
         with pytest.raises(ValueError, match="gate input"):

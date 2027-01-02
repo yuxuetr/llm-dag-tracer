@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P876–P880](#p876p880-design-and-acceptance) — **2/5 tasks complete** (T1127–T1131).
+[P876–P880](#p876p880-design-and-acceptance) — **3/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
@@ -8998,9 +8998,9 @@ production dependencies or public schema changes.
 
 ## P878 — Locate the first warmup disagreement
 
-**Progress** — **0/1 engine tasks complete** (T1129). **P0**
+**Progress** — **1/1 engine tasks complete** (T1129). **P0**
 
-- [ ] **T1129** *(TODO)* T1128. Identify the first divergent layer, global query, competing IDs and margin across 64-token chunks, including strict ambiguities and a short last chunk. Reject missing and corrupted observations.
+- [x] **T1129** *(DONE)* T1128. Identify the first divergent layer, global query, competing IDs and margin across 64-token chunks, including strict ambiguities and a short last chunk. Reject missing and corrupted observations. — Each macOS build passed 26 checks. Matched inputs cleared the two isolated Linux cases. Other host differences remain under review. [T1129](calibration/verification.md#t1129-results).
 
 ## P879 — Recheck downstream effects on matched operands
 

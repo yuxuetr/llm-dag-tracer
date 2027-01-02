@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P917–P926](#p917p926-design-and-acceptance) — **0/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9382,3 +9383,88 @@ bounds. The remote run at a84d2b2 predates T1160–T1162.
 **Progress** — **1/1 engine tasks complete** (T1167). **P1**
 
 - [x] **T1167** *(DONE)* T1166. Rerun the affected configuration, FP8, expert and T1162 routing checks on the locked and source builds. Verify the pinned V3, R1 and V3.2 inventories and record which hosted IDs still need a fresh run. — Both builds passed 1,191 Python and 93 Rust tests. All 138 routing fields reproduced. Three IDs remain unconfirmed on the hosted worker. [T1167](calibration/verification.md#t1167-results).
+
+## P917–P926 design and acceptance
+
+At 6722971 the locked and source builds both accept a V3.2
+legacy expert count that fails the raw FP8 inventory. A null
+local alias erases a live count. An impossible seven-way
+split of 256 experts survives the raw comparison. Swapping
+blocks 2 and 3 keeps all 671,877,929,216 parameters and the
+same attention schedule. The full model's representative
+indices differ at exactly those two positions.
+
+Use existing raw fields, full meta modules and evidence
+pointers. Check a folded partition only where the report
+establishes it. An unfolded stack alone cannot prove which
+blocks have experts. Keep unsupported layouts and missing
+evidence explicit. Preserve strict numerical bounds and
+avoid protocol changes. Start the hosted comparison first.
+T1169–T1177 can proceed independently while it runs.
+
+The T914 matrix has 476 open native cells, 450 about
+compute. Of 69 native passes, 57 have only compute gaps
+and 43 have six partial claims each. Reproduce both builds
+before attributing changes. A product subtotal, header or
+synthetic run cannot establish a complete kernel cost or
+released weight values.
+
+## P917 — Recheck the hosted numerical cases
+
+**Progress** — **0/1 engine tasks complete** (T1168). **P0**
+
+- [ ] **T1168** *(TODO)* T1167. Check the new main CI SHA, Python and Rust results against the three failing IDs at a84d2b2. Reconstruct residual failures from recorded inputs when available. Keep passing, perturbed and missing evidence controls.
+
+## P918 — Align DeepSeek expert declarations
+
+**Progress** — **0/1 engine tasks complete** (T1169). **P0**
+
+- [ ] **T1169** *(TODO)* T1167. Check legacy-only and local-only declarations through model loading, raw comparisons, physical headers and stacked banks. Reject destructive nulls and conflicts, preserve the V3 legacy exception and retain raw provenance.
+
+## P919 — Verify folded MoE ownership without headers
+
+**Progress** — **0/1 engine tasks complete** (T1170). **P0**
+
+- [ ] **T1170** *(TODO)* T1169. Compare V3.2 MLP positions to the reported partition and original full modules in ordinary verification. Detect a count-preserving swap. Exercise valid non-prefix, unfolded and missing evidence cases without inferring MLP type from attention.
+
+## P920 — Enforce routing capacity
+
+**Progress** — **0/1 engine tasks complete** (T1171). **P0**
+
+- [ ] **T1171** *(TODO)* T1170. Reuse the effective group constraints for available DeepSeek V3 and V3.2 routing inputs. Check malformed groups, minimum group size, selected capacity, dense-only and missing inputs. Preserve independent storage and V2 behavior.
+
+## P921 — Reconcile public fields
+
+**Progress** — **0/1 engine tasks complete** (T1172). **P1**
+
+- [ ] **T1172** *(TODO)* T1171. Replay all 69 native cases against T914 on both builds. Compare by revision, component, field and profile. Account for any changed cells and test a changed reference.
+
+## P922 — Identify the remaining arithmetic evidence
+
+**Progress** — **0/1 engine tasks complete** (T1173). **P1**
+
+- [ ] **T1173** *(TODO)* T1172. Reconcile the 414 partial claims by mode and operator coverage. Distinguish independently reproduced products, explicit scalar work, conditional bounds and omitted costs.
+
+## P923 — Audit opaque operators
+
+**Progress** — **0/1 engine tasks complete** (T1174). **P1**
+
+- [ ] **T1174** *(TODO)* T1173. Check the 36 opaque profiles by operator, input shape, selection count and layer expansion. Test missing or altered evidence. Keep kernel arithmetic unknown where only logical work is visible.
+
+## P924 — Qualify the closest native releases
+
+**Progress** — **0/1 engine tasks complete** (T1175). **P1**
+
+- [ ] **T1175** *(TODO)* T1174. Isolate the 43 six-gap releases by identity. Check both modes against the independently measured subtotals and document residual blockers on a dense decoder. Reject missing profiles and unsupported completeness claims.
+
+## P925 — Reproduce the six disputed fields
+
+**Progress** — **0/1 engine tasks complete** (T1176). **P1**
+
+- [ ] **T1176** *(TODO)* T1172. Compare RWKV batch-one and batched decode, SmolLM declared and stored types, and the three DeepSeek index totals versus tensor spans. Preserve the observed verdicts unless the source evidence changes.
+
+## P926 — Reassess non-native coverage
+
+**Progress** — **0/1 engine tasks complete** (T1177). **P2**
+
+- [ ] **T1177** *(TODO)* T1172. Recheck the six accessible releases without a native pass against local mappings, pinned artifacts and alternative checks. Record the smallest missing evidence per release, separating the access-gated entry and synthetic controls.

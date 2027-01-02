@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P912–P916](#p912p916-design-and-acceptance) — **0/5 tasks complete** (T1163–T1167).
+[P912–P916](#p912p916-design-and-acceptance) — **1/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
@@ -9355,9 +9355,9 @@ bounds. The remote run at a84d2b2 predates T1160–T1162.
 
 ## P912 — Resolve V3.2 expert count declarations
 
-**Progress** — **0/1 engine tasks complete** (T1163). **P0**
+**Progress** — **1/1 engine tasks complete** (T1163). **P0**
 
-- [ ] **T1163** *(TODO)* T1162. Check all three V3.2 count names before normalization and attribute a legacy-only count to its input. Test equal, conflicting, invalid and missing values. Keep V3 and the effective router independent of stale extras.
+- [x] **T1163** *(DONE)* T1162. Check all three V3.2 count names before normalization and attribute a legacy-only count to its input. Test equal, conflicting, invalid and missing values. Keep V3 and the effective router independent of stale extras. — Both builds passed 370 config and folding tests plus two declaration checks. V3.2 now rejects both alias conflicts and preserves the input source. [T1163](calibration/verification.md#t1163-results).
 
 ## P913 — Bind the FP8 inventory to decoder ownership
 

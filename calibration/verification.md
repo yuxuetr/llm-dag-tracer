@@ -38543,3 +38543,30 @@ sum plus the FP64 shared projection using the live weights.
 | --- | ---: | ---: | ---: |
 | FP32 | 0.018845 | 0.018845 | 0.018845 |
 | BF16 | 0.021767 | 0.021767 | 0.024636 |
+
+### T1147 results
+
+Use the T1145 command with `-k v3_expert_fp8`.
+All 15 tests passed on both macOS builds. The intact
+bank failed the changed-projection expectation at both
+208 and 89 before the intervention.
+
+For each implementation save one expert's reconstructed
+down matrix. Negate that matrix alone. The final linear
+projection must change sign without changing the input,
+SiLU product, routing factors or the shared branch.
+Calculate the signed reference from the isolated result,
+including its FP64 counterpart. Compare the consumed
+projections and products in the parent and check the
+directly executed reduction with T1115. For each of the
+six edits the one selected slot changed sign, seven peers
+were unchanged, and both the routed and final outputs
+changed. Under the other correction buffer all eight
+consumed slots, dispatch and outputs matched the idle
+baseline exactly.
+
+Restore the saved matrix even on failure. Recheck both
+policies with the unmodified products. The experiment
+changes a reconstructed BF16 operand after conversion.
+It does not simulate a particular checkpoint or a change
+to the gate.

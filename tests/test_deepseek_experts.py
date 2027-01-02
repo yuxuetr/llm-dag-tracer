@@ -2264,3 +2264,54 @@ def test_v3_expert_fp8_hidden_projection(fp8_bank, monkeypatch, fault):
   assert swap.hits == 2
   restored = capture_parent(parent, row, active, projections=down)
   torch.testing.assert_close(restored, baseline, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("expert", [208, 89])
+@torch.no_grad()
+def test_v3_expert_fp8_idle(fp8_bank, monkeypatch, expert):
+  parent, row, active, selections, ideal, isolated, shared64 = fp8_bank
+  live, idle = selections if expert == 208 else selections[::-1]
+  monkeypatch.setitem(parent._modules, "gate", live[0])
+  bank = parent.experts
+  weight = bank.down_proj[(active == expert).nonzero().item()]
+  original = weight.clone()
+  monkeypatch.setattr(bank.config, "_experts_implementation", "batched_mm")
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  for mode, products in isolated.items():
+    bank.config._experts_implementation = mode
+    parent.gate = idle[0]
+    _, _, other = parent.gate(row)
+    assert expert not in other
+    peers = products[torch.searchsorted(active, other)]
+    control = capture_parent(parent, row, active, projections=peers)
+    parent.gate = live[0]
+    _, factors, ids = parent.gate(row)
+    slot = ids == expert
+    assert slot.sum() == 1 and (ids != expert).sum() == 7
+    local = torch.searchsorted(active, ids)
+    down = products[local]
+    baseline = capture_parent(parent, row, active, projections=down)
+    changed = down.clone()
+    changed[slot] = -down[slot]
+    target = torch.stack([ideal[i] for i in ids[0].tolist()])[None]
+    target[slot] = -target[slot]
+    expected = (target * factors.double().unsqueeze(-1)).sum(1), shared64
+    shared = parent.shared_experts(row.unsqueeze(0))[0]
+
+    # Negating only the final linear map leaves both the gate and SiLU input intact.
+    try:
+      weight.neg_()
+      parent.gate = idle[0]
+      exact(capture_parent(parent, row, active, projections=peers), control)
+      parent.gate = live[0]
+      dispatch, observed = capture_parent(parent, row, active, projections=changed)
+      projections, routed = check_active(bank, row, ids, factors, active, local, target)
+      exact(projections, changed)
+      check_parent(row, ids, factors, routed, shared, expected, dispatch, observed)
+      assert not torch.equal(routed, baseline[1][0])
+      assert not torch.equal(observed[-1], baseline[1][-1])
+    finally:
+      weight.copy_(original)
+    exact(capture_parent(parent, row, active, projections=down), baseline)
+    parent.gate = idle[0]
+    exact(capture_parent(parent, row, active, projections=peers), control)

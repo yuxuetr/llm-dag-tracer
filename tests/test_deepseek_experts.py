@@ -1133,12 +1133,50 @@ def test_v2_expert_shared_shape(active_parent):
   assert torch.equal(shared(rows[:1].unsqueeze(0)), single)
 
 
+@pytest.mark.parametrize("router_config", ["V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_projection_shape(active_parent):
+  parent, rows, *_ = active_parent
+  edits = []
+
+  class SingleProjection(TorchFunctionMode):
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+      result = func(*args, **(kwargs or {}))
+      if func is torch.bmm and result.shape == (6, rows.size(-1), 1):
+        result = result.clone()
+        value = result[0, 0, 0]
+        result[0, 0, 0] = torch.nextafter(value, value.new_tensor(torch.inf))
+        edits.append(1)
+      return result
+
+  with SingleProjection():
+    check_single_parent(active_parent)
+  assert len(edits) == 4
+
+  def wrong_sum(_, args, output):
+    if output.size(0) == 2:
+      return torch.nextafter(output, torch.full_like(output, torch.inf))
+
+  with (
+    parent.experts.register_forward_hook(wrong_sum),
+    pytest.raises(AssertionError, match="slot reduction"),
+  ):
+    check_single_parent(active_parent)
+
+
 def check_single_parent(active_parent):
   parent, rows, active, target, shared64 = active_parent
   _, weights, original = parent.gate(rows)
   local = torch.searchsorted(active, original)
   # Match the parent's [batch, tokens, hidden] shape for each exact replay.
   shared = torch.cat([parent.shared_experts(row.unsqueeze(0))[0] for row in rows.split(1)])
+
+  def reduce_slots(projections, scales, mode):
+    terms = projections * scales.unsqueeze(-1)
+    if mode == "eager":
+      return reductions(terms, local, rows.dtype)[-1]
+    return terms.sum(1).to(rows.dtype)
+
   for mode in ("batched_mm", "grouped_mm", "eager"):
     parent.experts.config._experts_implementation = mode
     down, _ = check_active(parent.experts, rows, original, weights, active, local, target)
@@ -1162,15 +1200,14 @@ def check_single_parent(active_parent):
 
     scales, products, results, outputs = (torch.cat(v) for v in zip(*parts, strict=True))
     exact = partial(torch.testing.assert_close, rtol=0, atol=0)
-    exact(products, down, msg="fixed projections")
-    terms = down * scales.unsqueeze(-1)
-    fixed = (
-      reductions(terms, local, rows.dtype)[-1] if mode == "eager" else terms.sum(1).to(rows.dtype)
-    )
-    replay = parent.experts(rows, local, scales)
-    exact(replay, fixed, msg="fixed-product reduction")
-    exact(replay, results, msg="single-row weights")
-    exact(replay + shared, outputs, msg="single-row sum")
+
+    # Hold batch geometry fixed while replacing only the multipliers.
+    fixed, replay = check_active(parent.experts, rows, original, scales, active, local, target)
+    exact(fixed, down, msg="fixed projections")
+    exact(replay, reduce_slots(down, scales, mode), msg="fixed-product reduction")
+    # The two single-token calls can select a different projection kernel.
+    exact(results, reduce_slots(products, scales, mode), msg="single-row weights")
+    exact(results + shared, outputs, msg="single-row sum")
 
 
 def cutoff_sums(pair, solo, down):

@@ -38390,3 +38390,22 @@ Neither rejected path is complete. Both local CPUs evaluated
 the real requests without these two hosted rejections.
 Both macOS builds passed 27 tests each. See T1144 for
 the separate Linux reruns.
+
+### T1142 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k 'v2_expert_single_parent or v2_expert_shared_shape or v2_expert_projection_shape'`.
+The original V2 single-parent assertion failed on the
+hosted worker. A synthetic one-step change to just the
+first down channel of the first expert in single-token
+batched products reproduced it in both precisions on
+V2-Lite. This does not establish the worker's kernel.
+
+Hold the two-token geometry fixed, substitute the
+single-row multipliers and require unchanged projections.
+Reconstruct each reduction with its own products and the
+same multipliers, using expert order for eager. Check
+the single-row shared sum exactly. Retain the independent
+FP64 projection and reduction limits for both geometries.
+All eight cases passed on both macOS builds, including
+four single-token calls per injected control and rejection
+of a changed paired reduction.

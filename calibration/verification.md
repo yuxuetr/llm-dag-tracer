@@ -39477,3 +39477,40 @@ revisions and raw digests, reading only local artifacts.
 | DeepSeek-V3 | 163 | 1,369,062,772,000 | 688,574,839,360 |
 | DeepSeek-R1 | 163 | 1,369,062,772,000 | 688,574,839,360 |
 | DeepSeek-V3.2 | 163 | 1,370,793,842,752 | 689,471,107,200 |
+
+### T1177 results
+
+Join the two T1172 cohort outputs per build to the original pins.
+Require matching repository, revision, config digest, model type
+and task declaration. Read the local bytes again, check
+`CONFIG_MAPPING` and load each mapped config via `AutoConfig`
+offline with remote code disabled. All six also failed direct
+prefill and decode. The local export `out/verification-matrix/t1177/blocked-6.csv`
+pairs the two builds by identity. The access-gated
+meta-llama/Llama-3.1-8B-Instruct is excluded from 75 accessible
+releases and from the six below.
+
+| Release | First native blocker (locked / source) | Separate evidence checked | Needed for native retry |
+| --- | --- | --- | --- |
+| NX-AI/xLSTM-7b | Both reject `chunkwise--triton_xl_chunk` | Original selectors, six-shard inventory, native recurrence control | Accept the unmodified selectors and observe the requested kernels |
+| microsoft/Phi-3.5-MoE-instruct | Both map to `PhimoeForCausalLM` while the release declares `PhiMoEForCausalLM` | 17-shard inventory and built-in routing and cache controls | Establish the declared task identity and behavior |
+| apple/OpenELM-270M | Both lack `openelm` | Release header and folded versus full decoder | Official local class implementing the varying head layout |
+| deepseek-ai/DeepSeek-V4.1-Flash | Both lack `deepseek_v41` | Paired configs, backbone, vision and 48-shard header checks | Official task covering the components and their generation handoffs |
+| deepseek-ai/DeepSeek-OCR | No mapping / unrecognized vision subconfig | Parent inventory and OCR prompt and decode replay | Recognize the pinned vision config and bind the OCR parent |
+| baidu/Unlimited-SVG | No mapping / unrecognized vision subconfig | Parent inventory, SVG recipe and generation handoff | Recognize the pinned vision config and bind the SVG parent |
+
+The source build registers `deepseek_vl_v2`. The original
+`vision_config.model_type` is `vision`. The official loader rejects
+it before task selection. Direct tracing instead reports
+`AutoConfig` missing `model_type`. Keep these two observations
+separate. Substituting a default vision encoder or a different
+task would change the claim.
+
+Run `python tests/check_warnings.py -q` with this selection.
+Both builds passed 72 selected tests. Synthetic inputs and
+independent implementations contribute no native passes.
+
+```sh
+tests/test_phimoe.py tests/test_xlstm.py tests/test_openelm.py tests/test_deepseek_ocr.py tests/test_deepseek_v41.py \
+  -k 'phi_full_inventory or phi_class_identity or phi_config_identity or phi_cache_and_routing or phi_generation_crosses_boundary or native_config_rejects_all_requested_kernels or release_identity or native_full_inventory or native_recurrence_follows_each_token or official_mapping or test_release or missing_or_mixed_sources or full_and_folded or no_unverified_replay or parent_inventory or parent_generation_handoff or ocr_release_prompt_order or svg_vllm_recipe or published_prompt_and_first_two_decode_positions or backbone_meta_shapes_match_independent_release_formulas or vision_full_meta_inventory or checkpoint_full_release_and_missing_shards or checkpoint_binds_index or neighbor_cannot_claim_this_release'
+```

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P881](#p881--separate-query-1383-rejections) — **0/1 tasks complete** (T1132).
+[P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
@@ -9018,7 +9018,7 @@ production dependencies or public schema changes.
 
 ## P881 — Separate query 1383 rejections
 
-**Progress** — **0/1 engine tasks complete** (T1132). **P0**
+**Progress** — **1/1 engine tasks complete** (T1132). **P0**
 
 The two newly failing cases in [T1131](calibration/verification.md#t1131-results)
 share the same FP16 gate input. Replay the original sampler
@@ -9031,4 +9031,4 @@ and crossed gate effects on every unambiguous path. Reject
 an unrelated error, missing row or incorrect boundary.
 Do not count a rejected path as a complete validation.
 
-- [ ] **T1132** *(TODO)* T1131. Verify the two seed 791 boundaries on Linux and both local builds. Keep the other 22 failures visible and separate from these controls.
+- [x] **T1132** *(DONE)* T1131. Verify the two seed 791 boundaries on Linux and both local builds. Keep the other 22 failures visible and separate from these controls. — All six controls passed in both local builds and the Linux sample. Both Linux rejections were verified as incomplete paths. [T1132](calibration/verification.md#t1132-results).

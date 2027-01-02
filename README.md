@@ -2010,6 +2010,10 @@ and 72 router decisions across native and exported paths. The
 [2047-token warm-up](calibration/verification.md#t1040-results)
 showed earlier expert differences in all 17 completed prefixes.
 The remaining prefix had an ambiguous FP16 cutoff at query 819.
+[Replaying both projections](calibration/verification.md#t1134-results)
+showed that the rejecting policy depends on the rounded input.
+The [cross-host comparison](calibration/verification.md#t1140-results)
+separates test passes from complete, unambiguous prefixes.
 No full request qualified for a precision bound.
 
 For two of those seeds, [substituting the live gate input and rounded
@@ -2062,12 +2066,17 @@ despite 58 BF16 and 57 FP16 logit differences.
 aligned all logits. The [FP64 comparison](calibration/verification.md#t1067-results)
 uses identical rounded operands per head. Two FP16 second-layer
 comparisons required matching the first context by intervention.
-The results apply only to this CPU fixture.
+The [cross-host checks](calibration/verification.md#t1137-results)
+replay the two attention operations and check their individual
+errors. The counts above describe the original CPU sample.
 
 Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_expert`
 for the [independent seed checks](calibration/verification.md#t1069-results).
 With seed 791 and both eager contexts supplied, 17 of 128 FP16
-logits still differed. The [expert checks](calibration/verification.md#t1071-results)
+logits still differed on the original macOS run. The Linux CPU
+probe matched all logits on its own inputs. A [separate
+intervention](calibration/verification.md#t1138-results) reproduces
+the rounding boundary on matched inputs. The [expert checks](calibration/verification.md#t1071-results)
 align grouped and batched products by expert ID. Recomputing
 [one up projection coordinate](calibration/verification.md#t1072-results)
 in FP64 from the exported operands and rounding once to FP16
@@ -2187,7 +2196,9 @@ and [E4M3 bytes](calibration/verification.md#t1120-results)
 before checking reconstructed BF16 projections. The tests
 [replay a rounding boundary](calibration/verification.md#t1121-results)
 through the parent and compare [separate and stacked expert
-weights](calibration/verification.md#t1122-results). They
+weights](calibration/verification.md#t1122-results). The
+[paired draws](calibration/verification.md#t1139-results) preserve
+the synthetic source values across the tested CPUs. These checks
 require no model downloads or hardware FP8 kernels.
 
 For [routed exports](calibration/verification.md#t939-results), the tests

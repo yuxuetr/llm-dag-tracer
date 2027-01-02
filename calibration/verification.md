@@ -38317,3 +38317,46 @@ dispatch, a larger visible change and exact restoration.
 Only expert 208 was replaced with reconstructed weights.
 Linux passed all 18 selected tests, including the two
 previous failures and the separate first-row control.
+
+### T1140 results
+
+Use the [T1123](#t1123-results) macOS environments with
+the same clean Transformers checkout. Run the three files
+from [T1131](#t1131-results) with the warning checker.
+Compare the disjoint selections by pytest ID against the
+collection. Both builds passed 102 routing, 142 expert and
+276 indexed tests, 520 each with no missing or duplicate
+IDs. Collection with `--with-generation` retained all 7,679
+previous IDs and added five controls. The default collection
+had 7,581. Only the three affected files ran here. Pyright
+passed on those files in both builds. Ruff lint and format
+checks passed on 127 files. No local Rust suite or public
+matrix rerun was performed.
+
+Repeat [T1133](#t1133-results) in the offline Linux CPU
+environment. Add the five new controls, both context
+rounding cases and all `v3_expert_wide or v3_expert_fp8`
+tests. Take the final result per ID across T1134–T1140.
+All 111 passed, comprising 16 router, 32 expert and 63
+indexed cases. The same 90 IDs improved from 65 to 90
+passes, including all 25 earlier failures. The remaining
+21 passed too. The 60 distinct failures of the two earlier
+hosted runs are all represented. Verified strict rejections
+at 819, 1113 and 1383 still exclude the affected paths
+from complete validation.
+
+[Hosted main at e802b61](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53237625314)
+passed Rust. Python reported 7,549 passes, 26 failures,
+one skip and 18 warnings. This run precedes T1134–T1140.
+All 26 IDs passed locally on Linux, but only 20 were in
+the previous 25 local failures. The worker reported another
+set of warmup positions plus strict rejections at query
+1,274 (experts 9 and 11, gap 3.57628e-7) and query 1,862
+(groups 1 and 3, gap 2.38419e-7). A third set of observations
+rules out two lists as a portable correctness criterion.
+The V2 single-row projections also differed from the pair,
+and reading the changed slot at query 1,040 did not always
+change stored logits. Recheck these before expanding the
+FP8 intervention to nine experts. The current synthetic
+results leave the [public field totals](#t1123-results)
+unchanged.

@@ -1554,7 +1554,11 @@ def test_v3_expert_fixed_products():
 )
 @torch.no_grad()
 def v3_wide(router_config, request):
-  seed, index, lost, gained = request.param
+  return build_v3_wide(router_config, request.param)
+
+
+def build_v3_wide(router_config, case, *, fp8_ops=None):
+  seed, index, lost, gained = case
   cfg = deepcopy(router_config)
   assert cfg.model_type == "deepseek_v32" and cfg.n_shared_experts == 1
   assert cfg.moe_intermediate_size == 2048 and cfg.hidden_act == "silu"
@@ -1584,9 +1588,13 @@ def v3_wide(router_config, request):
   local, unit = torch.zeros(1, 1, dtype=torch.long), torch.ones(1, 1)
   for i, expert in enumerate(active.tolist()):
     single, config = isolated_expert(cfg, expert, row.dtype, DeepseekV32Experts)
-    ideal[expert] = isolated_projection(single, row)[0]
     for name, matrix in single.named_parameters():
-      bank.get_parameter(name)[i].copy_(matrix[0])
+      dest = bank.get_parameter(name)[i]
+      if fp8_ops is None:
+        dest.copy_(matrix[0])
+      else:
+        restore_expert_row(fp8_ops, cfg, expert, name, matrix[0], dest)
+    ideal[expert] = isolated_projection(single, row)[0]
     for mode, products in isolated.items():
       config._experts_implementation = mode
       product = single(row, local, unit)
@@ -2112,6 +2120,36 @@ def check_expert_stack(physical, ids, parts, bank):
         ), f"expert {expert} {part} {label}"
 
 
+def convert_expert_stack(ops, config, key, ids, matrices):
+  parts = ("gate_proj", "up_proj") if key == "gate_up_proj" else (key,)
+  physical = {}
+  for expert, matrix in zip(ids, matrices, strict=True):
+    for part, source in zip(parts, matrix.chunk(len(parts)), strict=True):
+      name = f"model.layers.{config.first_k_dense_replace}.mlp.experts.{expert}.{part}.weight"
+      out = ops.convert({name: source})
+      w, s = out[name], out[name + "_scale_inv"]
+      y = ops.reverse_op.convert({"weight": w, "weight_scale_inv": s})["weight"]
+      physical[expert, part] = w, s, y
+
+  stacked = torch.stack(matrices)
+  out = ops.convert({key: stacked})
+  restored = restore_expert(ops, key, stacked, out)
+  bank = out[key], out[key + "_scale_inv"], restored
+  assert bank[1].dtype == torch.float8_e8m0fnu
+  check_expert_stack(physical, ids, parts, bank)
+  return physical, parts, bank
+
+
+def restore_expert_row(ops, config, expert, key, matrix, dest):
+  # The isolated expert uses separately named projections. The parent uses
+  # the packed conversion and never reads the isolated reconstruction.
+  physical, parts, bank = convert_expert_stack(ops, config, key, (expert,), (matrix,))
+  assert not torch.equal(matrix, bank[2][0]), f"unchanged expert {expert} {key}"
+  dest.copy_(bank[2][0])
+  for part, piece in zip(parts, matrix.chunk(len(parts)), strict=True):
+    piece.copy_(physical[expert, part][2])
+
+
 @pytest.mark.parametrize("key", ["gate_up_proj", "down_proj"])
 @torch.no_grad()
 def test_v3_expert_fp8_stacked(router_config, expert_fp8_ops, fp8_208, key):
@@ -2120,24 +2158,8 @@ def test_v3_expert_fp8_stacked(router_config, expert_fp8_ops, fp8_208, key):
   # ID 89 is idle for the first gate. Keep both experts in the stored representation.
   ids = (89, 208)
   matrices = (other.get_parameter(key)[0], original.get_parameter(key)[0])
-  parts = ("gate_proj", "up_proj") if key == "gate_up_proj" else (key,)
-  physical = {}
-  for expert, matrix in zip(ids, matrices, strict=True):
-    for part, source in zip(parts, matrix.chunk(len(parts)), strict=True):
-      name = (
-        f"model.layers.{router_config.first_k_dense_replace}.mlp.experts.{expert}.{part}.weight"
-      )
-      out = expert_fp8_ops.convert({name: source})
-      w, s = out[name], out[name + "_scale_inv"]
-      y = expert_fp8_ops.reverse_op.convert({"weight": w, "weight_scale_inv": s})["weight"]
-      physical[expert, part] = w, s, y
-
-  stacked = torch.stack(matrices)
-  out = expert_fp8_ops.convert({key: stacked})
-  restored = restore_expert(expert_fp8_ops, key, stacked, out)
-  bank = out[key], out[key + "_scale_inv"], restored
-  assert bank[1].dtype == torch.float8_e8m0fnu
-  check_expert_stack(physical, ids, parts, bank)
+  physical, parts, bank = convert_expert_stack(expert_fp8_ops, router_config, key, ids, matrices)
+  restored = bank[2]
   with pytest.raises(ValueError, match="expert ownership"):
     check_expert_stack(physical, ids, parts, (bank[0], bank[1][:1], restored))
   with pytest.raises(ValueError, match="expert ownership"):
@@ -2157,3 +2179,34 @@ def test_v3_expert_fp8_stacked(router_config, expert_fp8_ops, fp8_208, key):
       check_expert_stack(physical, ids, parts, bank)
     bits[0, 0, 0] ^= 1
   check_expert_stack(physical, ids, parts, bank)
+
+
+@pytest.fixture(scope="module")
+@torch.no_grad()
+def fp8_bank(router_config, expert_fp8_ops):
+  return build_v3_wide(router_config, (792, 83, 208, 89), fp8_ops=expert_fp8_ops)
+
+
+@torch.no_grad()
+def test_v3_expert_fp8_bank(fp8_bank, fp8_208):
+  parent, row, active, selections, ideal, isolated, _ = fp8_bank
+  token, original, restored = fp8_208
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(row, token)
+  expected = [
+    routing.reference(row, gate.weight, gate.e_score_correction_bias).experts
+    for gate, _, _ in selections
+  ]
+  exact(active, torch.cat(expected).unique(sorted=True))
+  index = (active == 208).nonzero().item()
+  for name, parameter in restored.named_parameters():
+    actual = parent.experts.get_parameter(name)[index]
+    assert torch.equal(actual, parameter[0]), f"expert 208 reconstructed {name}"
+    assert not torch.equal(actual, original.get_parameter(name)[0])
+  exact(ideal[208], isolated_projection(restored, row)[0])
+  for products in isolated.values():
+    check_isolated(active, ideal, products)
+    with pytest.raises(AssertionError, match="isolated expert"):
+      check_isolated(active, ideal, products.roll(1, 0))
+    with pytest.raises(ValueError, match="missing expert"):
+      check_isolated(active, ideal, products[:-1])

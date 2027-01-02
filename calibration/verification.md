@@ -38477,3 +38477,34 @@ scale grid and replay eight selected slots against independent
 isolated products. Retain an idle-slot intervention before
 drawing conclusions about the parent. This experiment
 remains outside the current one-expert evidence.
+
+### T1145 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k 'v3_expert_fp8 or v3_expert_wide_projections'`
+offline with the [T1144](#t1144-results) macOS environments.
+Both passed 13 tests. The unconverted T1114 bank failed the
+independent T1139 comparison at expert 208's packed projection.
+
+Use seed 792 and row 83. The two FP64 rankings on the rounded
+gate inputs gave the union 47, 53, 56, 64, 89, 194, 208, 231
+and 247. Generate by original ID as in T1139. For each ID
+convert three named 2D matrices and separately convert two
+3D matrices with a singleton expert axis. Use the named
+reverse conversions to populate the isolated expert and the
+packed reverse conversions to populate the parent. Compare
+the bytes, scale grids and reconstructed values before copying.
+Both projections of each expert must change. This streams
+one expert at a time. The [T1122](#t1122-results) two-row
+test still checks cross-row storage, missing owners, wrong
+order and one-bit edits on the same conversion path.
+
+The 27 matrices each contain 7,168 × 2,048 elements, giving
+396,361,728 E4M3 bytes and 27 × 56 × 16 = 24,192 UE8M0
+entries. The packed route checks each against the source
+using the T1119–T1120 arithmetic. Form the isolated FP64
+projection on the reconstructed operands. On the locked
+macOS build the maximum absolute error over 9 × 7,168
+channels was 0.011735 for each of the three implementations.
+Keep the T1114 bound of 0.03125 and reject a rotation or
+a missing row. These are synthetic BF16 forward calls after
+weight reconstruction.

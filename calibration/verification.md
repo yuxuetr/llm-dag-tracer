@@ -39140,3 +39140,21 @@ V3 ignores the two V3.2-specific controls. Both families
 reject conflicting `num_local_experts`. V3, R1 and V3.2
 each retained 163 shards and 116 decoder expert banks.
 All three index byte discrepancies remain.
+
+### T1165 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k v3_expert_fp8_loader`
+as in [T1163](#t1163-results). All ten cases passed per build.
+The original six controls still check the official conversion,
+the complementary missing set, destination types, products
+and raw keys. Keep independent copies of the synthetic FP32
+grids and check the input weight values, dimensions and dtypes.
+
+For expert 10's up projection, independently duplicate the
+two scale columns to four, promote the E4M3 weight to FP32,
+promote the FP32 scale to FP64 or increment the first FP32
+scale by one ULP. All four changes previously passed the
+entire check. All still produce identical BF16 destinations.
+The new comparisons reject each change at the physical key.
+The exact value check relies on known synthetic inputs.
+The released headers provide shapes and types only.

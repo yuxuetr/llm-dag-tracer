@@ -2504,7 +2504,8 @@ def check_expert_load(cfg, state, prefix, expected):
   down = model.get_parameter(prefix + ".down_proj")
   for i in range(cfg.n_routed_experts):
     for part, matrix in (("gate_proj", gate), ("up_proj", up), ("down_proj", down)):
-      grid = expected[i, part]
+      value, scales = expected[i, part]
+      grid = (scales.double() * value).bfloat16()
       tiles = matrix[i].view(grid.size(0), 128, grid.size(1), 128)
       assert torch.equal(tiles, grid[:, None, :, None].expand_as(tiles)), f"expert {i} {part}"
   # Pairing by position can conceal a renamed last expert even in exact outputs.
@@ -2514,9 +2515,22 @@ def check_expert_load(cfg, state, prefix, expected):
     for field in ("weight", "weight_scale_inv")
   }
   assert state.keys() == required, (required - state.keys(), state.keys() - required)
+  # Inferring tiles from the supplied grid can hide a different block size.
+  # A one-ULP scale edit can disappear when the destination rounds to BF16.
+  for (i, part), (value, scales) in expected.items():
+    name = f"{prefix}.{i}.{part}.weight"
+    weight = state[name]
+    assert weight.dtype == torch.float8_e4m3fn, name
+    assert weight.shape == (128 * scales.size(0), 128 * scales.size(1)), name
+    assert (weight.float() == value).all(), name
+    key = name + "_scale_inv"
+    assert state[key].dtype == torch.float32 and torch.equal(state[key], scales), key
 
 
-@pytest.mark.parametrize("fault", [None, "missing", "absent", "exchanged", "gate_up", "owner"])
+@pytest.mark.parametrize(
+  "fault",
+  [None, "missing", "absent", "exchanged", "gate_up", "owner", "grid", "weight", "scale", "ulp"],
+)
 @torch.no_grad()
 def test_v3_expert_fp8_loader(router_config, fault):
   cfg = deepcopy(router_config)
@@ -2535,12 +2549,21 @@ def test_v3_expert_fp8_loader(router_config, fault):
         grid = grid.T
       source = torch.full((128 * grid.size(0), 128 * grid.size(1)), value)
       weights[name] = source.to(torch.float8_e4m3fn)
-      scales[name + "_scale_inv"] = grid
-      expected[i, part] = (grid.double() * value).bfloat16()
+      scales[name + "_scale_inv"] = grid.clone()
+      expected[i, part] = value, grid
   state = {**weights, **dict(sorted(scales.items()))}
   up = f"{prefix}.10.up_proj.weight_scale_inv"
+  weight = up.removesuffix("_scale_inv")
   if fault == "missing":
     del state[up]
+  elif fault == "grid":
+    state[up] = state[up].repeat_interleave(2, dim=1)
+  elif fault == "weight":
+    state[weight] = state[weight].float()
+  elif fault == "scale":
+    state[up] = state[up].double()
+  elif fault == "ulp":
+    state[up].view(torch.int32)[0, 0] += 1
   elif fault == "absent":
     state = {k: v for k, v in state.items() if not k.endswith("down_proj.weight_scale_inv")}
   elif fault == "owner":
@@ -2561,6 +2584,10 @@ def test_v3_expert_fp8_loader(router_config, fault):
       "exchanged": "expert 2 up_proj",
       "gate_up": "expert 10 gate_proj",
       "owner": r"15\.gate_proj\.weight_scale_inv",
+      "grid": r"10\.up_proj\.weight_scale_inv",
+      "weight": r"10\.up_proj\.weight",
+      "scale": r"10\.up_proj\.weight_scale_inv",
+      "ulp": r"10\.up_proj\.weight_scale_inv",
     }[fault]
     with pytest.raises(AssertionError, match=failure):
       check_expert_load(cfg, state, prefix, expected)

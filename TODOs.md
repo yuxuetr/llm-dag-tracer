@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P868–P872](#p868p872-design-and-acceptance) — **0/5 tasks complete** (T1119–T1123).
+[P868–P872](#p868p872-design-and-acceptance) — **1/5 tasks complete** (T1119–T1123).
 
 
 [P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
@@ -8887,9 +8887,9 @@ quantization, hardware kernel costs and public protocols.
 
 ## P868 — Validate expert scale ownership
 
-**Progress** — **0/1 engine tasks complete** (T1119). **P0**
+**Progress** — **1/1 engine tasks complete** (T1119). **P0**
 
-- [ ] **T1119** *(TODO)* T1118. Reject missing, broadcast, truncated and exchanged grids. Check UE8M0 values, exponent bytes, FP32 scales and zero tiles independently.
+- [x] **T1119** *(DONE)* T1118. Reject missing, broadcast, truncated and exchanged grids. Check UE8M0 values, exponent bytes, FP32 scales and zero tiles independently. — Both builds passed all three scale representations and rejected missing, truncated and swapped grids before reversal. [T1119](calibration/verification.md#t1119-results).
 
 ## P869 — Check original-width FP8 conversion
 

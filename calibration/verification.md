@@ -39358,3 +39358,36 @@ and three mismatches. The first T1167 Python selection
 passed 1,008 tests per build. All 16 archive digests,
 Ruff, Pyright and 93 Rust tests per build passed. This was
 a targeted Python regression run.
+
+### T1173 results
+
+Run the [compute replay](../README.md#per-release-field-verification)
+on each T1172 rebuild and its own fresh captures. Compare the
+69 case identities, profiles, claims and checks with T914.
+Retain the new graph and matrix digests as measured in T1172.
+Both builds match all other compute output. The local T1172
+archive includes both builds' capture manifests, paired reports,
+expanded config cache and rebuilt matrices. All 820 file
+checksums passed.
+
+| Observation per build | Prefill | Decode |
+| --- | ---: | ---: |
+| Traced product subtotal by op | 69 | 69 |
+| Expanded product subtotal by role | 69 | 69 |
+| Explicit scalar subtotal by op | 69 | 69 |
+| Separate function counts | 69 | 69 |
+| SDPA reference | 63 | 63 |
+| Comparisons outside scalar work | 25 | 25 |
+| Opaque costs | 18 | 18 |
+| Conditional Softplus bounds | 11 | 11 |
+| Conditional binary mask | 1 | 1 |
+| RWKV weight setup | 1 | 1 |
+
+These rows overlap. Each of the first three subtotals equals
+the sum of its own breakdown. They describe different scopes.
+For each of the 414 partial cells, increment only the observed
+product value or scalar subtotal by one, then separately omit
+that cell. Compare to the unchanged replay with
+`compute_subtotals`. Both builds rejected all 828 changes
+by mode and field and recovered all clean pairs. No new
+complete FLOP total follows from matching those subtotals.

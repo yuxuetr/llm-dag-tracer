@@ -546,7 +546,9 @@ def _check_attention_groups(data: dict, family: str | None, prefix: str) -> None
   check_ratio("num_attention_heads", "num_key_value_heads")
 
 
-def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") -> None:
+def _check_dimensions(
+  data: dict[str, Any], cls: type | None, prefix: str = "", *, raw: bool
+) -> None:
   aliases = getattr(cls, "attribute_map", {})
   family = getattr(cls, "model_type", None)
   _check_attention_groups(data, family, prefix)
@@ -595,6 +597,10 @@ def _check_dimensions(data: dict[str, Any], cls: type | None, prefix: str = "") 
   native = getattr(cls, "__dataclass_fields__", {})
   extra = (k for k in ("n_inner", "d_ff", "d_kv", "ffn_dim", "ffn_hidden_size") if k in native)
   routing = _routing_keys(cls, _EXPERT_COUNTS) + _routing_keys(cls, _ROUTING_COUNTS)
+  if raw and family == "deepseek_v32":
+    # __post_init__ copies this legacy input once. It is not a live router attribute.
+    aliases = {**aliases, "num_experts": "n_routed_experts"}
+    routing += ("num_experts",)
   if granite_routing_disabled(family, data):
     routing = ()
   if family == "granitemoehybrid" and "shared_intermediate_size" in data:
@@ -627,7 +633,7 @@ _TEXT_CONFIG_KEYS = ("text_config", "language_config", "llm_config")
 
 
 def _check_declarations(data: dict, cls: type | None, prefix: str = "") -> None:
-  _check_dimensions(data, cls, prefix)
+  _check_dimensions(data, cls, prefix, raw=True)
   check_config_scalars(data, prefix)
   if cls is not None and cls.model_type == "recurrent_gemma":
     check_recurrent_gemma_groups(data, cls, prefix)
@@ -1697,7 +1703,7 @@ def plan_layer_folding(
   When `layer_attr` is provided (e.g. `"encoder_layers"` or `"decoder_layers"` on
   Whisper), only that specific stack attribute is read and folded.
   """
-  _check_dimensions(vars(config), type(config))
+  _check_dimensions(vars(config), type(config), raw=False)
   _check_effective_config(config)
   if getattr(config, "model_type", None) == "gpt_neo":
     config = copy.copy(config)
@@ -2576,7 +2582,9 @@ def _config_sources(
     "num_experts": _routing_keys(type(cfg), _EXPERT_COUNTS),
     "num_experts_per_tok": _routing_keys(type(cfg), _ROUTING_COUNTS),
   }
-  if cfg.model_type == "distilbert":
+  if cfg.model_type == "deepseek_v32":
+    scoped["num_experts"] += ("num_experts",)
+  elif cfg.model_type == "distilbert":
     scoped["intermediate_size"] = ("hidden_dim",)
     scoped["activation"] = ("activation",)
   elif _is_t5_family_config(cfg):

@@ -39091,3 +39091,32 @@ T1161 vectors before considering additional arithmetic.
 In particular a single unexplained SDPA coordinate remains
 a failure. The multi-coordinate control alone cannot
 explain such a result.
+
+### T1163 results
+
+Use Python 3.12.9 and PyTorch 2.15.0 on macOS arm64 with
+`HF_HUB_OFFLINE=1`. Run each command with the locked
+Transformers 5.26.0, then prepend the clean Transformers
+5.28.0.dev0 checkout's `src` to PYTHONPATH at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`.
+
+```sh
+python tests/check_warnings.py -q tests/test_config.py tests/test_meta_loader.py
+python tests/check_warnings.py -q tests/test_verify.py -k 'router_declarations or sparse_and_hybrid_mutations'
+```
+
+Both builds passed 370 and two tests respectively. In a
+copy of the pinned V3.2 config, setting `num_experts=128`
+alongside `n_routed_experts=256` previously produced a
+[128, 4096, 7168] gate/up parameter at layer 4 while
+retaining the 256-expert declaration as its source.
+Both official builds read the extra keyword once during
+initialization. V3 and R1 kept 256 experts in this probe.
+
+Reject conflicting raw counts, including the local alias.
+When comparing existing evidence, retain the conflicting
+values. The legacy-only 64-expert control now points to
+`num_experts` and matches the actual meta router. After
+setting the effective count to 128 on the config object,
+folding follows the live router. The retained legacy field
+does not override this change.

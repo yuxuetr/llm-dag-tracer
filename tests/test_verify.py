@@ -2523,6 +2523,13 @@ def test_router_declarations_are_local_to_the_selected_class(pair):
   assert row["status"] == "unknown"
   cfg["num_local_experts"] = 128
   assert fields(pair)["num_experts"]["status"] == "conflict"
+  legacy = {"model_type": "deepseek_v32", "num_experts": 128}
+  row = fields((legacy, doc))["num_experts"]
+  assert row["source"] == "/num_experts" and row["expected"] == 128
+  legacy["n_routed_experts"] = 256
+  conflict = fields((legacy, doc))["num_experts"]
+  assert conflict["status"] == "conflict"
+  assert conflict["declarations"] == {"n_routed_experts": 256, "num_experts": 128}
   nested = {"model_type": "qwen3_5_moe", "text_config": {"num_experts": 16, "router_topk": 2}}
   rows = fields((nested, doc))
   assert rows["num_experts"]["source"] == "/text_config/num_experts"

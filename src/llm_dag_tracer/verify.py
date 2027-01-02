@@ -236,7 +236,10 @@ def _declarations(config: dict, prefix: str) -> dict[str, tuple[str, ...]]:
       keys = (key, *aliases)
       official = {cls.attribute_map.get(k, k) for k in keys if k in native}
       declarations[field] = (unit, *(k for k in keys if cls.attribute_map.get(k, k) in official))
-  if cls.model_type == "distilbert":
+  if cls.model_type == "deepseek_v32":
+    # Unlike V3, V3.2 also reads this legacy keyword in __post_init__.
+    declarations["num_experts"] += ("num_experts",)
+  elif cls.model_type == "distilbert":
     declarations["intermediate_size"] = ("channels", "hidden_dim")
     declarations["activation"] = ("function", "activation")
   elif cls.model_type in _T5_FAMILIES:

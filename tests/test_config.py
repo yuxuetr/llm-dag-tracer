@@ -1282,6 +1282,8 @@ def test_whisper_decode_requires_both_self_and_cross_cache():
     ("qwen3_moe", "num_experts", "num_local_experts"),
     ("mixtral", "num_local_experts", "num_experts"),
     ("deepseek_v3", "n_routed_experts", "num_local_experts"),
+    ("deepseek_v32", "n_routed_experts", "num_experts"),
+    ("deepseek_v32", "num_local_experts", "num_experts"),
     ("kimi_linear", "num_experts_per_tok", "num_experts_per_token"),
   ],
 )
@@ -1294,6 +1296,26 @@ def test_routing_aliases_checked_before_normalization(family, first, second, tmp
       load_config(source)
   data[second] = 8
   assert getattr(load_config(data)[0], first) == 8
+
+
+def test_deepseek_v32_legacy_expert_source():
+  raw = {"model_type": "deepseek_v32", "num_experts": 64}
+  prep = prepare_meta_model(raw)
+  router = prep.wrapper.get_parameter("m.model.layers.1.mlp.gate.weight")
+  assert prep.metadata.num_experts == router.size(0) == 64
+  assert prep.metadata.config_sources["num_experts"] == "declared:num_experts"
+  # The legacy value remains on the object after a later change to the live router.
+  cfg, _ = load_config(raw)
+  cfg.n_routed_experts = 128
+  assert prepare_meta_model(cfg).metadata.num_experts == 128
+  for bad in (True, 0, -1, 64.0, [64]):
+    with pytest.raises(ValueError, match="num_experts"):
+      load_config_json(json.dumps({**raw, "num_experts": bad}))
+  for value in (None, 64):
+    data = {**raw, "num_experts": value, "n_routed_experts": 64}
+    assert (
+      prepare_meta_model(data).metadata.config_sources["num_experts"] == "declared:n_routed_experts"
+    )
 
 
 def test_expert_sources_follow_the_official_router():

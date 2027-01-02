@@ -1791,7 +1791,7 @@ def verify_pair(parent, rows, active, ids, factors, target, shared64):
     down, routed = check_active(bank, x, picks, weights, active, local, ideal)
     shared = parent.shared_experts(x)
     expected = (ideal * weights.double().unsqueeze(-1)).sum(1), extra
-    dispatch, observed = capture_parent(parent, x, active)
+    dispatch, observed = capture_parent(parent, x, active, projections=down)
     check = partial(check_parent, x, picks, weights, routed, shared, expected)
     check(dispatch, observed)
     if x.size(0) == 2:
@@ -1834,7 +1834,11 @@ def verify_pair(parent, rows, active, ids, factors, target, shared64):
 
 @torch.no_grad()
 def test_v3_expert_wide_pair(v3_wide):
-  parent, row, active, selections, ideal, isolated, shared64 = v3_wide
+  check_wide_pair(v3_wide)
+
+
+def check_wide_pair(case):
+  parent, row, active, selections, ideal, isolated, shared64 = case
   rows = row.repeat(2, 1)
   rows[1, 0] += 0.125
   references = [
@@ -2363,3 +2367,31 @@ def test_v3_expert_fp8_cumulative(fp8_bank, monkeypatch):
     base, single, complete = outputs
     assert torch.equal(base, single) == (208 not in ids)
     assert not torch.equal(complete, single) and not torch.equal(complete, base)
+
+
+@torch.no_grad()
+def test_v3_expert_fp8_pair(fp8_bank, monkeypatch):
+  parent, row, active, selections, _, _, _ = fp8_bank
+  rows = row.repeat(2, 1)
+  rows[1, 0] += 0.125
+  monkeypatch.setitem(parent._modules, "gate", selections[1][0])
+  monkeypatch.setattr(parent.experts.config, "_experts_implementation", "batched_mm")
+  _, weights, ids = parent.gate(rows)
+  local = torch.searchsorted(active, ids)
+  with ExpertTerms() as trace:
+    parent.experts(rows, local, weights)
+  ((down, _, _),) = trace.terms
+  # Exchange only the two products for one shared ID. Keep the original multipliers.
+  repeated = (ids[0, :, None] == ids[1]).nonzero()
+  assert len(repeated) == 7
+  first, second = repeated[0]
+  edited = down.clone()
+  edited[0, first], edited[1, second] = down[1, second], down[0, first]
+  assert not torch.equal(edited, down)
+  with (
+    SwapProduct("down", down.flatten(0, 1), edited.flatten(0, 1)) as swap,
+    pytest.raises(AssertionError, match="consumed projections"),
+  ):
+    capture_parent(parent, rows, active, projections=down)
+  assert swap.hits == 1
+  check_wide_pair(fp8_bank)

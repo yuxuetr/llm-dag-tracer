@@ -38654,3 +38654,24 @@ input and CPU. They are not acceptance thresholds.
 
 The first two calls replay projections. They do not load
 separate full banks or estimate checkpoint accuracy.
+
+### T1150 results
+
+Run the T1145 command with
+`-k 'v3_expert_fp8 or v3_expert_wide_pair'`.
+Both macOS builds passed all 20 cases. Use the T1117
+pair at seed 792, token 83 on the T1145 bank. Repeat the
+paired and separate calls and the fixed-projection replay
+with both correction buffers and all three implementations.
+
+Exchange the two down vectors of a repeated expert inside
+the BF16-buffer batched call without exchanging the two
+multipliers. The previous parent observer accepted the
+modified pair. Require the projection and term consumed by
+each token and slot to match an independent execution of
+the same shape, including the eager slot-first order. The
+substitution now fails at the projection comparison.
+The intact pair uses eight common IDs with one policy and
+seven with the other. The latter uses all nine experts.
+Keep separate FP64 checks and the T1117 same-product
+condition for comparisons across batch shapes.

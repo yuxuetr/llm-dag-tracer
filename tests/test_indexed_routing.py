@@ -1,6 +1,7 @@
 """Joint V3.2 physical key and MoE routing checks on synthetic CPU requests."""
 
 import math
+import struct
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from functools import partial
@@ -3450,12 +3451,32 @@ def test_joint_cutoff_analytic_edit():
     check_rotary_delta(unit, midpoint + 2**-52, 0.5, math.log(3), unit + 2**-10)
 
 
+def test_joint_cutoff_binary16():
+  # Nearest-even selects 0x3c00 below the first midpoint and 0x3c02 at the next.
+  midpoints = 1 + torch.tensor([1, 3], dtype=torch.float64) * 2**-11
+  assert direct_half(midpoints) == bytes.fromhex("3c00 3c02")
+  assert direct_half(midpoints - 2**-52) == bytes.fromhex("3c00 3c01")
+  assert direct_half(midpoints + 2**-52) == bytes.fromhex("3c01 3c02")
+  assert direct_half(-midpoints) == bytes.fromhex("bc00 bc02")
+  with pytest.raises(ValueError, match="FP64"):
+    direct_half(midpoints.float())
+
+
+def direct_half(x):
+  # A backend cast can collapse both sides of a midpoint to the FP32 tie.
+  if x.dtype != torch.float64:
+    raise ValueError("direct binary16 rounding requires FP64")
+  return struct.pack(f">{x.numel()}e", *x.flatten().tolist())
+
+
 def check_rotary_delta(before, after, probability, delta, value):
   # Changing one score by d multiplies that key's unnormalized mass by exp(d).
   extra = probability * torch.as_tensor(delta, dtype=torch.float64).expm1()
   target = before + extra / (1 + extra) * (value - before)
-  if not torch.allclose(after, target, rtol=0, atol=1e-15) or not torch.equal(
-    after.half(), target.half()
+  if (
+    after.shape != target.shape
+    or not torch.allclose(after, target, rtol=0, atol=1e-15)
+    or direct_half(after) != direct_half(target)
   ):
     raise a.NumericalConflict("wrong rotary context change")
 
@@ -3479,7 +3500,7 @@ def check_cutoff_eager(left, right):
     delta = right[weights].double() - left[weights].double()
     effect = delta @ left["value"].double()
     torch.testing.assert_close(after[role] - before[role], effect, atol=1e-15, rtol=0)
-    assert torch.equal((before[role] + effect).half(), after[role].half())
+    assert direct_half(before[role] + effect) == direct_half(after[role])
 
 
 def check_export_context(call):

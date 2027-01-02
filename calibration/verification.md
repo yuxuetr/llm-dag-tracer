@@ -38058,3 +38058,66 @@ The 29 warmup tests passed per macOS build. The Linux
 command also reran the new midpoint edit from T1130 and
 exposed a separate missed rejection. Track that control
 in T1133 before reporting the final Linux sample.
+
+### T1133 results
+
+Run the T1127 setup with
+`-k 'joint_cutoff_binary16 or joint_cutoff_analytic_edit or joint_cutoff_rotary'`.
+On the Linux CPU probe, `torch.float64` to `.half()` mapped
+`1 + 2**-11` and the next larger FP64 value to the same
+number. A separate cast through FP32 also produced this
+result. On macOS the direct cast distinguished them.
+This comparison alone cannot identify the backend's
+internal conversion path.
+
+For the analytical contexts, pack the FP64 scalars directly
+as IEEE binary16 with Python's `struct`. Verify the words
+`3c00` and `3c02` at consecutive midpoints around the odd
+significand `3c01`, both signs at the ties and both adjacent
+FP64 values for positive inputs. Reject FP32 input. Compare
+shape, the original 1e-15 absolute bound and all rounded
+words. The decoder
+and SDPA calls retain their actual backend rounding.
+
+The four selected tests passed on both macOS builds and
+the offline Linux CPU probe, including native and exported
+rotary replay. Taking the latest result per ID across the
+affected suites on macOS gives 102 routing, 141 expert
+and 272 indexed passes per build. Both builds collected
+7,679 test IDs. Only the 515 affected cases were reconciled
+here. Pyright passed in both environments. Ruff lint and
+format checks passed on 127 files. No local Rust rerun or
+public field remeasurement was performed for this test change.
+
+[Hosted main at 1aec60c](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53228413813)
+finished with Rust passing and Python reporting 7,514
+passes, 50 failures, one skip and 18 warnings. It did
+not include T1127–T1133. Only 40 of the failing IDs
+also failed on [the preceding run](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53165949369).
+For a local comparison, use the T1131 selection, rerun
+the T1132 and T1133 controls, then add the seven missing
+IDs from the hosted failure list. Keep the last result
+per ID across these incremental Linux CPU runs.
+
+| Local Linux CPU selection | Passed | Failed |
+| --- | ---: | ---: |
+| Prior failure list, 38940bc | 28 | 22 |
+| Current failure list, 1aec60c | 25 | 25 |
+| Union of both lists | 35 | 25 |
+| Additional controls | 30 | 0 |
+| Total unique IDs | 65 | 25 |
+
+The seven extra cases passed four checks and reproduced
+three more failures. Both FP8 tests failed at the adjacent
+BF16 endpoints for expert 208. The other failed while
+reconstructing layer 1 attention context. These local
+results cannot establish the outcome of another hosted run.
+The two strict rejections in T1132 remain incomplete paths.
+
+Investigate the 12 warmup cases across seeds 789–791,
+starting at seed 789, query 819. Isolate the first context
+rounding difference before the four head and swap
+checks, compare expert 3 projection inputs at seed 791 for
+the six indexed expert cases, and replay the two expert 208
+reductions on identical inputs before expanding to nine FP8
+experts.

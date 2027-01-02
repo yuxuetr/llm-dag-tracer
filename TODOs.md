@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P912–P916](#p912p916-design-and-acceptance) — **1/5 tasks complete** (T1163–T1167).
+[P912–P916](#p912p916-design-and-acceptance) — **2/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
@@ -9361,9 +9361,9 @@ bounds. The remote run at a84d2b2 predates T1160–T1162.
 
 ## P913 — Bind the FP8 inventory to decoder ownership
 
-**Progress** — **0/1 engine tasks complete** (T1164). **P0**
+**Progress** — **1/1 engine tasks complete** (T1164). **P0**
 
-- [ ] **T1164** *(TODO)* T1163. Reject a conflicting expert count or an explicit V3.2 MLP schedule inconsistent with the supported physical layout. Check unchanged and mutated headers, reordered layers and the adjacent V3 family.
+- [x] **T1164** *(DONE)* T1163. Reject a conflicting expert count or an explicit V3.2 MLP schedule inconsistent with the supported physical layout. Check unchanged and mutated headers, reordered layers and the adjacent V3 family. — Both builds passed five cases. The unchanged V3.2 headers now reject swapped layers and a 128-expert override. [T1164](calibration/verification.md#t1164-results).
 
 ## P914 — Check the physical FP8 inputs before rounding
 

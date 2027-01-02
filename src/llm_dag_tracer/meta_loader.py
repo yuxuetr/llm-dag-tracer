@@ -74,6 +74,7 @@ from llm_dag_tracer.schema import (
   Seq2SeqParams,
   TraceMode,
   check_config_scalars,
+  check_expert_groups,
   check_falcon_layout,
   check_generation_count,
   check_granite_position,
@@ -1414,15 +1415,7 @@ def _check_sparse_schedule(config: PretrainedConfig, depth: int) -> None:
   groups = dimension("n_group")
   selected = dimension("topk_group")
   # V2 selects groups by maximum score. The other routers sum the best two.
-  minimum = 1 if v2 else 2
-  if experts % groups or experts // groups < minimum:
-    raise ValueError(
-      f"n_group={groups} must split {experts} experts evenly with at least {minimum} each."
-    )
-  if selected > groups:
-    raise ValueError(f"topk_group={selected} exceeds n_group={groups}.")
-  if top_k > selected * (experts // groups):
-    raise ValueError("num_experts_per_tok exceeds the selected groups' capacity.")
+  check_expert_groups(experts, groups, selected, top_k, minimum=1 if v2 else 2)
 
 
 _UNIFORM_WINDOW_FAMILIES = ("mistral", "mixtral", "phi3", "starcoder2", "qwen3_moe")

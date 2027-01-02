@@ -747,6 +747,12 @@ The same grouping can represent a global exchange of dense and sparse
 labels. Use the graph parameters or physical tensors to verify the
 labels themselves. An unfolded layer list leaves this check unknown.
 
+When the declarations establish active V3 or V3.2 routers, the
+[group checks](calibration/verification.md#t1171-results) reject
+uneven splits, fewer than two experts per group and selections beyond
+the available groups or experts. Raw comparisons use supplied values
+only. Folding checks the effective settings including defaults.
+
 With a complete tensor match, the Python verifier exposes
 [`checkpoint.storage_bytes_by_role`](calibration/verification.md#t534-results).
 Sum `parameters`, `stored_aliases`, `mtp_parameters`, `buffers` and

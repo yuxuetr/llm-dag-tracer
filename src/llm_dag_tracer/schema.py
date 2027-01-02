@@ -327,6 +327,49 @@ DEEPSEEK_EXPERT_KEYS = {
 }
 
 
+def check_expert_groups(
+  experts: int | None,
+  groups: int,
+  selected: int | None,
+  top_k: int | None,
+  *,
+  minimum: int = 2,
+  prefix: str = "",
+) -> None:
+  """Check only the inequalities supported by the available positive dimensions."""
+  if experts is not None and (experts % groups or experts // groups < minimum):
+    raise ValueError(
+      f"{prefix}n_group={groups} must split {experts} experts evenly with at least {minimum} each."
+    )
+  if selected is None:
+    return
+  if selected > groups:
+    raise ValueError(f"{prefix}topk_group={selected} exceeds n_group={groups}.")
+  if experts is not None and top_k is not None and top_k > selected * (experts // groups):
+    raise ValueError(f"{prefix}num_experts_per_tok exceeds the selected groups' capacity.")
+
+
+def _check_deepseek_groups(data: dict, family: str, prefix: str) -> None:
+  kinds = data.get("mlp_layer_types") if family == "deepseek_v32" else None
+  depth, dense = data.get("num_hidden_layers"), data.get("first_k_dense_replace")
+  if kinds is not None:
+    if not isinstance(kinds, list) or "sparse" not in kinds:
+      return
+  elif type(depth) is not int or type(dense) is not int or dense >= depth:
+    return
+  for key in ("n_group", "topk_group", "num_experts_per_tok"):
+    if key in data and (type(data[key]) is not int or data[key] <= 0):
+      raise ValueError(f"Invalid {prefix}{key}")
+  if "n_group" not in data:
+    return
+  # A conflicting alias has its own diagnostic. It cannot supply a bank size.
+  counts = [data[k] for k in DEEPSEEK_EXPERT_KEYS[family] if data.get(k) is not None]
+  experts = counts[0] if counts and all(type(n) is int and n == counts[0] for n in counts) else None
+  check_expert_groups(
+    experts, data["n_group"], data.get("topk_group"), data.get("num_experts_per_tok"), prefix=prefix
+  )
+
+
 def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
   """Check literal declarations before a framework can coerce or discard them."""
 
@@ -355,11 +398,12 @@ def check_config_scalars(data: dict[str, Any], prefix: str = "") -> None:
       raise ValueError(f"Invalid {path}{key}")
 
   family = data.get("model_type")
-  if family in DEEPSEEK_EXPERT_KEYS:
+  if isinstance(family, str) and family in DEEPSEEK_EXPERT_KEYS:
     # The live attribute alias can erase an otherwise valid routed count.
     for key in ("n_routed_experts", "num_local_experts"):
       if key in data and data[key] is None:
         raise ValueError(f"Invalid {prefix}{key}=None")
+    _check_deepseek_groups(data, family, prefix)
   if family == "falcon":
     check_falcon_layout(data, prefix)
   if family == "recurrent_gemma":

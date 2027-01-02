@@ -39292,3 +39292,30 @@ proof or unfolded map cannot verify this field. Request
 `mlp_partition` explicitly in strict mode. It compares groups
 by first occurrence. It cannot tell globally exchanged MLP
 labels apart or replace the graph and storage checks.
+
+### T1171 results
+
+Run both [T1163 environments](#t1163-results) with
+
+```sh
+python tests/check_warnings.py -q tests/test_config.py tests/test_verify.py \
+  -k 'deepseek or sparse_and_hybrid or expert_schedule or indexed_mlp_partition or router_declarations'
+```
+
+Both new tests first accepted an impossible three-way split
+of eight experts. After sharing the capacity check with the
+effective model, all 55 selected cases passed per build.
+The selected groups must contain at least the requested
+number of experts. The two-best rule applies to the grouped
+V3 family. V2 can still take the maximum of a singleton group.
+Raw comparisons skip inactive routers and never borrow a
+missing selection count from a default. The effective config
+continues to check defaults before folding.
+
+For each T1167 V3, R1 and V3.2 release, run `load_config_json`
+and `compare_config` on the original and three independent
+edits. Set the group count to seven, the selected groups to
+one more than available or the top-k to one above selected
+capacity. Both builds rejected all 18 changes by key.
+Standalone tensor storage establishes geometry only. Ruff
+and Pyright passed.

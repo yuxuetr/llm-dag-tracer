@@ -2546,6 +2546,56 @@ def test_null_deepseek_expert_declaration(pair, family):
       fields(({**raw, key: None}, doc))
 
 
+@pytest.mark.parametrize("family", ["deepseek_v3", "deepseek_v32"])
+def test_declared_deepseek_group_capacity(pair, family):
+  from llm_dag_tracer.meta_loader import load_config_json
+
+  _, doc = pair
+  raw = {
+    "model_type": family,
+    "num_hidden_layers": 4,
+    "first_k_dense_replace": 2,
+    "n_group": 2,
+    "topk_group": 1,
+    "num_experts_per_tok": 4,
+    "num_experts" if family == "deepseek_v32" else "num_local_experts": 8,
+  }
+
+  def check(data):
+    load_config_json(json.dumps(data))
+    assert fields((data, doc))["num_experts"]["expected"] == 8
+
+  check(raw)
+  for key, value in (
+    ("n_group", 3),
+    ("n_group", 8),
+    ("n_group", True),
+    ("topk_group", 0),
+    ("topk_group", 1.0),
+    ("topk_group", 3),
+    ("topk_group", None),
+    ("num_experts_per_tok", 5),
+  ):
+    edited = {**raw, key: value}
+    with pytest.raises(ValueError, match=key):
+      fields((edited, doc))
+    with pytest.raises(ValueError, match=key):
+      load_config_json(json.dumps(edited))
+  check(dict(raw, first_k_dense_replace=4, n_group=3))
+  if family == "deepseek_v32":
+    check(dict(raw, mlp_layer_types=["dense"] * 4, n_group=3))
+    with pytest.raises(ValueError, match="n_group"):
+      check(dict(raw, first_k_dense_replace=4, mlp_layer_types=["sparse"] * 4, n_group=3))
+  else:
+    with pytest.raises(ValueError, match="n_group"):
+      check(dict(raw, mlp_layer_types=["dense"] * 4, n_group=3))
+  # Without the selected group count the raw input cannot establish capacity.
+  del raw["topk_group"]
+  check(dict(raw, num_experts_per_tok=5))
+  conflict = dict(raw, n_routed_experts=7)
+  assert fields((conflict, doc))["num_experts"]["status"] == "conflict"
+
+
 def test_sparse_and_hybrid_mutations(pair):
   config, doc = pair
   config["model_type"] = "qwen3_moe"

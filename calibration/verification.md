@@ -38177,3 +38177,25 @@ both weight-only exclusions and all weight-only changes
 from [T1046](#t1046-results). A missing chunk, a flipped
 input at position 61 and tied groups fail independently.
 See [T1140](#t1140-results) for Linux results.
+
+### T1136 results
+
+Repeat the [T1127 setup](#t1127-results) with
+`-k 'joint_context_midpoint or joint_context_rounding or joint_cutoff_rotary'`.
+Both macOS builds and the offline Linux CPU probe passed
+five tests each. The Linux failure is layer 1, head 2,
+channel 0 of the seed 789 FP16 step. With 2,049 stored
+probabilities and values the FP64 sum is 0.005056381600439863.
+The midpoint is 0.0050563812255859375. The decoder gave
+0.005054473876953125, the lower neighbor. An FP32 matrix
+product on promoted inputs gave 0.005056385882198811.
+
+Require exact replay from the two tensors at the native
+precision. Also check the FP64 sum independently. For FP16
+only, the adjacent result must be within 0.0002 FP16 steps
+of a midpoint on the reference scale, as in [T1067](#t1067-results).
+A one-step change to the captured result fails exact replay.
+The synthetic reference at one FP32 step above the midpoint
+at 1 passes both neighboring values, while two steps reject
+the lower value. BF16 retains exact agreement. A matching
+replay cannot establish the kernel's reduction order.

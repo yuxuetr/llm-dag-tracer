@@ -2586,6 +2586,37 @@ def local_attention(call, layer, *, case=ORIGINAL_PREFIX):
   return dots, probability @ call["value"].double()
 
 
+def check_context_rounding(role, reference, observed):
+  rounded = reference.to(observed.dtype)
+  if torch.equal(observed, rounded):
+    return
+  if observed.dtype != torch.float16 or not torch.equal(
+    torch.nextafter(rounded, observed), observed
+  ):
+    raise a.NumericalConflict(f"{role} beyond adjacent FP16 value")
+  # Retain the head comparison's bound of 0.0002 FP16 steps from a midpoint.
+  changed = rounded != observed
+  left, right = rounded[changed].double(), observed[changed].double()
+  offset = (reference[changed] - (left + right) / 2) / (left - right)
+  if not (offset.abs() < 0.0002).all():
+    raise a.NumericalConflict(f"{role} outside midpoint bound")
+
+
+def test_joint_context_midpoint():
+  high = torch.tensor([1 + 2**-10], dtype=torch.float16)
+  low = torch.ones_like(high)
+  midpoint = (high.double() + low.double()) / 2
+  reference = midpoint + 2**-23
+  check_context_rounding("context", reference, low)
+  check_context_rounding("context", reference, high)
+  with pytest.raises(a.NumericalConflict, match="context"):
+    check_context_rounding("context", reference + 2**-23, low)
+  with pytest.raises(a.NumericalConflict, match="context"):
+    check_context_rounding("context", reference, low - 2**-11)
+  with pytest.raises(a.NumericalConflict, match="context"):
+    check_context_rounding("context", reference, (high + 2**-7).bfloat16())
+
+
 def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):
   for role in ("dots", "scores", "softmax", "probabilities", "context"):
     if call.get(role) is None:
@@ -2629,7 +2660,8 @@ def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):
   from_scores = probability @ v
   from_softmax = soft.double() @ v
   weighted = call["probabilities"].double() @ v
-  exact("context", weighted.to(dtype))
+  exact("context", call["probabilities"] @ call["value"])
+  check_context_rounding(f"layer {layer}: context", weighted, call["context"])
   return {
     "reference": target,
     "dots": normalized_scores(dots.double() * call["scale"], case.dropped[layer]) @ v,
@@ -2649,6 +2681,12 @@ def test_joint_context_rounding(pinned_yarn, dtype):
   check_context_reads(model, run, live_index_step, calls)
   for i, call in enumerate(calls):
     stages = eager_stages(call, i)
+    observed = call["context"]
+    adjacent = torch.nextafter(observed, torch.full_like(observed, torch.inf))
+    altered = observed.clone()
+    altered[0, 2, 0, 0] = adjacent[0, 2, 0, 0]
+    with pytest.raises(a.NumericalConflict, match="context"):
+      eager_stages({**call, "context": altered}, i)
     effects = {
       "scores": stages["scores"] - stages["reference"],
       "softmax": stages["softmax"] - stages["scores"],

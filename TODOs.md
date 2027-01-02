@@ -6,6 +6,7 @@ generative model verification, then completeness and breadth.
 [P868–P872](#p868p872-design-and-acceptance) — **4/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 [P874](#p874--recompute-fp64-routing-margins) — **1/1 tasks complete** (T1125, CI follow-up).
+[P875](#p875--diagnose-full-router-ambiguity-across-hosts) — **0/1 tasks complete** (T1126, CI follow-up).
 
 
 [P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
@@ -8941,6 +8942,22 @@ both sides of the 1e-6 cutoff, keep exact candidate IDs and
 the existing 1e-13 margin bound. Do not suppress ambiguous rows.
 
 - [x] **T1125** *(DONE)* T1122. Replace four recorded FP64 margin expectations with independent scalar references. Reject stale margins and swapped operands before the final collection replay. — Six tests passed per local build. Both V2 seeds agreed at all seven batch sizes and the V3.2 threshold classifications matched. [T1125](calibration/verification.md#t1125-results).
+
+
+## P875 — Diagnose full-router ambiguity across hosts
+
+**Progress** — **0/1 engine tasks complete** (T1126). **P0**
+
+Seven Ubuntu failures share two FP16 ranking boundaries.
+Local reductions on both builds did not reproduce either
+rejection. The exception currently identifies the affected
+stage and row only. On strict rejection record the two
+candidate IDs, scores, live margin and digests of the row,
+gate weights and bias. Verify the diagnostics on forced
+group and expert cutoffs, with a changed operand and a
+missing trace. Preserve the exception and every threshold.
+
+- [ ] **T1126** *(TODO)* T1125. Attach reproducible operand evidence to full-gate cutoff failures for the next Linux comparison.
 
 
 ## P872 — Reconcile measured coverage

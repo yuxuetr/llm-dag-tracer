@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P868–P872](#p868p872-design-and-acceptance) — **4/5 tasks complete** (T1119–T1123).
+[P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 [P874](#p874--recompute-fp64-routing-margins) — **1/1 tasks complete** (T1125, CI follow-up).
 [P875](#p875--diagnose-full-router-ambiguity-across-hosts) — **1/1 tasks complete** (T1126, CI follow-up).
@@ -8962,6 +8962,6 @@ missing trace. Preserve the exception and every threshold.
 
 ## P872 — Reconcile measured coverage
 
-**Progress** — **0/1 engine tasks complete** (T1123). **P1**
+**Progress** — **1/1 engine tasks complete** (T1123). **P1**
 
-- [ ] **T1123** *(TODO)* T1122. Reconcile both test collections and pinned fields, replay archived numerical evidence and prioritize the remaining verification gaps.
+- [x] **T1123** *(DONE)* T1122. Reconcile both test collections and pinned fields, replay archived numerical evidence and prioritize the remaining verification gaps. — Each local build passed 7,668 Python and 93 Rust tests. The native rebuild and 410 profiles matched. The 50 Ubuntu failures on the previous revision remain separately tracked. [T1123](calibration/verification.md#t1123-results).

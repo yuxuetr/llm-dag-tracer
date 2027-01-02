@@ -37675,3 +37675,25 @@ substitution to the idle selection failed as required.
 Restoring the original two matrices reproduced the entire
 baseline. This only isolates the last rounding decision.
 The complete FP8 round trip changed the routed vector.
+
+### T1122 results
+
+Run the T1119 command with `-k v3_expert_fp8_stacked`.
+Convert six named 2D matrices for IDs 89 and 208 under the
+first routed layer prefix. Independently concatenate gate
+then up and stack both expert rows before conversion.
+Use the plain weight reverse operation for each independent
+matrix and the generic expert reverse operation for each
+bank. Split the packed weights at row 2,048 and the scale
+grid at row 16.
+
+Both builds matched 88,080,384 E4M3 bytes, 5,376 UE8M0
+entries and all reconstructed BF16 elements. The independent
+reference also checked each stacked code against the source.
+Exchanging IDs or gate and up, removing or duplicating an
+owner, removing a scale row on the expert axis and changing
+one bit of an idle expert's weights, scales or reconstructed
+values all failed. The restored bank passed. ID 89 is idle
+under the first correction buffer at seed 792, row 83.
+The test compares storage for both IDs regardless of
+selection. It does not execute a fused FP8 kernel.

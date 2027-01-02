@@ -2172,6 +2172,15 @@ with the factors from separate calls. This covers the three
 observed substitutions. Released FP8 weights and activation
 quantization remain outside the numerical comparison.
 
+Use `-k v3_expert_fp8` in `tests/test_deepseek_experts.py`
+for the synthetic CPU conversion checks. They validate
+[scale ownership](calibration/verification.md#t1119-results)
+and [E4M3 bytes](calibration/verification.md#t1120-results)
+before checking reconstructed BF16 projections. The tests
+[replay a rounding boundary](calibration/verification.md#t1121-results)
+through the parent and compare [separate and stacked expert
+weights](calibration/verification.md#t1122-results). They
+require no model downloads or hardware FP8 kernels.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

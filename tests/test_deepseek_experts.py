@@ -2035,3 +2035,71 @@ def test_v3_expert_fp8_parent(v3_wide, fp8_208, monkeypatch):
     for key, source in original.named_parameters():
       bank.get_parameter(key)[index].copy_(source[0])
   exact(capture_parent(parent, row, active), baseline)
+
+
+def check_expert_stack(physical, ids, parts, bank):
+  owners = {(expert, part) for expert in ids for part in parts}
+  if (
+    not owners
+    or owners != physical.keys()
+    or len(owners) != len(ids) * len(parts)
+    or any(t.size(0) != len(ids) for t in bank)
+  ):
+    raise ValueError("invalid expert ownership")
+  for i, expert in enumerate(ids):
+    for field, (label, stacked) in enumerate(
+      zip(("weight", "scale", "restored"), bank, strict=True)
+    ):
+      # Scale rows follow the same gate/up split as the packed weight rows.
+      for part, actual in zip(parts, stacked[i].chunk(len(parts)), strict=True):
+        expected = physical[expert, part][field]
+        assert actual.dtype == expected.dtype and torch.equal(
+          actual.view(torch.uint8), expected.view(torch.uint8)
+        ), f"expert {expert} {part} {label}"
+
+
+@pytest.mark.parametrize("key", ["gate_up_proj", "down_proj"])
+@torch.no_grad()
+def test_v3_expert_fp8_stacked(router_config, expert_fp8_ops, fp8_208, key):
+  _, original, _ = fp8_208
+  other, _ = isolated_expert(router_config, 89, torch.bfloat16, DeepseekV32Experts)
+  # ID 89 is idle for the first gate. Keep both experts in the stored representation.
+  ids = (89, 208)
+  matrices = (other.get_parameter(key)[0], original.get_parameter(key)[0])
+  parts = ("gate_proj", "up_proj") if key == "gate_up_proj" else (key,)
+  physical = {}
+  for expert, matrix in zip(ids, matrices, strict=True):
+    for part, source in zip(parts, matrix.chunk(len(parts)), strict=True):
+      name = (
+        f"model.layers.{router_config.first_k_dense_replace}.mlp.experts.{expert}.{part}.weight"
+      )
+      out = expert_fp8_ops.convert({name: source})
+      w, s = out[name], out[name + "_scale_inv"]
+      y = expert_fp8_ops.reverse_op.convert({"weight": w, "weight_scale_inv": s})["weight"]
+      physical[expert, part] = w, s, y
+
+  stacked = torch.stack(matrices)
+  out = expert_fp8_ops.convert({key: stacked})
+  restored = restore_expert(expert_fp8_ops, key, stacked, out)
+  bank = out[key], out[key + "_scale_inv"], restored
+  assert bank[1].dtype == torch.float8_e8m0fnu
+  check_expert_stack(physical, ids, parts, bank)
+  with pytest.raises(ValueError, match="expert ownership"):
+    check_expert_stack(physical, ids, parts, (bank[0], bank[1][:1], restored))
+  with pytest.raises(ValueError, match="expert ownership"):
+    check_expert_stack({}, ids, parts, bank)
+  for wrong in (ids[:1], (89, 89)):
+    with pytest.raises(ValueError, match="expert ownership"):
+      check_expert_stack(physical, wrong, parts, bank)
+  with pytest.raises(AssertionError, match="208.*weight"):
+    check_expert_stack(physical, ids[::-1], parts, bank)
+  if len(parts) == 2:
+    with pytest.raises(AssertionError, match="89.*up_proj.*weight"):
+      check_expert_stack(physical, ids, parts[::-1], bank)
+  for matrix, label in zip(bank, ("weight", "scale", "restored"), strict=True):
+    bits = matrix.view(torch.uint8)
+    bits[0, 0, 0] ^= 1
+    with pytest.raises(AssertionError, match=f"89.*{label}"):
+      check_expert_stack(physical, ids, parts, bank)
+    bits[0, 0, 0] ^= 1
+  check_expert_stack(physical, ids, parts, bank)

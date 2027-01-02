@@ -1174,6 +1174,12 @@ def test_deepseek_fp8_release(tmp_path, repo):
     verify.stacked_expert_layout(graph, cfg, archive.tensors)
   block[0] = 128
   if indexed:
+    # Keep the same total number of experts, but exchange two adjacent layers.
+    schedule = model.config.mlp_layer_types.copy()
+    schedule[2:4] = ["sparse", "dense"]
+    for key, value in (("mlp_layer_types", schedule), ("num_experts", 128)):
+      with pytest.raises(ValueError, match=key):
+        verify.stacked_expert_layout(graph, {**cfg, key: value}, archive.tensors)
     # Both name variants must work independent of the installed Transformers revision.
     key = "model.layers.0.self_attn.indexer.weights_proj.weight"
     renamed = key.replace("indexer.", "indexer.selector.")

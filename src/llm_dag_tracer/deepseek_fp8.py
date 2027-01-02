@@ -59,6 +59,22 @@ def verify_storage(cfg: dict, tensors: dict) -> dict:
   ):
     raise ValueError("unsupported DeepSeek FP8 layer schedule or routing")
 
+  # Raw inventories can arrive without passing through the config loader.
+  if "num_local_experts" in cfg and dimension("num_local_experts") != experts:
+    raise ValueError("DeepSeek FP8 num_local_experts conflicts with n_routed_experts")
+  if indexed:
+    if cfg.get("num_experts") is not None and dimension("num_experts") != experts:
+      raise ValueError("DeepSeek FP8 num_experts conflicts with n_routed_experts")
+    # V3.2 dispatches by the explicit schedule when present. The supported
+    # release layout has a dense prefix and a separately appended predictor.
+    schedule = cfg.get("mlp_layer_types")
+    if schedule is not None:
+      if not isinstance(schedule, list) or len(schedule) != depth:
+        raise ValueError(f"invalid DeepSeek FP8 mlp_layer_types for {depth} layers")
+      for i, kind in enumerate(schedule):
+        if kind != ("dense" if i < dense else "sparse"):
+          raise ValueError(f"DeepSeek FP8 mlp_layer_types[{i}] conflicts with the expert layout")
+
   remaining = set(tensors)
   mtp = {"tensors": 0, "elements": 0, "storage_bytes": 0, "quant_aux_bytes": 0, "buffer_bytes": 0}
   prefix = f"model.layers.{depth}."

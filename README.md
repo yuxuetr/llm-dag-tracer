@@ -729,6 +729,11 @@ The [FP8 audit](calibration/verification.md#t768-results) reports decoder
 and predictor scale counts and cross-shard pairs in `storage_delta.fp8`.
 The matrix reader also checks each dtype's byte count separately.
 The scale format declaration and the header's stored dtype are distinct.
+The [FP8 layout check](calibration/verification.md#t1164-results)
+requires the local expert count to agree with the routed count.
+For V3.2 it also checks the legacy `num_experts` input and each
+explicit `mlp_layer_types` entry against the stored dense prefix
+and sparse suffix. The appended predictor is counted separately.
 
 With a complete tensor match, the Python verifier exposes
 [`checkpoint.storage_bytes_by_role`](calibration/verification.md#t534-results).

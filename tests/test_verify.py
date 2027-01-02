@@ -3162,6 +3162,27 @@ def test_deepseek_fp8_scope(pair, family):
 
   result = check(tensors)
   assert result["status"] == "matched_inventory" and result["unique_params"] == unique
+  assert check(tensors, changes={"num_local_experts": 4}) == result
+  if indexed:
+    from llm_dag_tracer.deepseek_fp8 import verify_storage
+
+    for schedule in (None, ["dense", "sparse"]):
+      assert check(tensors, changes={"mlp_layer_types": schedule, "num_experts": 4}) == result
+    with pytest.raises(ValueError, match=r"mlp_layer_types\[0\]"):
+      check(tensors, changes={"mlp_layer_types": ["sparse", "dense"]})
+    # Direct header checks also accept raw input without constructing a config.
+    for schedule in (["dense"], ["dense", "sparse", "sparse"], "dense", ["dense", "unknown"]):
+      with pytest.raises(ValueError, match="mlp_layer_types"):
+        verify_storage(dict(cfg, mlp_layer_types=schedule), tensors)
+    with pytest.raises(ValueError, match="num_experts"):
+      check(tensors, changes={"num_experts": 2})
+  else:
+    # V3 ignores both extras and dispatches by first_k_dense_replace.
+    assert (
+      check(tensors, changes={"mlp_layer_types": ["sparse", "dense"], "num_experts": 2}) == result
+    )
+  with pytest.raises(ValueError, match="num_local_experts"):
+    check(tensors, changes={"num_local_experts": 2})
   assert result["buffer_bytes"] == 32 and result["mtp"]["buffer_bytes"] == 16
   sizes = result["storage_bytes_by_role"]
   assert sum(sizes.values()) == result["storage_bytes"]

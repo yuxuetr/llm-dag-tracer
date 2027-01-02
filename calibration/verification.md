@@ -39120,3 +39120,23 @@ values. The legacy-only 64-expert control now points to
 setting the effective count to 128 on the config object,
 folding follows the live router. The retained legacy field
 does not override this change.
+
+### T1164 results
+
+Run `python tests/check_warnings.py -q tests/test_verify.py tests/test_sharded_headers.py -k deepseek_fp8`
+in both [T1163 environments](#t1163-results). All five
+cases passed per build. The V3.2 release has 61 decoder
+layers and a separate predictor. Swapping the last dense
+layer and first sparse layer preserves every aggregate
+count. The prior layout check accepted the unchanged
+headers. It now reports `mlp_layer_types[2]`. Changing
+only the legacy count to 128 fails at `num_experts`.
+
+The two-layer controls also cover omitted, null, exact,
+reversed and malformed schedules. Exercise malformed
+lengths directly at the raw storage entry point because
+the official config constructor already rejects them.
+V3 ignores the two V3.2-specific controls. Both families
+reject conflicting `num_local_experts`. V3, R1 and V3.2
+each retained 163 shards and 116 decoder expert banks.
+All three index byte discrepancies remain.

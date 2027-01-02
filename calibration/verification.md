@@ -39061,3 +39061,33 @@ probabilities belong to the mathematical reference.
 The fused kernel's internal weights remain unobserved.
 The mixed control does not prove that the hosted failure
 had the same cause.
+
+### T1162 results
+
+Use the [T1159 environments](#t1159-results) with
+`python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_expert or joint_context or joint_cutoff_states or joint_cutoff_rotary'`.
+Both macOS builds ran the selection together. Partition
+the same IDs on offline Linux with pytest into expert,
+context and cutoff groups.
+
+| Rerun | Locked macOS | Source macOS | Linux CPU |
+| --- | ---: | ---: | ---: |
+| Expert | 9 | 9 | 9 |
+| Context | 11 | 11 | 11 |
+| Cutoff states and rotary | 4 | 4 | 4 |
+| Passed / selected | 24 / 24 | 24 / 24 | 24 / 24 |
+
+All three a84d2b2 failures are in the selection. Comparing
+the latest result for each ID over T1159–T1162 with the
+new collection gave 7,711 distinct passes per macOS build.
+The last rerun covered 24 IDs, including the new mixed
+witness. Ruff and both Pyright runs passed. No changes
+were made to public evidence, field counts or Rust.
+
+The next hosted run must still check all three IDs. The
+local results cannot confirm a fix on that worker. For
+any remaining midpoint rejection, reconstruct the two
+T1161 vectors before considering additional arithmetic.
+In particular a single unexplained SDPA coordinate remains
+a failure. The multi-coordinate control alone cannot
+explain such a result.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P894–P897](#p894p897-design-and-acceptance) — **0/4 tasks complete** (T1145–T1148).
+[P894–P897](#p894p897-design-and-acceptance) — **1/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
@@ -9165,9 +9165,9 @@ execution or new public field coverage.
 
 ## P894 — Reconstruct the nine expert rows
 
-**Progress** — **0/1 engine tasks complete** (T1145). **P0**
+**Progress** — **1/1 engine tasks complete** (T1145). **P0**
 
-- [ ] **T1145** *(TODO)* T1144. Compare all 27 physical projections with 18 packed matrices, checking E4M3 codes, UE8M0 grids and reconstructed BF16 by original ID. Exercise missing, exchanged and corrupted evidence. Verify the isolated projections against FP64.
+- [x] **T1145** *(DONE)* T1144. Compare all 27 physical projections with 18 packed matrices, checking E4M3 codes, UE8M0 grids and reconstructed BF16 by original ID. Exercise missing, exchanged and corrupted evidence. Verify the isolated projections against FP64. — Both macOS builds passed 13 checks covering 396,361,728 weight codes and 24,192 scales. [T1145](calibration/verification.md#t1145-results).
 
 ## P895 — Check the products consumed by the parent
 

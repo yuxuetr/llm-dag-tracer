@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P881](#p881--separate-query-1383-rejections) — **0/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
@@ -9013,3 +9014,21 @@ production dependencies or public schema changes.
 **Progress** — **1/1 engine tasks complete** (T1131). **P1**
 
 - [x] **T1131** *(DONE)* T1130. Recheck affected suites, inventory remaining failures and distinguish local, Linux CPU and hosted results. Prioritize unresolved routing gaps before nine-expert FP8 reconstruction. Keep synthetic evidence separate from public field coverage. — Both macOS builds passed all 511 affected cases. The Linux sample passed 55 of 79, including 28 previous failures. Two new ambiguous comparisons require T1132. [T1131](calibration/verification.md#t1131-results).
+
+
+## P881 — Separate query 1383 rejections
+
+**Progress** — **0/1 engine tasks complete** (T1132). **P0**
+
+The two newly failing cases in [T1131](calibration/verification.md#t1131-results)
+share the same FP16 gate input. Replay the original sampler
+as a mandatory full positive control in both policies. Also
+test matched draws and independently rank the live and
+pre-cast weight projections on that input. Require the exact
+strict rejection at the affected stage if and only if its
+measured margin is ambiguous. Check the full position lists
+and crossed gate effects on every unambiguous path. Reject
+an unrelated error, missing row or incorrect boundary.
+Do not count a rejected path as a complete validation.
+
+- [ ] **T1132** *(TODO)* T1131. Verify the two seed 791 boundaries on Linux and both local builds. Keep the other 22 failures visible and separate from these controls.

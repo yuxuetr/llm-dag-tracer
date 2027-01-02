@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P917–P926](#p917p926-design-and-acceptance) — **6/10 tasks complete** (T1168–T1177).
+[P917–P926](#p917p926-design-and-acceptance) — **7/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9453,9 +9453,9 @@ released weight values.
 
 ## P924 — Qualify the closest native releases
 
-**Progress** — **0/1 engine tasks complete** (T1175). **P1**
+**Progress** — **1/1 engine tasks complete** (T1175). **P1**
 
-- [ ] **T1175** *(TODO)* T1174. Isolate the 43 six-gap releases by identity. Check both modes against the independently measured subtotals and document residual blockers on a dense decoder. Reject missing profiles and unsupported completeness claims.
+- [x] **T1175** *(DONE)* T1174. Isolate the 43 six-gap releases by identity. Check both modes against the independently measured subtotals and document residual blockers on a dense decoder. Reject missing profiles and unsupported completeness claims. — Each build matched 258 subtotals across 43 releases and rejected 86 omissions and 258 false completeness claims. [T1175](calibration/verification.md#t1175-results).
 
 ## P925 — Reproduce the six disputed fields
 

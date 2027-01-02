@@ -898,6 +898,36 @@ def test_router_topk_includes_group_calls_on_every_original_layer():
   check_router_work(model, graph)
 
 
+def test_indexer_work_uses_original_layer_count():
+  from test_generative_cohort import indexed_config
+
+  from llm_dag_tracer import trace_model
+
+  graph = trace_model(indexed_config(index_topk=3), mode="decode", cache_len=5, enrich=False)
+  (group,) = graph.layer_folding.mappings
+  assert group.original_layer_indices == [0, 1]
+  ops = {"aten.topk.default", "aten.searchsorted.Tensor", "aten.index_put_.default"}
+  nodes = [n for n in graph.nodes if n.op in ops]
+  assert {n.op for n in nodes} == ops
+  clean = audit([("indexed", graph)])
+  for node in nodes:
+    assert node.flops == 0 and node.repeat_count == 2
+    node.repeat_count = 1
+    with pytest.raises(ValueError, match=node.id):
+      audit([("indexed", graph)])
+    node.repeat_count = 2
+  group.repeat_count = 1
+  with pytest.raises(ValueError, match="repeat"):
+    audit([("indexed", graph)])
+  group.repeat_count = 2
+  for invalid in (0, 2):
+    group.original_layer_indices[1] = invalid
+    with pytest.raises(ValueError, match="repeat"):
+      audit([("indexed", graph)])
+  group.original_layer_indices[1] = 1
+  assert audit([("indexed", graph)]) == clean
+
+
 def test_opaque_work_distinguishes_items_from_output_volume():
   from torch.utils._python_dispatch import TorchDispatchMode
   from torch.utils.flop_counter import FlopCounterMode

@@ -39391,3 +39391,32 @@ that cell. Compare to the unchanged replay with
 `compute_subtotals`. Both builds rejected all 828 changes
 by mode and field and recovered all clean pairs. No new
 complete FLOP total follows from matching those subtotals.
+
+### T1174 results
+
+Run `python tests/check_warnings.py -q tests/test_operator_work.py tests/test_verification_matrix.py -k 'test_operator_work or conditional_arithmetic or replayed_subtotals'`.
+The folded indexer test first accepted a changed repeat and
+later an out-of-range original layer. Both builds now pass
+86 tests, Ruff and Pyright. The standalone operator audit
+checks the original indices and declared repeat before
+expanding logical work. The separate graph totals verifier
+already checked repeat counts in full matrix replay.
+
+For each opaque cell in T1172, load the corresponding graph
+and check that `operator_gaps.audit` on the graph reproduces
+the entire sites list. Read selected pairs from the ID tensor,
+candidate and query counts from the inputs and indexed writes
+from batch size times destination row width. Compare multiplicity
+to the number of original layers in the owning group.
+
+| Per build | Top-k | Searchsorted | Indexed writes | Expanded calls |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill | 32 | 2 | 0 | 1,485 |
+| Decode | 32 | 2 | 2 | 1,546 |
+
+In the locked pre-fix standalone audit, increasing one repeat
+by one passed on 22 selections, four searches and two writes.
+Repeat after the fix. Separately enlarge the first output's
+last dimension and remove one incoming edge. Both builds
+rejected all 210 changes and recovered all 36 original
+profiles. Internal kernel FLOPs remain unknown.

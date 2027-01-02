@@ -13,6 +13,8 @@ from pathlib import Path
 from llm_dag_tracer import GraphIR, verify
 from llm_dag_tracer.schema import (
   OpNode,
+  lookup_folded_origins,
+  lookup_folded_repeat,
   match_folded_layer_namespace,
   read_json_unique,
   tensor_bytes,
@@ -1695,6 +1697,26 @@ def audit(graphs: Iterable[tuple[str, GraphIR]]) -> dict:
         measured = row.setdefault("expanded_work", {"flops": None})
         units = _kernel_work(node, links, path)
         if node.op != "aten.baddbmm.default":
+          # These calls add no recorded matrix FLOPs. A wrong multiplicity
+          # can change the logical byte count without affecting either product total.
+          folding = graph.layer_folding
+          owner = match_folded_layer_namespace(node.namespace)
+          if folding.folded and owner:
+            idx, _, token = owner
+            origins = lookup_folded_origins(folding, token, idx, node.namespace)
+            if (
+              repeat != lookup_folded_repeat(folding, token, idx, node.namespace)
+              or repeat != len(origins)
+              or len(set(origins)) != repeat
+              or any(not 0 <= i < folding.original_num_layers for i in origins)
+              or not any(
+                m.traced_layer_idx == idx and m.original_layer_indices == origins
+                for m in folding.mappings
+              )
+            ):
+              raise ValueError(f"wrong kernel repeat at {path}/{node.id}")
+          elif (folding.folded or owner) and repeat != 1:
+            raise ValueError(f"unbound kernel repeat at {path}/{node.id}")
           row.setdefault("calls", []).append(
             dict(path=path, id=node.id, namespace=node.namespace, repeat_count=repeat, **units)
           )

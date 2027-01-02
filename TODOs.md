@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P905–P908](#p905p908-design-and-acceptance) — **0/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
@@ -9253,3 +9254,46 @@ observations. Report what the worker did not expose.
 **Progress** — **1/1 engine tasks complete** (T1155). **P1**
 
 - [x] **T1155** *(DONE)* T1154. Rerun the affected IDs and negative controls on both macOS builds and Linux. Record strict exclusions and remaining gaps relative to the hosted worker. — All 537 IDs passed per environment across the series, including the 53 reruns. Hosted verification of the new branch remains separate. [T1155](calibration/verification.md#t1155-results).
+
+## P905–P908 design and acceptance
+
+[T1118](calibration/verification.md#t1118-results) measured
+one packed expert with FP32 scales. At a84d2b2 the regression
+suite checks full-width separate projections and the nine
+experts with UE8M0 only. For expert 208, directly promoting
+the exponent bytes to FP32 changed the first gate entry from
+0.0087890625 to 8208. Separately, 1.5 × (1 + 1/256) rounds
+to 1.5078125 in BF16 while rounding the scale first gives 1.5.
+Check the first case with independently verified synthetic
+tiles, the second with a controlled reverse conversion.
+Keep header evidence and all public field counts unchanged.
+
+Use the existing CPU conversions, then exercise the official
+state-dict loader on a reduced meta model. Verify parameter
+contents, order and the exact set of materialized keys.
+Keep the comparison of the a84d2b2 CI run with T1151 separate
+from the new tests. Preserve strict exclusions.
+
+## P905 — Reconstruct numeric FP32 grids at published width
+
+**Progress** — **0/1 engine tasks complete** (T1156). **P0**
+
+- [ ] **T1156** *(TODO)* T1155. Replay decoded FP32 scales for all nine experts, both physical and packed, against the validated UE8M0 products. Reject missing, broadcast, shifted, raw-byte and one-ULP changes.
+
+## P906 — Verify when the destination rounds
+
+**Progress** — **0/1 engine tasks complete** (T1157). **P0**
+
+- [ ] **T1157** *(TODO)* T1156. Use non-power-of-two numeric scales in a reverse-only experiment. Verify the unbound FP32 product and the bound BF16 expert result independently on both forms. Detect an early cast.
+
+## P907 — Load the physical names through Transformers
+
+**Progress** — **0/1 engine tasks complete** (T1158). **P0**
+
+- [ ] **T1158** *(TODO)* T1157. Load shuffled synthetic expert keys via the official pre-quantized conversion mapping. Check numeric order across IDs 2 and 10, gate/up ownership, down projection and exact partial load scope. Detect missing or exchanged scale entries.
+
+## P908 — Reconcile numerical evidence and hosted CI
+
+**Progress** — **0/1 engine tasks complete** (T1159). **P1**
+
+- [ ] **T1159** *(TODO)* T1158. Recheck the expert suite on the locked and source builds and offline Linux. Compare the hosted a84d2b2 run with T1151 by ID, record remaining gaps and prioritize reproducible failures.

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P917–P926](#p917p926-design-and-acceptance) — **1/10 tasks complete** (T1168–T1177).
+[P917–P926](#p917p926-design-and-acceptance) — **2/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9423,9 +9423,9 @@ released weight values.
 
 ## P919 — Verify folded MoE ownership without headers
 
-**Progress** — **0/1 engine tasks complete** (T1170). **P0**
+**Progress** — **1/1 engine tasks complete** (T1170). **P0**
 
-- [ ] **T1170** *(TODO)* T1169. Compare V3.2 MLP positions to the reported partition and original full modules in ordinary verification. Detect a count-preserving swap. Exercise valid non-prefix, unfolded and missing evidence cases without inferring MLP type from attention.
+- [x] **T1170** *(DONE)* T1169. Compare V3.2 MLP positions to the reported partition and original full modules in ordinary verification. Detect a count-preserving swap. Exercise valid non-prefix, unfolded and missing evidence cases without inferring MLP type from attention. — Both direct comparisons located indices 2 and 3 at fixed total size. Each build passed 612 verification tests. [T1170](calibration/verification.md#t1170-results).
 
 ## P920 — Enforce routing capacity
 

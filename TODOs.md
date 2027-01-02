@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P882](#p882--check-direct-fp16-rounding) — **0/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
 
@@ -9032,3 +9033,17 @@ an unrelated error, missing row or incorrect boundary.
 Do not count a rejected path as a complete validation.
 
 - [x] **T1132** *(DONE)* T1131. Verify the two seed 791 boundaries on Linux and both local builds. Keep the other 22 failures visible and separate from these controls. — All six controls passed in both local builds and the Linux sample. Both Linux rejections were verified as incomplete paths. [T1132](calibration/verification.md#t1132-results).
+
+
+## P882 — Check direct FP16 rounding
+
+**Progress** — **0/1 engine tasks complete** (T1133). **P0**
+
+The Linux T1132 replay missed a 2^-52 edit above the
+midpoint at 1 + 2^-11. The current comparison casts both
+FP64 tensors through the same backend. Use the standard
+binary16 encoder directly on the FP64 scalars. Preserve
+the FP64 bound, verify even and odd ties on both sides
+and rerun the native and exported rotary interventions.
+
+- [ ] **T1133** *(TODO)* T1132. Check FP64 to binary16 rounding independently on rotary deltas and reconcile all affected test IDs.

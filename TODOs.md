@@ -4,6 +4,7 @@
 generative model verification, then completeness and breadth.
 
 [P868–P872](#p868p872-design-and-acceptance) — **1/5 tasks complete** (T1119–T1123).
+[P873](#p873--match-single-row-shared-operands) — **0/1 tasks complete** (T1124, CI follow-up).
 
 
 [P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
@@ -8890,6 +8891,22 @@ quantization, hardware kernel costs and public protocols.
 **Progress** — **1/1 engine tasks complete** (T1119). **P0**
 
 - [x] **T1119** *(DONE)* T1118. Reject missing, broadcast, truncated and exchanged grids. Check UE8M0 values, exponent bytes, FP32 scales and zero tiles independently. — Both builds passed all three scale representations and rejected missing, truncated and swapped grids before reversal. [T1119](calibration/verification.md#t1119-results).
+
+## P873 — Match single-row shared operands
+
+**Progress** — **0/1 engine tasks complete** (T1124). **P0**
+
+[Ubuntu CI](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53165949369)
+reported 50 failures on the published revision. Two of these
+compared a V2 single-row shared output to a slice of a separate
+batch operation. Fix this independent prerequisite before the
+FP8 parent replay. Keep separate references by input shape,
+retain exact additions and require the same FP64 bounds. Check
+with a controlled one-step difference and a corrupted output.
+Leave ambiguous routing decisions visible.
+
+- [ ] **T1124** *(TODO)* T1119. Validate the V2 and V2-Lite single-row shared branch on the actual row shape, including fixed-factor replay.
+
 
 ## P869 — Check original-width FP8 conversion
 

@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P917–P926](#p917p926-design-and-acceptance) — **0/10 tasks complete** (T1168–T1177).
+[P917–P926](#p917p926-design-and-acceptance) — **1/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9417,9 +9417,9 @@ released weight values.
 
 ## P918 — Align DeepSeek expert declarations
 
-**Progress** — **0/1 engine tasks complete** (T1169). **P0**
+**Progress** — **1/1 engine tasks complete** (T1169). **P0**
 
-- [ ] **T1169** *(TODO)* T1167. Check legacy-only and local-only declarations through model loading, raw comparisons, physical headers and stacked banks. Reject destructive nulls and conflicts, preserve the V3 legacy exception and retain raw provenance.
+- [x] **T1169** *(DONE)* T1167. Check legacy-only and local-only declarations through model loading, raw comparisons, physical headers and stacked banks. Reject destructive nulls and conflicts, preserve the V3 legacy exception and retain raw provenance. — Eleven cases passed per build, including four equivalent layouts across three pinned releases. [T1169](calibration/verification.md#t1169-results).
 
 ## P919 — Verify folded MoE ownership without headers
 

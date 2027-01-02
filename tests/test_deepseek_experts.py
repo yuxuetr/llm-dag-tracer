@@ -484,7 +484,14 @@ def isolated_expert(config, expert, dtype, cls=DeepseekV2Experts):
   assert sum(p.numel() for p in net.parameters()) == 3 * h * w
   g = torch.Generator().manual_seed(797 + expert)
   for p in net.parameters():
-    p.normal_(0, 1 / math.sqrt(p.size(-1)), generator=g)
+    std = 1 / math.sqrt(p.size(-1))
+    if cls is DeepseekV32Experts:
+      # Keep the FP8 source identical in isolation and in the parent bank.
+      # Bound temporary FP64 storage while preserving 16-value draw groups.
+      for block in p.view(-1).split(1 << 20):
+        block.copy_(routing.normal_blocks(block.shape, generator=g) * std)
+    else:
+      p.normal_(0, std, generator=g)
   return net.to(dtype), cfg
 
 
@@ -1911,6 +1918,16 @@ def fp8_208(router_config, expert_fp8_ops):
     assert recovered.dtype == source.dtype and not torch.equal(source, recovered)
     restored.get_parameter(key).copy_(recovered)
   return x[83:84], original, restored
+
+
+def test_v3_expert_fp8_draws(fp8_208):
+  _, original, _ = fp8_208
+  # A single row uses the same initial uniforms as the full expert bank.
+  g = torch.Generator().manual_seed(797 + 208)
+  row = routing.normal_blocks((7168,), generator=g) * (1 / math.sqrt(7168))
+  expected = row.bfloat16()
+  assert expected[[1899, 6152]].tolist() == [-1.8596649169921875e-05, -1.1175870895385742e-06]
+  torch.testing.assert_close(original.gate_up_proj[0, 0], expected, rtol=0, atol=0)
 
 
 def fp8_midpoint(net, row, channel=2053):

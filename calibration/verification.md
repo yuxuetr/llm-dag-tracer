@@ -38279,3 +38279,41 @@ These are conditional replays, separate from the unedited
 decode and the ambiguous prefix at query 1113.
 Both macOS builds passed nine tests each. The Linux CPU
 probe passed the six failures and the new context control.
+
+### T1139 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k 'v3_expert_wide or v3_expert_fp8'`
+in the [T1127 environments](#t1127-results). The two
+macOS builds passed 18 tests each. Take SHA-256 prefixes of
+contiguous tensor bytes at seed 792, row 83. The BF16
+input was cfe5402dd99e in both CPU probes. At expert 208
+the first row of the original Linux gate/up matrix differed
+from a separate row draw at indices 1,899 and 6,152.
+Using the same seed alone did not fix the FP8 source.
+
+| Operand | Linux native | Matched on both hosts | Unequal elements on Linux |
+| --- | --- | --- | ---: |
+| Gate/up source | db3391df56f1 | fc09a12bbdb6 | 3,272 |
+| Reconstructed gate/up | a450443e8309 | c9b477bf7c43 | 174 |
+| Down source | 7e36323b2b27 | c542dbc910df | 1,665 |
+| Reconstructed down | f7f5075a73cc | 47a463c09181 | 83 |
+
+Reuse the [scalar-paired draws](#t1128-results) only for
+the V3.2 isolated expert fixtures, including construction
+of the parent bank. Advance one seed per original expert ID
+through both matrices in parameter order. Limit temporary
+storage to blocks of 2^20 draws. On macOS both source and
+restored matrices were unchanged. Keep the real framework
+conversion, tile ownership and execution paths intact.
+
+At down channel 2,053 the 2,048 FP32 terms matched
+(31cf05147ec3). The serial and even/odd split sums gave
+0.007003813982009888 and 0.007003754377365112 respectively.
+They still straddle the midpoint between 0.006988525390625
+and 0.00701904296875. The FP64 sum was 0.007003832724876702.
+The control at channel 2,054 fails. Recheck both endpoints
+in the parent with the original eight selected IDs, the idle
+dispatch, a larger visible change and exact restoration.
+Only expert 208 was replaced with reconstructed weights.
+Linux passed all 18 selected tests, including the two
+previous failures and the separate first-row control.

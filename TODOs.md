@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P898–P900](#p898p900-design-and-acceptance) — **0/3 tasks complete** (T1149–T1151).
+[P898–P900](#p898p900-design-and-acceptance) — **1/3 tasks complete** (T1149–T1151).
 [P894–P897](#p894p897-design-and-acceptance) — **4/4 tasks complete** (T1145–T1148).
 [P890–P893](#p890p893-design-and-acceptance) — **4/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
@@ -9202,9 +9202,9 @@ reduction. Keep hosted conclusions tied to the pushed SHA.
 
 ## P898 — Separate single and cumulative effects
 
-**Progress** — **0/1 engine tasks complete** (T1149). **P1**
+**Progress** — **1/1 engine tasks complete** (T1149). **P1**
 
-- [ ] **T1149** *(TODO)* T1148. Compare original BF16 products, only expert 208 restored and all selected experts restored under each gate. Check exact weighted sums, the idle policy and unchanged peers. Reject a missing replacement.
+- [x] **T1149** *(DONE)* T1148. Compare original BF16 products, only expert 208 restored and all selected experts restored under each gate. Check exact weighted sums, the idle policy and unchanged peers. Reject a missing replacement. — Four tests passed on both macOS builds. The partial and complete substitutions differed under both policies. [T1149](calibration/verification.md#t1149-results).
 
 ## P899 — Verify repeated expert destinations
 

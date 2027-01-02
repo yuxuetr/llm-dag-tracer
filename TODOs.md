@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **2/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **3/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9076,9 +9076,9 @@ Report strict rejections separately from complete paths.
 
 ## P885 — Check the context reduction
 
-**Progress** — **0/1 engine tasks complete** (T1136). **P0**
+**Progress** — **1/1 engine tasks complete** (T1136). **P0**
 
-- [ ] **T1136** *(TODO)* T1135. Locate the first differing layer and coordinate in the eager probability × value product. Check native rounding against measured operands and independent arithmetic. Reject even an adjacent incorrect observation.
+- [x] **T1136** *(DONE)* T1135. Locate the first differing layer and coordinate in the eager probability × value product. Check native rounding against measured operands and independent arithmetic. Reject even an adjacent incorrect observation. — All five controls passed on both macOS builds and Linux. [T1136](calibration/verification.md#t1136-results).
 
 ## P886 — Reconcile context swaps and head errors
 

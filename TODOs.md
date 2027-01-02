@@ -4,7 +4,7 @@
 generative model verification, then completeness and breadth.
 
 [P927](#p927--require-an-observed-folded-trace) — **1/1 tasks complete** (T1178).
-[P917–P926](#p917p926-design-and-acceptance) — **9/10 tasks complete** (T1168–T1177).
+[P917–P926](#p917p926-design-and-acceptance) — **10/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
@@ -9412,9 +9412,9 @@ released weight values.
 
 ## P917 — Recheck the hosted numerical cases
 
-**Progress** — **0/1 engine tasks complete** (T1168). **P0**
+**Progress** — **1/1 engine tasks complete** (T1168). **P0**
 
-- [ ] **T1168** *(TODO)* T1167. Check the new main CI SHA, Python and Rust results against the three failing IDs at a84d2b2. Reconstruct residual failures from recorded inputs when available. Keep passing, perturbed and missing evidence controls.
+- [x] **T1168** *(DONE)* T1167. Check the new main CI SHA, Python and Rust results against the three failing IDs at a84d2b2. Reconstruct residual failures from recorded inputs when available. Keep passing, perturbed and missing evidence controls. — Rust passed. Python had two remaining failures. Both were reconstructed from the recorded operands. [T1168](calibration/verification.md#t1168-results).
 
 ## P918 — Align DeepSeek expert declarations
 

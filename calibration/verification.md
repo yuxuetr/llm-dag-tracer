@@ -37652,3 +37652,26 @@ two sides of the midpoint in T1118. Each of the three live
 implementations must return one of those adjacent values.
 The check fails on channel 2,054. The two summation orders
 are controls and do not identify the kernel's internal order.
+
+### T1121 results
+
+Run the T1119 command with `-k v3_expert_fp8_parent`.
+Use the published-width nine-expert BF16 bank, seed 792,
+row 83 and the two original correction buffers. Replace
+only expert 208 with the two reconstructed T1120 matrices.
+Confirm the selected projection against the isolated expert,
+all seven peers against their original results and the
+whole idle dispatch against its unedited baseline.
+
+In batched mode, substitute each adjacent value at channel
+2,053 once inside the parent. Observe the consumed slot,
+factor and FP32 product. The two products differed at that
+one position. The BF16 routed vectors and the parent outputs
+were identical across endpoints on both builds. Adding
+0.0625 to the high endpoint before BF16 assignment changed
+exactly parent channel 2,053. This positive control checks
+that the substitution reaches the output. Applying the
+substitution to the idle selection failed as required.
+Restoring the original two matrices reproduced the entire
+baseline. This only isolates the last rounding decision.
+The complete FP8 round trip changed the routed vector.

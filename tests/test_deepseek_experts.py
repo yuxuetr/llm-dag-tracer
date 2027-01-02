@@ -1956,3 +1956,82 @@ def test_v3_expert_fp8_width(fp8_208):
         outputs.append(observed)
   with pytest.raises(AssertionError, match="midpoint"):
     fp8_midpoint(restored, row, channel=2054)
+
+
+def replay_fp8_slot(parent, active, down, expected, dispatch, endpoint):
+  row, ids, factors = dispatch
+  if (ids == 208).sum() != 1:
+    raise ValueError("expected one slot for expert 208")
+  changed = down.clone()
+  changed[..., 2053][ids == 208] = endpoint
+  shared = parent.shared_experts(row.unsqueeze(0))[0]
+  with (
+    SwapProduct("down", down.flatten(0, 1), changed.flatten(0, 1)) as swap,
+    ExpertTerms() as trace,
+  ):
+    actual, observed = capture_parent(parent, row, active)
+  assert swap.hits == 1
+  ((selected, weights, terms),) = trace.terms
+  torch.testing.assert_close(
+    (selected, weights, terms),
+    (changed, factors.unsqueeze(-1), changed * factors.unsqueeze(-1)),
+    rtol=0,
+    atol=0,
+  )
+  routed = terms.sum(1).to(row.dtype)
+  check_parent(row, ids, factors, routed, shared, expected, actual, observed)
+  return terms, routed, observed[-1]
+
+
+@pytest.mark.parametrize("v3_wide", [(792, 83, 208, 89)], indirect=True)
+@torch.no_grad()
+def test_v3_expert_fp8_parent(v3_wide, fp8_208, monkeypatch):
+  parent, row, active, selections, ideal, isolated, shared64 = v3_wide
+  token, original, restored = fp8_208
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(row, token)
+  bank = parent.experts
+  monkeypatch.setattr(bank.config, "_experts_implementation", "batched_mm")
+  index = (active == 208).nonzero().item()
+  live, idle = (selection[0] for selection in selections)
+  monkeypatch.setattr(parent, "gate", idle)
+  control = capture_parent(parent, row, active)
+  assert 208 not in control[0][0][1]
+  parent.gate = live
+  baseline = capture_parent(parent, row, active)
+  (dispatch,) = baseline[0]
+  _, ids, factors = dispatch
+  slot = (ids[0] == 208).nonzero().item()
+  local = torch.searchsorted(active, ids)
+  target = torch.stack([ideal[i] for i in ids[0].tolist()])[None]
+  target[0, slot] = isolated_projection(restored, row)[0]
+  for key, source in original.named_parameters():
+    exact(bank.get_parameter(key)[index], source[0])
+  try:
+    for key, parameter in restored.named_parameters():
+      bank.get_parameter(key)[index].copy_(parameter[0])
+    parent.gate = idle
+    exact(capture_parent(parent, row, active), control)
+    parent.gate = live
+    down, routed = check_active(bank, row, ids, factors, active, local, target)
+    other = ids != 208
+    exact(down[other], isolated["batched_mm"][local[other]])
+    single = restored(row, torch.zeros((1, 1), dtype=torch.long), torch.ones((1, 1)))
+    exact(down[:, slot], single)
+    assert not torch.equal(routed, baseline[1][0])
+    endpoints = fp8_midpoint(restored, row)
+    assert down[0, slot, 2053].item() in endpoints
+    expected = (target * factors.double().unsqueeze(-1)).sum(1), shared64
+    replay = partial(replay_fp8_slot, parent, active, down, expected)
+    low, high = (replay(dispatch, value) for value in endpoints)
+    assert (low[0] != high[0]).nonzero().tolist() == [[0, slot, 2053]]
+    exact(low[1:], high[1:])
+    exact(low[1], routed)
+    visible = replay(dispatch, endpoints[1] + 0.0625)
+    assert (visible[-1] != low[-1]).nonzero().tolist() == [[0, 0, 2053]]
+    with pytest.raises(ValueError, match="expert 208"):
+      replay(control[0][0], endpoints[0])
+  finally:
+    for key, source in original.named_parameters():
+      bank.get_parameter(key)[index].copy_(source[0])
+  exact(capture_parent(parent, row, active), baseline)

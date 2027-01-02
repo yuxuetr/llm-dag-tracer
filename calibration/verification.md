@@ -37814,3 +37814,33 @@ No Linux rerun of this branch is included in those numbers.
    bounded batches after the cross-host comparisons. Track
    cumulative reconstruction separately from the single
    expert replay and verify repeated tokens and idle slots.
+
+### T1127 results
+
+Run `python tests/check_warnings.py -q tests/test_indexed_routing.py -k 'joint_cutoff_rank or joint_cutoff_shift'`.
+For the local Linux comparison, use a Linux amd64 Python
+3.12.16 slim container under Rosetta with the official
+PyTorch 2.15.0+cpu wheel, Transformers 5.26.0 and the
+locked Python test dependencies. Disable Hub and container
+network access at runtime. Use one CPU thread. This AVX2
+comparison is separate from hosted Ubuntu and the two
+macOS builds in [T1123](#t1123-results).
+
+At query 1,113 (chunk 18, offset 25), the Linux probe
+reproduced the old failure at 5.364418e-7. The macOS
+gap was 8.344650e-7. Compare the actual masked third and
+fourth scores to sigmoid plus correction at IDs 8 and 6.
+Both builds and Linux rejected that ranking at 1e-6 and
+passed both tests. The FP64 projections agreed with
+independent scalar dot products within 1e-14. The rounded
+matrix still gives an ambiguous ranking and the original
+matrix clears the threshold. Both require groups 3 and 2
+and the ordered candidates 10, 7, 8, 6.
+
+Lowering the correction of expert 8 by one score ULP
+reproduced the brittle decimal assertion on both local
+builds. Recomputed traces pass and reusing the old trace
+fails at the group inputs. Missing calls, a shifted row,
+edited dispatch or replacing the original matrix with its
+rounded copy still fail. These two tests cover ranking,
+leaving cache and attention effects for T1130.

@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import attention_numerics as a
 import pytest
+import test_deepseek_routing as routing
 import test_indexed_numerics as indexed
 import test_yarn_numerics as yarn
 import torch
@@ -3146,20 +3147,22 @@ def check_cutoff_rank(block, source, x, observed, calls):
   )
   assert chosen[25].tolist() == [10, 7, 8]
   assert order[25, :4].tolist() == [10, 7, 8, 6]
-  assert gaps[25].item() == pytest.approx(8.34465027e-7, abs=1e-14)
+  corrected = logits.sigmoid() + bias
+  assert 0 < gaps[25] == corrected[25, 8] - corrected[25, 6] <= 1e-6
 
   # Change only weight precision, recomputing group selection for each projection.
-  for weight, name, target in (
-    (gate.weight.double(), "rounded", 8.27170290e-7),
-    (source.weight, "pre-cast", 4.75125877e-6),
-  ):
+  for weight, name in ((gate.weight.double(), "rounded"), (source.weight, "pre-cast")):
     choice = (x[25].double() @ weight.T).sigmoid() + bias.double()
     groups = choice.view(4, 3).sort(-1).values[:, -2:].sum(-1)
     winners = a.ranked(groups, 2, "group")
     assert winners.tolist() == [3, 2]
     eligible = (winners[:, None] * 3 + torch.arange(3)).flatten()
     assert eligible[choice[eligible].argsort(descending=True)][:4].tolist() == [10, 7, 8, 6]
-    if not math.isclose((choice[8] - choice[6]).item(), target, abs_tol=1e-14):
+    gap = (choice[8] - choice[6]).item()
+    target = routing.scalar_expert_margin(x[25], weight, bias, 8, 6)
+    if not math.isclose(gap, target, rel_tol=0, abs_tol=1e-14) or not (
+      0 < gap <= 1e-6 if name == "rounded" else gap > 1e-6
+    ):
       raise a.NumericalConflict(f"wrong {name} expert gap")
 
 
@@ -3208,6 +3211,23 @@ def test_joint_cutoff_rank(pinned_yarn):
     check_cutoff_rank(block, source, x, observed, [*calls[:-1], (masked.roll(1, 1), chosen)])
   source.weight.copy_(block.gate.weight)
   with pytest.raises(a.NumericalConflict, match="pre-cast"):
+    check_cutoff_rank(block, source, x, observed, calls)
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@torch.no_grad()
+def test_joint_cutoff_shift(pinned_yarn):
+  model, _, chunks, source, x, calls = cutoff_history(pinned_yarn)
+  block, observed = model.model.layers[0].mlp, chunks[17]
+  # Shift expert 8 by one score ULP without changing the winning set.
+  bias = block.gate.e_score_correction_bias
+  bias[8] -= 2**-24
+  source.e_score_correction_bias.copy_(bias)
+  with routing.Rankings() as trace:
+    block.gate(x)
+  assert calls[-1][0][25, 8] - trace.calls[-1][0][25, 8] == 2**-24
+  check_cutoff_rank(block, source, x, observed, trace.calls)
+  with pytest.raises(a.NumericalConflict, match="group_inputs"):
     check_cutoff_rank(block, source, x, observed, calls)
 
 

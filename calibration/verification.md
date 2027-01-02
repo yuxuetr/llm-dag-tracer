@@ -37573,3 +37573,25 @@ inferring either implementation's internal order.
    original IDs and idle slots before extending to the full
    compact bank. Keep released weights and unmeasured kernel
    costs outside all three synthetic checks.
+
+### T1119 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_experts.py -k v3_expert_fp8_grid`
+in each offline environment from [T1118](#t1118-results).
+Use the official V3.2 conversion operations and the two
+synthetic experts from that trial. Each matrix has four
+128 × 128 tiles. Validate all three dimensions before
+reversal. For each tile with maximum absolute input m,
+the reference inverse scale is 2 raised to ceil(log2(m / 448))
+using FP64. A zero tile uses one. Decode exponent bytes by
+subtracting 127 and raising two to that power. Treat FP32
+entries as actual multipliers.
+
+The three representations gave the original 131,072 values
+exactly on both builds. Each case rejected a missing scale,
+a missing or singleton expert axis, a truncated row or
+column, exchanged grids, raw bytes cast to FP32 and a BF16
+scale. The final intact call checked the restored dtype and
+the independent FP32 product. These checks require source
+operands. A released header alone cannot establish scale
+values or distinguish experts with identical grids.

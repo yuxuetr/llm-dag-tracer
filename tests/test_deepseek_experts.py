@@ -1760,3 +1760,79 @@ def test_v3_expert_wide_pair(v3_wide):
       verify_pair(parent, rows, active, ids, factors, target, shared)
   # One policy uses all nine experts, the other leaves one range empty.
   assert sorted(repeated) == [7, 8]
+
+
+@pytest.fixture(scope="module")
+def expert_fp8_ops(router_config):
+  from transformers import FineGrainedFP8Config
+  from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
+
+  assert router_config.model_type == "deepseek_v32"
+  cfg = FineGrainedFP8Config.from_dict(router_config.quantization_config)
+  assert isinstance(cfg, FineGrainedFP8Config)
+  assert cfg.scale_fmt == "ue8m0" and tuple(cfg.weight_block_size) == (128, 128)
+  return FineGrainedFP8HfQuantizer(cfg, pre_quantized=False).get_quantize_ops()
+
+
+def restore_expert(ops, key: str, source: torch.Tensor, converted: dict) -> torch.Tensor:
+  """Check synthetic V3.2 tiles against their source before allowing dequantization."""
+  n, rows, cols = source.shape
+  name = key + "_scale_inv"
+  weight, scale = converted.get(key), converted.get(name)
+  if weight is None or weight.shape != source.shape or weight.dtype != torch.float8_e4m3fn:
+    raise ValueError(f"wrong E4M3 weight for {key}")
+  if (
+    not n
+    or not rows
+    or not cols
+    or rows % 128
+    or cols % 128
+    or scale is None
+    or scale.shape != (n, rows // 128, cols // 128)
+    or scale.dtype not in (torch.float8_e8m0fnu, torch.uint8, torch.float32)
+  ):
+    raise ValueError(f"wrong grid for {name}")
+
+  # The reverse converter infers its tile size from the grid and can broadcast experts.
+  tiles = source.view(n, rows // 128, 128, cols // 128, 128)
+  peaks = tiles.abs().amax((2, 4)).double()
+  expected = torch.where(peaks == 0, 1.0, (peaks / 448).log2().ceil().exp2()).float()
+  values = (scale.float() - 127).exp2() if scale.dtype == torch.uint8 else scale.float()
+  torch.testing.assert_close(values, expected, rtol=0, atol=0, msg=name)
+  (restored,) = ops.reverse_op.convert(converted)[key]
+  dtype = torch.float32 if scale.dtype == torch.float32 else torch.bfloat16
+  assert restored.shape == source.shape and restored.dtype == dtype, key
+  reference = weight.float().view_as(tiles) * expected[:, :, None, :, None]
+  assert torch.equal(restored.float(), reference.view_as(source)), f"{key} reconstruction"
+  return restored
+
+
+@pytest.mark.parametrize("dtype", [torch.float8_e8m0fnu, torch.uint8, torch.float32])
+def test_v3_expert_fp8_grid(expert_fp8_ops, dtype):
+  ops = expert_fp8_ops
+  tiles = torch.tensor([[[3.0, -9.0], [7.0, 7.5]], [[12.0, -9.0], [3.5, 0.0]]])
+  x = tiles.repeat_interleave(128, 1).repeat_interleave(128, 2).bfloat16()
+  key = "down_proj"
+  name = key + "_scale_inv"
+  out = ops.convert({key: x})
+  scales = out[name]
+  assert scales.dtype == torch.float8_e8m0fnu
+  if dtype == torch.float32:
+    scales = scales.float()
+  elif dtype == torch.uint8:
+    scales = scales.view(torch.uint8)
+  check = partial(restore_expert, ops, key, x)
+  with pytest.raises(ValueError, match="down_proj_scale_inv"):
+    check({key: out[key]})
+  for missing in (scales[:1], scales[0], scales[:, :1], scales[..., :1]):
+    with pytest.raises(ValueError, match="down_proj_scale_inv"):
+      check({key: out[key], name: missing})
+  swapped = scales.view(torch.uint8).flip(0).view(dtype)
+  for wrong in (swapped, out[name].view(torch.uint8).float()):
+    with pytest.raises(AssertionError, match="down_proj_scale_inv"):
+      check({key: out[key], name: wrong})
+  with pytest.raises(ValueError, match="down_proj_scale_inv"):
+    check({key: out[key], name: scales.bfloat16()})
+  restored = check({key: out[key], name: scales})
+  assert restored.dtype == (torch.float32 if dtype == torch.float32 else torch.bfloat16)
+  torch.testing.assert_close(restored, x.to(restored.dtype), rtol=0, atol=0)

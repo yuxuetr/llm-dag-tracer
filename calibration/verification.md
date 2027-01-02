@@ -38776,3 +38776,40 @@ times the absolute weighted sum. Missing or changed operands
 fail on the cancellation example. No BF16 exception was
 added. The hosted log lacks the complete attention inputs,
 so the synthetic control cannot establish its FP32 result.
+
+### T1154 results
+
+Run the indexed routing command with `-k joint_expert`.
+Both macOS builds passed nine tests. Keep the seed 789 and
+791 runs without any expert intervention, including the
+comparison with matched attention contexts. The unedited
+seed 791 FP16 calls can agree. Do not count a controlled
+difference as a native discrepancy.
+
+In the four stress cases keep the T1138 context intervention
+and replay the 48 FP16 coordinates of the original T1072
+post-attention RMSNorm output. Each coordinate is an exact
+integer multiple of 2^-16. The test fixture stores only this
+synthetic input. It is supplied at the second 48-wide norm
+in the step, before the gate, shared MLP and routed experts.
+Check that the matrix product actually consumes this token.
+Recompute the 48 products at expert 3, packed channel 34
+from the live matrix and token. The serial FP32 sum rounds
+to the lower value. The FP64 sum rounds to the adjacent
+upper value. Require the unedited kernel on that input to
+produce one of the two values before intervening.
+
+Supply the upper endpoint to the grouped path and the lower
+one to the batched path. Also simulate an underlying batched
+kernel that already selected the upper endpoint. Before the
+explicit lower replay this changed 17 of 128 logits on
+locked macOS. The lower replay must now reproduce all 128.
+Retain the per-operation references, exact pair of FP32
+additions, affected routed channels 9, 34 and 46 and shared
+sum difference at 46. Check that the next query changes
+without fixing the number of differences. On replaying the
+upper endpoint through the exported path the matrices and
+token must stay fixed, only one packed value may change,
+and the full route, cache, scores and logits must match
+the grouped result. This experiment does not establish
+which reduction order a hardware kernel uses.

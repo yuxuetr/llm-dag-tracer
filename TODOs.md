@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **4/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **5/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9088,9 +9088,9 @@ Report strict rejections separately from complete paths.
 
 ## P887 — Reproduce expert 3 projections
 
-**Progress** — **0/1 engine tasks complete** (T1138). **P0**
+**Progress** — **1/1 engine tasks complete** (T1138). **P0**
 
-- [ ] **T1138** *(TODO)* T1137. Compare the actual seed 791 group and batch products at channel 34 and replay the adjacent FP16 endpoints independently. Separate observed effects from explicit interventions through the reduction and logits.
+- [x] **T1138** *(DONE)* T1137. Compare the actual seed 791 group and batch products at channel 34 and replay the adjacent FP16 endpoints independently. Separate observed effects from explicit interventions through the reduction and logits. — Both local builds passed nine tests. Linux passed the six previous failures and one new control. [T1138](calibration/verification.md#t1138-results).
 
 ## P888 — Match the expert 208 FP8 operands
 

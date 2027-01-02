@@ -39158,3 +39158,28 @@ entire check. All still produce identical BF16 destinations.
 The new comparisons reject each change at the physical key.
 The exact value check relies on known synthetic inputs.
 The released headers provide shapes and types only.
+
+### T1166 results
+
+Run the [T1165](#t1165-results) command with
+`-k 'v3_expert_fp8_loaded_parent or v3_expert_fp8_loader'`.
+Eleven cases passed per build. Regenerate separate synthetic
+E4M3 gate, up and down projections from seeds 797 + ID.
+Feed physical ID 208 before 89 and supply the 5,376 decoded
+FP32 multipliers. The original reduced check assumed that
+the first input ID was zero. Follow the sorted physical IDs
+through the official loader into a two-row destination.
+
+The two experts have 2 × 3 × 7,168 × 2,048 = 88,080,384
+BF16 entries. Every byte agreed with the independently
+reconstructed [nine-row bank](#t1145-results), including
+zero signs. Exchanging the two down projections together
+with their scales failed at expert 89. Copy the verified
+loaded rows into their original positions and replay seed
+792, row 83 through the 256-way gate under both policies.
+The batched, grouped and eager checks retain all eight
+selected projections, their weights and the shared sum.
+
+This is an in-memory partial load. The loader's compact
+two-expert model is never used for routing. No new public
+checkpoint values or hardware kernel results are inferred.

@@ -2502,12 +2502,15 @@ def check_expert_load(cfg, state, prefix, expected):
     assert model.get_parameter(name).dtype == torch.bfloat16, name
   gate, up = model.get_parameter(prefix + ".gate_up_proj").chunk(2, dim=1)
   down = model.get_parameter(prefix + ".down_proj")
-  for i in range(cfg.n_routed_experts):
+  # The loader packs in numeric order even for a subset of physical IDs.
+  ids = sorted({i for i, _ in expected})
+  assert len(ids) == cfg.n_routed_experts
+  for row, i in enumerate(ids):
     for part, matrix in (("gate_proj", gate), ("up_proj", up), ("down_proj", down)):
-      value, scales = expected[i, part]
-      grid = (scales.double() * value).bfloat16()
-      tiles = matrix[i].view(grid.size(0), 128, grid.size(1), 128)
-      assert torch.equal(tiles, grid[:, None, :, None].expand_as(tiles)), f"expert {i} {part}"
+      target = expected[i, part][2]
+      assert target.dtype == matrix.dtype and torch.equal(
+        matrix[row].view(torch.uint8), target.view(torch.uint8)
+      ), f"expert {i} {part}"
   # Pairing by position can conceal a renamed last expert even in exact outputs.
   required = {
     f"{prefix}.{i}.{part}.{field}"
@@ -2517,14 +2520,15 @@ def check_expert_load(cfg, state, prefix, expected):
   assert state.keys() == required, (required - state.keys(), state.keys() - required)
   # Inferring tiles from the supplied grid can hide a different block size.
   # A one-ULP scale edit can disappear when the destination rounds to BF16.
-  for (i, part), (value, scales) in expected.items():
+  for (i, part), (encoded, scales, _) in expected.items():
     name = f"{prefix}.{i}.{part}.weight"
     weight = state[name]
     assert weight.dtype == torch.float8_e4m3fn, name
     assert weight.shape == (128 * scales.size(0), 128 * scales.size(1)), name
-    assert (weight.float() == value).all(), name
+    assert torch.equal(weight.view(torch.uint8), encoded.view(torch.uint8)), name
     key = name + "_scale_inv"
-    assert state[key].dtype == torch.float32 and torch.equal(state[key], scales), key
+    assert state[key].dtype == torch.float32 and torch.equal(state[key], scales.float()), key
+  return model.get_submodule(prefix)
 
 
 @pytest.mark.parametrize(
@@ -2548,9 +2552,11 @@ def test_v3_expert_fp8_loader(router_config, fault):
       if j == 2:
         grid = grid.T
       source = torch.full((128 * grid.size(0), 128 * grid.size(1)), value)
-      weights[name] = source.to(torch.float8_e4m3fn)
+      encoded = source.to(torch.float8_e4m3fn)
+      weights[name] = encoded.clone()
       scales[name + "_scale_inv"] = grid.clone()
-      expected[i, part] = value, grid
+      product = (grid.double() * value).bfloat16()
+      expected[i, part] = encoded, grid, product.repeat_interleave(128, 0).repeat_interleave(128, 1)
   state = {**weights, **dict(sorted(scales.items()))}
   up = f"{prefix}.10.up_proj.weight_scale_inv"
   weight = up.removesuffix("_scale_inv")
@@ -2591,3 +2597,46 @@ def test_v3_expert_fp8_loader(router_config, fault):
     }[fault]
     with pytest.raises(AssertionError, match=failure):
       check_expert_load(cfg, state, prefix, expected)
+
+
+@torch.no_grad()
+def test_v3_expert_fp8_loaded_parent(router_config, expert_fp8_ops, fp8_bank):
+  parent, _, active, *_ = fp8_bank
+  ids = (89, 208)
+  rows = torch.searchsorted(active, torch.tensor(ids))
+  assert active[rows].tolist() == list(ids)
+  # Only materialize two rows, while keeping the original IDs on the physical keys.
+  cfg = deepcopy(router_config)
+  cfg.n_routed_experts = len(ids)
+  cfg.num_experts_per_tok = cfg.n_group = cfg.topk_group = 1
+  cfg.num_hidden_layers = cfg.first_k_dense_replace + 1
+  cfg.mlp_layer_types = cfg.mlp_layer_types[: cfg.num_hidden_layers]
+  prefix = f"model.layers.{cfg.first_k_dense_replace}.mlp.experts"
+  state, expected = {}, {}
+  for i, row in reversed(list(zip(ids, rows.tolist(), strict=True))):
+    source, _ = isolated_expert(cfg, i, torch.bfloat16, DeepseekV32Experts)
+    gate, up = source.gate_up_proj[0].chunk(2)
+    first, second = parent.experts.gate_up_proj[row].chunk(2)
+    for part, matrix, target in (
+      ("gate_proj", gate, first),
+      ("up_proj", up, second),
+      ("down_proj", source.down_proj[0], parent.experts.down_proj[row]),
+    ):
+      name = f"{prefix}.{i}.{part}.weight"
+      encoded = expert_fp8_ops.convert({name: matrix})
+      state[name] = encoded[name].clone()
+      state[name + "_scale_inv"] = encoded[name + "_scale_inv"].float()
+      expected[i, part] = encoded[name], encoded[name + "_scale_inv"], target
+
+  swapped = state.copy()
+  for field in ("weight", "weight_scale_inv"):
+    a, b = (f"{prefix}.{i}.down_proj.{field}" for i in ids)
+    swapped[a], swapped[b] = state[b], state[a]
+  with pytest.raises(AssertionError, match="expert 89 down_proj"):
+    check_expert_load(cfg, swapped, prefix, expected)
+
+  loaded = check_expert_load(cfg, state, prefix, expected)
+  # Only write after every byte agrees with the independently restored bank.
+  for key in ("gate_up_proj", "down_proj"):
+    parent.experts.get_parameter(key).index_copy_(0, rows, loaded.get_parameter(key))
+  check_wide_parent(fp8_bank)

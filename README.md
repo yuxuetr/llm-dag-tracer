@@ -2236,9 +2236,12 @@ rounding each multiplier from rounding the final product. In a
 Transformers reported success with all down projection scales
 missing. The resulting parameter stayed in E4M3. The tests check
 the [original expert IDs](calibration/verification.md#t1159-results),
-loaded keys, dtypes and values independently. These synthetic CPU
-tests do not verify released values, activation quantization or
-hardware FP8 kernels.
+loaded keys, dtypes and values independently. They also detect
+[raw edits](calibration/verification.md#t1165-results) that vanish
+in BF16 and [replay the loaded rows](calibration/verification.md#t1166-results)
+for experts 89 and 208 through both gate selections at full width.
+These synthetic CPU tests do not verify released values, activation
+quantization or hardware FP8 kernels.
 
 For [routed exports](calibration/verification.md#t939-results), the tests
 check the scores entering all three top-k calls, selected groups and

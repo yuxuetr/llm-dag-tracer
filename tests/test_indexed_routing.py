@@ -3797,71 +3797,101 @@ def test_joint_warmup_native_1383(pinned_yarn, policy, monkeypatch):
   check_warmup(model, weights, grid, 791, torch.float16, policy, [], [1383, 1756])
 
 
+def test_joint_warmup_819_margin():
+  chunk = torch.zeros(1, 64, 48, dtype=torch.float16)
+  weight = torch.zeros(12, 48)
+  bias = torch.zeros(12)
+  bias[3], bias[4], bias[9], bias[11] = 0.04, 0.03, 0.01, 0.0099995
+  check = partial(ambiguous_expert, chunk, weight, bias, 819, [3, 4, 9, 11])
+  assert check()
+  weight[9, 0] = 1e-5
+  chunk[0, 51, 0] = 1
+  assert not check()
+  with pytest.raises(a.NumericalConflict, match="candidates"):
+    ambiguous_expert(chunk, weight, bias, 819, [3, 4, 11, 9])
+  with pytest.raises(ValueError, match="819"):
+    ambiguous_expert(chunk[:, :51], weight, bias, 819, [3, 4, 9, 11])
+
+
 def test_joint_warmup_1383_margin():
   row = torch.zeros(1, 64, 48, dtype=torch.float16)
   weight = torch.zeros(12, 48)
   bias = torch.zeros(12)
   bias[6], bias[7], bias[11], bias[9] = 0.04, 0.03, 0.01, 0.0099995
-  assert ambiguous_1383(row, weight, bias, live=True)
-  assert ambiguous_1383(row, weight.double(), bias.double(), live=False)
+  check = partial(ambiguous_expert, query=1383, expected=[6, 7, 11, 9])
+  assert check(row, weight, bias)
+  assert check(row, weight.double(), bias.double())
   bias[9] -= 2e-6
-  assert not ambiguous_1383(row, weight, bias, live=True)
-  assert not ambiguous_1383(row, weight.double(), bias.double(), live=False)
+  assert not check(row, weight, bias)
+  assert not check(row, weight.double(), bias.double())
   with pytest.raises(ValueError, match="missing"):
-    ambiguous_1383(row[:, :39], weight, bias, live=True)
+    check(row[:, :39], weight, bias)
   with pytest.raises(a.NumericalConflict, match="candidates"):
-    ambiguous_1383(row, weight, bias.roll(1), live=True)
+    check(row, weight, bias.roll(1))
 
 
-def ambiguous_1383(chunk, weight, bias, *, live):
+def ambiguous_expert(chunk, weight, bias, query, expected):
   if chunk.shape != (1, 64, 48) or chunk.dtype != torch.float16:
-    raise ValueError("missing FP16 chunk for query 1383")
+    raise ValueError(f"missing FP16 chunk for query {query}")
   # Project the entire chunk in the live case, retaining the original batch shape.
   scores = (chunk[0].to(weight) @ weight.T).sigmoid() + bias
-  row = scores[39]
+  offset = query % 64
+  row = scores[offset]
   strength = row.view(4, 3).sort(-1).values[:, -2:].sum(-1)
-  groups = a.ranked(strength, 2, "query 1383 group")
+  groups = a.ranked(strength, 2, f"query {query} group")
   pool = (groups[:, None] * 3 + torch.arange(3)).flatten()
   ids = pool[row[pool].argsort(descending=True)][:4]
-  if ids.tolist() != [6, 7, 11, 9]:
-    raise a.NumericalConflict("query 1383 candidates")
-  gap = float(row[11] - row[9])
-  scalar = routing.scalar_expert_margin(chunk[0, 39], weight, bias, 11, 9)
-  assert 0 < gap and abs(gap - scalar) <= (1e-7 if live else 1e-14)
+  if ids.tolist() != expected:
+    raise a.NumericalConflict(f"query {query} candidates")
+  last, first_out = expected[-2:]
+  gap = float(row[last] - row[first_out])
+  scalar = routing.scalar_expert_margin(chunk[0, offset], weight, bias, last, first_out)
+  assert 0 < gap and abs(gap - scalar) <= (1e-7 if weight.dtype == torch.float32 else 1e-14)
   return gap <= 1e-6
 
 
 def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, paired=False):
   chunks = []
   observe = partial(observe_warmup, model, chunks, 1)
-
-  if experts is None:
-    # The chunk starts at 768. Its first ambiguous expert is query 768 + 51.
-    with pytest.raises(ValueError, match=r"ambiguous warm\.832\.expert cutoff at \[51\]"):
-      indexed.released_history(model, observe=observe, seed=seed)
-    assert len(chunks) == 12
-    return
-
+  at_819 = seed == 789 and dtype == torch.float16 and policy != "whole"
+  source = weights.model.layers[1].mlp.gate
   gate = model.model.layers[1].mlp.gate
   inputs = []
   with gate.register_forward_pre_hook(lambda _, args: inputs.append(args[0])):
     try:
-      ids, pos, mask, _, _ = indexed.released_history(model, observe=observe, seed=seed)
+      history = indexed.released_history(model, observe=observe, seed=seed)
     except ValueError as error:
-      if not (
+      if at_819 and str(error) == "ambiguous warm.832.expert cutoff at [51]":
+        assert len(chunks) == 12 and len(inputs) == 13
+      elif (
         paired
         and policy == "constructor"
         and str(error) == "ambiguous warm.1408.expert cutoff at [39]"
       ):
+        assert len(chunks) == 21 and len(inputs) == 22
+      else:
         raise
-      assert len(chunks) == 21 and len(inputs) == 22
-      assert ambiguous_1383(inputs[21], gate.weight, gate.e_score_correction_bias, live=True)
-      return
-  assert len(chunks) == 32 and mask.all()
+      history = None
+  if at_819:
+    # Keep the rounded row fixed and change only the precision of the gate.
+    bias = gate.e_score_correction_bias
+    raw, cast = source.weight.float(), source.weight.half()
+    constructor = policy == "constructor"
+    torch.testing.assert_close(gate.weight, raw if constructor else cast, atol=0, rtol=0)
+    raw_rejected = ambiguous_expert(inputs[12], raw, bias, 819, [3, 4, 9, 11])
+    cast_rejected = ambiguous_expert(inputs[12], cast.float(), bias, 819, [3, 4, 11, 9])
+    assert raw_rejected != cast_rejected
+    assert (raw_rejected if constructor else cast_rejected) == (history is None)
+    if constructor:
+      groups, experts = [513], [513, 819, 908, 937, 1274]
   if paired:
-    assert not ambiguous_1383(
-      inputs[21], gate.weight.float(), gate.e_score_correction_bias, live=True
-    )
+    assert ambiguous_expert(
+      inputs[21], gate.weight.float(), gate.e_score_correction_bias, 1383, [6, 7, 11, 9]
+    ) == (history is None)
+  if history is None:
+    return
+  ids, pos, mask, _, _ = history
+  assert len(chunks) == 32 and mask.all()
   terms, reference_input = warmup_reference(weights, grid, ids, pos, mask)
   assignments = warmup_assignments(terms, groups, experts, chunks, layer=1)
 
@@ -3870,9 +3900,8 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
     live = torch.cat(inputs, dim=1)
     excluded = (698, 1443) if seed == 790 and dtype == torch.bfloat16 else ()
     check = partial(gate_effects, weights, gate, reference_input, terms, excluded)
-    source = weights.model.layers[1].mlp.gate
-    if paired and ambiguous_1383(
-      inputs[21], source.weight, source.e_score_correction_bias, live=False
+    if paired and ambiguous_expert(
+      inputs[21], source.weight, source.e_score_correction_bias, 1383, [6, 7, 11, 9]
     ):
       with pytest.raises(ValueError, match=r"^ambiguous expert cutoff at \[0, 1383\]$"):
         check(live, assignments)

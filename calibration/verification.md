@@ -38121,3 +38121,32 @@ checks, compare expert 3 projection inputs at seed 791 for
 the six indexed expert cases, and replay the two expert 208
 reductions on identical inputs before expanding to nine FP8
 experts.
+
+### T1134 results
+
+Run the [T1127 environments](#t1127-results) with
+`-k 'joint_warmup and (819 or 1383 or (789 and (dtype3 or dtype4)) or (791 and (dtype15 or dtype16)))'`.
+Both local builds passed eight tests. The Linux CPU probe
+also passed the two seed 789 replays. Before this change
+one failed to raise and the other raised unexpectedly.
+
+At query 819 both policies used the same row within each
+host. Hashing its 48 contiguous FP16 values gave SHA-256
+prefixes 7e3c269dc0dc on macOS and 794be28cc1d3 on Linux.
+Project all 64 inputs in FP32, then check row 51 against
+scalar dot products. Groups 1 and 3 lead. The first two
+experts are 3 and 4. The table gives the signed score
+difference for expert 11 minus expert 9.
+
+| Probe | Constructor | Parameters |
+| --- | ---: | ---: |
+| macOS | −4.76837e-7 | 1.49012e-6 |
+| Linux CPU | −1.31130e-6 | 5.36442e-7 |
+
+Require opposite cutoff decisions across the two weight
+precisions on the same input. Only the measured ambiguous
+path may stop after 12 full chunks, at warm.832 offset 51.
+The other must check all 2,047 positions. A rejected path
+remains incomplete. A one-row edit crosses the threshold
+in a separate control. Reversing the boundary candidates
+or truncating the chunk fails.

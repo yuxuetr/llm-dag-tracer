@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P928](#p928--replay-an-independent-fp32-reduction) — **0/1 tasks complete** (T1179).
+[P928](#p928--replay-an-independent-fp32-reduction) — **1/1 tasks complete** (T1179).
 [P927](#p927--require-an-observed-folded-trace) — **1/1 tasks complete** (T1178).
 [P917–P926](#p917p926-design-and-acceptance) — **10/10 tasks complete** (T1168–T1177).
 [P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
@@ -9487,7 +9487,7 @@ Keep the existing strict report check and the protocol unchanged.
 
 ## P928 — Replay an independent FP32 reduction
 
-**Progress** — **0/1 engine tasks complete** (T1179). **P0**
+**Progress** — **1/1 engine tasks complete** (T1179). **P0**
 
 T1168 reproduced both hosted failures. For a still unexplained
 adjacent FP16 value inside the existing radius, independently
@@ -9499,4 +9499,4 @@ Retain native replay, the exact local FP64 reference and every
 original limit. Fix this one order in advance of future runs.
 An arithmetic witness does not identify kernel internals.
 
-- [ ] **T1179** *(TODO)* T1168. Preserve both synthetic hosted vectors and recheck them on both builds. Test missing and stale evidence, an unwitnessed adjacent value, excess error and a changed output. Recheck the original three test IDs and their numerical controls.
+- [x] **T1179** *(DONE)* T1168. Preserve both synthetic hosted vectors and recheck them on both builds. Test missing and stale evidence, an unwitnessed adjacent value, excess error and a changed output. Recheck the original three test IDs and their numerical controls. — Both hosted vectors now pass offline. Both builds passed 27 controls. Hosted rerun pending a future push. [T1179](calibration/verification.md#t1179-results).

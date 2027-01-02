@@ -38744,3 +38744,27 @@ for the constructor and 1.682981e-6 for the crossed FP64
 case. Both remain above the threshold. The hosted failures
 are evidence of exclusions on that worker. No rejected
 path contributes a complete validation.
+
+### T1153 results
+
+Use the indexed routing command with
+`-k 'joint_context or joint_cutoff_states or joint_cutoff_rotary'`.
+Both macOS builds passed 14 tests. A quarter-weighted sum
+of 64, 2^-20, 2^-9 and −60 gives 1 + 2^-11 + 2^-22 in FP64.
+Adding the first two terms together in FP32 loses the 2^-22
+contribution and the final midpoint rounds to one. This
+is outside the original 0.0002 FP16 step bound. Changing
+2^-20 to zero left the low endpoint intact and previously
+passed the witness check against the old reference.
+
+Preserve the exact native matmul replay in eager and the
+exact attention replay in SDPA. For an adjacent FP16 miss
+outside the midpoint limit, supply the actual stored eager
+probabilities and values to the same FP32 check used for
+SDPA. Require the operands to reproduce the FP64 reference
+as well. Every differing coordinate must match the rounded
+FP32 product and fall within the original FP32 epsilon
+times the absolute weighted sum. Missing or changed operands
+fail on the cancellation example. No BF16 exception was
+added. The hosted log lacks the complete attention inputs,
+so the synthetic control cannot establish its FP32 result.

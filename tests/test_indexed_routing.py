@@ -2610,7 +2610,7 @@ def local_attention(call, layer, *, case=ORIGINAL_PREFIX):
   return dots, probability @ call["value"].double()
 
 
-def check_context_rounding(role, reference, observed, *, sdpa_terms=None):
+def check_context_rounding(role, reference, observed, *, operands=None):
   rounded = reference.to(observed.dtype)
   if torch.equal(observed, rounded):
     return
@@ -2624,15 +2624,16 @@ def check_context_rounding(role, reference, observed, *, sdpa_terms=None):
   offset = (reference[changed] - (left + right) / 2) / (left - right)
   if (offset.abs() < 0.0002).all():
     return
-  if sdpa_terms is not None:
+  if operands is not None:
     # Require an independent FP32 product to reproduce every differing
     # coordinate and limit cancellation by the absolute weighted sum.
-    p, v = sdpa_terms
+    p, v = operands
     product = p.float() @ v.float()
     radius = torch.finfo(torch.float32).eps * (p @ v.double().abs())
     distance = (reference[changed] - (left + right) / 2).abs()
     if (
-      torch.equal(product.half()[changed], observed[changed])
+      torch.equal(p @ v.double(), reference)
+      and torch.equal(product.half()[changed], observed[changed])
       and (distance <= radius[changed]).all()
     ):
       return
@@ -2654,10 +2655,29 @@ def test_joint_context_midpoint():
     check_context_rounding("context", reference, (high + 2**-7).bfloat16())
   p = torch.tensor([[0.5, 0.5]], dtype=torch.float64)
   with pytest.raises(a.NumericalConflict, match="midpoint"):
-    check_context_rounding("context", reference + 2**-23, low, sdpa_terms=(p, low.repeat(2)))
+    check_context_rounding("context", reference + 2**-23, low, operands=(p, low.repeat(2)))
   with pytest.raises(a.NumericalConflict, match="midpoint"):
     v = torch.tensor([4.0, -2.0 + 2**-9 + 2**-21])
-    check_context_rounding("context", p @ v.double(), low, sdpa_terms=(p, v))
+    check_context_rounding("context", p @ v.double(), low, operands=(p, v))
+
+
+def test_joint_context_witness():
+  p = torch.full((1, 4), 0.25, dtype=torch.float64)
+  values = torch.tensor([[64.0], [2**-20], [2**-9], [-60.0]], dtype=torch.float16)
+  target = p @ values.double()
+  assert target.item() == 1 + 2**-11 + 2**-22
+  # The first pair loses 2^-22 in FP32. The final midpoint rounds to even.
+  terms = p.float().T * values.float()
+  low = ((terms[0] + terms[1]) + (terms[2] + terms[3])).half().view_as(target)
+  assert low.item() == 1 and target.half().item() == 1 + 2**-10
+  check = partial(check_context_rounding, "context", target, low)
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check()
+  check(operands=(p, values))
+  damaged = values.clone()
+  damaged[1] = 0
+  with pytest.raises(a.NumericalConflict, match="midpoint"):
+    check(operands=(p, damaged))
 
 
 def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):
@@ -2702,9 +2722,12 @@ def eager_stages(call, layer, *, case=ORIGINAL_PREFIX):
   v = call["value"].double()
   from_scores = probability @ v
   from_softmax = soft.double() @ v
-  weighted = call["probabilities"].double() @ v
+  stored = call["probabilities"].double()
+  weighted = stored @ v
   exact("context", call["probabilities"] @ call["value"])
-  check_context_rounding(f"layer {layer}: context", weighted, call["context"])
+  check_context_rounding(
+    f"layer {layer}: context", weighted, call["context"], operands=(stored, call["value"])
+  )
   return {
     "reference": target,
     "dots": normalized_scores(dots.double() * call["scale"], case.dropped[layer]) @ v,
@@ -2790,7 +2813,7 @@ def compare_context_heads(eager, sdpa, layer):
     dots * ((1 + 0.1 * math.log(40)) ** 2 / math.sqrt(192)), ORIGINAL_PREFIX.dropped[layer]
   )
   check_context_rounding(
-    f"layer {layer}: SDPA context", target, replay, sdpa_terms=(p, sdpa["value"])
+    f"layer {layer}: SDPA context", target, replay, operands=(p, sdpa["value"])
   )
 
   def errors(call, head):

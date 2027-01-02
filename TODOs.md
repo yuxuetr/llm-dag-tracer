@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P909–P911](#p909p911-design-and-acceptance) — **0/3 tasks complete** (T1160–T1162).
+[P909–P911](#p909p911-design-and-acceptance) — **1/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
 [P898–P900](#p898p900-design-and-acceptance) — **3/3 tasks complete** (T1149–T1151).
@@ -9318,9 +9318,9 @@ from a truncated tensor.
 
 ## P909 — Replay the second layer after the expert sum
 
-**Progress** — **0/1 engine tasks complete** (T1160). **P0**
+**Progress** — **1/1 engine tasks complete** (T1160). **P0**
 
-- [ ] **T1160** *(TODO)* T1159. Recompute query inputs and the three new cache entries from each actual residual. Keep peer slots, earlier state, the three routed edits and final logits checked. Reject a changed latent or cache entry.
+- [x] **T1160** *(DONE)* T1159. Recompute query inputs and the three new cache entries from each actual residual. Keep peer slots, earlier state, the three routed edits and final logits checked. Reject a changed latent or cache entry. — All nine expert routing cases passed on both builds, including changed query and cache controls. [T1160](calibration/verification.md#t1160-results).
 
 ## P910 — Check attention witnesses by coordinate
 

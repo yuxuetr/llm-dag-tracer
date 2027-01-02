@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P876–P880](#p876p880-design-and-acceptance) — **3/5 tasks complete** (T1127–T1131).
+[P876–P880](#p876p880-design-and-acceptance) — **4/5 tasks complete** (T1127–T1131).
 
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
@@ -9004,9 +9004,9 @@ production dependencies or public schema changes.
 
 ## P879 — Recheck downstream effects on matched operands
 
-**Progress** — **0/1 engine tasks complete** (T1130). **P0**
+**Progress** — **1/1 engine tasks complete** (T1130). **P0**
 
-- [ ] **T1130** *(TODO)* T1129. Replay the query 1113 intervention through native and exported paths. Localize remaining host-dependent observations with matched controls and verify that adjacent cache slots stay unchanged.
+- [x] **T1130** *(DONE)* T1129. Replay the query 1113 intervention through native and exported paths. Localize remaining host-dependent observations with matched controls and verify that adjacent cache slots stay unchanged. — All 12 cutoff and forced-prefix cases passed on macOS and the Linux CPU probe. Both local builds rejected a midpoint-crossing edit. [T1130](calibration/verification.md#t1130-results).
 
 ## P880 — Reconcile the cross-host evidence
 

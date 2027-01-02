@@ -38675,3 +38675,38 @@ The intact pair uses eight common IDs with one policy and
 seven with the other. The latter uses all nine experts.
 Keep separate FP64 checks and the T1117 same-product
 condition for comparisons across batch shapes.
+
+### T1151 results
+
+[Main at 5d63867](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53250046754)
+passed the Rust job. Python had 7,572 passes, 13 failures,
+one skip and 18 warnings. Against [e802b61](#t1140-results)
+12 failed IDs recur, 14 are absent from the failure list
+and one is new. All 13 are in `tests/test_indexed_routing.py`.
+All passed in each T1148 CPU run. The hosted job predates
+the nine-expert work.
+
+| Failing cases | Observed difference | Count |
+| --- | --- | ---: |
+| Warmup 789 FP16 constructor and parameters | Both query 819 projections reject | 2 |
+| Warmup 789 FP16 whole | At 1,274 the reported order is 11 then 9, gap 2.980232e-7 | 1 |
+| Warmup 790 FP16 constructor and parameters | At 2,014 the native final chunk rejects 6 vs 3 at 5.960464e-7. The crossed FP64 calculation also rejects at 2,014 | 2 |
+| FP16 context rounding and heads, native cutoff states and rotary | Eager layer 1 passes the native replay and fails the midpoint bound | 4 |
+| Expert channels, operations, rounding and up replay | The two kernels agree on the packed value and the routed vector. The FP32 reduction changes at different channels | 4 |
+
+Only the FP16 context rounding ID is new to the failure
+list. Recheck the five warmup cases first, preserving
+strict rejection. Require numerical witnesses before
+interpreting adjacent attention values. Separate natural
+agreement of the expert kernels from any synthetic
+midpoint intervention. The hosted logs do not include
+complete dot product operands.
+
+Repeat the [T1148](#t1148-results) collection and reconcile
+the [T1150](#t1150-results) selection by ID. Each macOS
+build collected 7,697 tests with generation enabled. The
+20 selected cases comprise 18 previous IDs plus the
+cumulative and paired tests. All 20 passed in the three
+environments. Counting the last result per ID gives 533
+passes per environment across T1148–T1150. Ruff and both
+Pyright checks passed. The public field totals are unchanged.

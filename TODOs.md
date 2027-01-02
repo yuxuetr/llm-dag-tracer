@@ -9210,7 +9210,7 @@ reduction. Keep hosted conclusions tied to the pushed SHA.
 
 **Progress** — **1/1 engine tasks complete** (T1150). **P1**
 
-- [x] **T1150** *(DONE)* T1149. Run paired and single calls on the reconstructed bank in each mode. Check seven or eight repeated IDs, live products and destination order. Swap one repeated expert's inputs to the reduction across tokens and reject the mismatch. — undefined [T1150](calibration/verification.md#t1150-results).
+- [x] **T1150** *(DONE)* T1149. Run paired and single calls on the reconstructed bank in each mode. Check seven or eight repeated IDs, live products and destination order. Swap one repeated expert's inputs to the reduction across tokens and reject the mismatch. — Both macOS builds passed 20 cases including the repeated-expert swap control. [T1150](calibration/verification.md#t1150-results).
 
 ## P900 — Compare the hosted run by test ID
 

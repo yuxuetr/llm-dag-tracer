@@ -38432,3 +38432,48 @@ unresponsive visible probe, a changed masked result and
 a second edited slot. Both macOS builds passed all three
 cases. The stronger intervention establishes sensitivity,
 without attributing its magnitude to the expert change.
+
+### T1144 results
+
+Repeat the [T1140](#t1140-results) comparison. Rerun
+`-k 'joint_warmup or joint_forced_prefix'` in the indexed
+suite and the [T1142](#t1142-results) V2 selection. Keep
+the last result per ID across T1134–T1143. The new controls
+cover two hosted cutoffs, two precisions for single-row
+projection changes and one cache visibility check. All
+27 warmup, eight V2 and three cache tests passed in each
+of the three environments.
+
+| Affected suite | macOS locked | macOS source | Linux CPU sample |
+| --- | ---: | ---: | ---: |
+| Full router | 102 | 102 | 16 |
+| Experts | 144 | 144 | 34 |
+| Indexed routing | 279 | 279 | 66 |
+| Passed / selected | 525 / 525 | 525 / 525 | 116 / 116 |
+
+Each macOS build collected 7,689 cases with generation
+enabled. Only the 525 affected IDs were reconciled in
+this series. Ruff passed lint and format checks on 127
+files and Pyright passed on `src` and `tests` in both
+builds. The Transformers checkout remained clean at
+`810061e9e7a4f93ba6278e33b05e996a84d1a4e8`. No local
+Rust rerun or public field remeasurement was performed.
+
+The offline Linux CPU sample includes every one of the
+90 [T1133](#t1133-results) cases and all 26 failures in
+[hosted main at e802b61](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53237625314).
+This is a comparison by ID. The two hosted rejections
+at 1,274 and 1,862 have synthetic boundary controls.
+The worker's exact hidden states, projection kernels and
+attention operands were unavailable. Passing the offline
+subset cannot establish the hosted outcome. The local
+branch has not run on that worker.
+
+Next compare a hosted run containing these changes with
+the failure list above. Investigate any remaining unmatched
+operands first. For the next FP8 experiment, convert each
+of the nine active-bank experts by original ID, verify each
+scale grid and replay eight selected slots against independent
+isolated products. Retain an idle-slot intervention before
+drawing conclusions about the parent. This experiment
+remains outside the current one-expert evidence.

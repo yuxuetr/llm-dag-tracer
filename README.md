@@ -2012,8 +2012,10 @@ showed earlier expert differences in all 17 completed prefixes.
 The remaining prefix had an ambiguous FP16 cutoff at query 819.
 [Replaying both projections](calibration/verification.md#t1134-results)
 showed that the rejecting policy depends on the rounded input.
-The [cross-host comparison](calibration/verification.md#t1140-results)
+The [cross-host comparison](calibration/verification.md#t1144-results)
 separates test passes from complete, unambiguous prefixes.
+For each complete prefix, [independent projections](calibration/verification.md#t1141-results)
+predict which positions change and check every group and expert ID.
 No full request qualified for a precision bound.
 
 For two of those seeds, [substituting the live gate input and rounded
@@ -2047,6 +2049,9 @@ intervals overlapped at the first eviction on both paths.
 at seed 791 changed a single position in three layer-one cache
 tensors. Both backends kept that change in memory. Its effect on
 logits disappeared when attention omitted the modified column.
+Even a visible change can leave stored BF16 logits unchanged.
+A [separate latent intervention](calibration/verification.md#t1143-results)
+checks whether the decoder responds to a visible slot.
 For seed 789 the [FP64 selector checks](calibration/verification.md#t1057-results)
 separate the query projection, per-head coefficients and keys.
 They compare all 2,049 scores even when the selected columns agree.

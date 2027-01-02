@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P868–P872](#p868p872-design-and-acceptance) — **3/5 tasks complete** (T1119–T1123).
+[P868–P872](#p868p872-design-and-acceptance) — **4/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 
 
@@ -8922,9 +8922,9 @@ Leave ambiguous routing decisions visible.
 
 ## P871 — Compare physical and stacked expert conversion
 
-**Progress** — **0/1 engine tasks complete** (T1122). **P1**
+**Progress** — **1/1 engine tasks complete** (T1122). **P1**
 
-- [ ] **T1122** *(TODO)* T1121. Compare separate gate, up and down conversions by original expert ID against stacked packed matrices. Detect a wrong split, missing or swapped expert and idle-slot damage.
+- [x] **T1122** *(DONE)* T1121. Compare separate gate, up and down conversions by original expert ID against stacked packed matrices. Detect a wrong split, missing or swapped expert and idle-slot damage. — Both builds matched 88,080,384 weight bytes, 5,376 scales and all BF16 elements for six separate matrices and two stacked banks. [T1122](calibration/verification.md#t1122-results).
 
 ## P872 — Reconcile measured coverage
 

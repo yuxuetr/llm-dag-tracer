@@ -4,7 +4,7 @@
 generative model verification, then completeness and breadth.
 
 [P868–P872](#p868p872-design-and-acceptance) — **1/5 tasks complete** (T1119–T1123).
-[P873](#p873--match-single-row-shared-operands) — **0/1 tasks complete** (T1124, CI follow-up).
+[P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 
 
 [P863–P867](#p863p867-design-and-acceptance) — **5/5 tasks complete** (T1114–T1118).
@@ -8894,7 +8894,7 @@ quantization, hardware kernel costs and public protocols.
 
 ## P873 — Match single-row shared operands
 
-**Progress** — **0/1 engine tasks complete** (T1124). **P0**
+**Progress** — **1/1 engine tasks complete** (T1124). **P0**
 
 [Ubuntu CI](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53165949369)
 reported 50 failures on the published revision. Two of these
@@ -8905,7 +8905,7 @@ retain exact additions and require the same FP64 bounds. Check
 with a controlled one-step difference and a corrupted output.
 Leave ambiguous routing decisions visible.
 
-- [ ] **T1124** *(TODO)* T1119. Validate the V2 and V2-Lite single-row shared branch on the actual row shape, including fixed-factor replay.
+- [x] **T1124** *(DONE)* T1119. Validate the V2 and V2-Lite single-row shared branch on the actual row shape, including fixed-factor replay. — All ten local cases passed on both builds after reproducing both precision failures. Ubuntu confirmation requires a fresh run. [T1124](calibration/verification.md#t1124-results).
 
 
 ## P869 — Check original-width FP8 conversion

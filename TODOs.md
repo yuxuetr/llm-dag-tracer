@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P890–P893](#p890p893-design-and-acceptance) — **2/4 tasks complete** (T1141–T1144).
+[P890–P893](#p890p893-design-and-acceptance) — **3/4 tasks complete** (T1141–T1144).
 [P883–P889](#p883p889-design-and-acceptance) — **7/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
@@ -9130,9 +9130,9 @@ rounding hides it. All changes stay in synthetic CPU checks.
 
 ## P892 — Check visible cache changes after rounding
 
-**Progress** — **0/1 engine tasks complete** (T1143). **P0**
+**Progress** — **1/1 engine tasks complete** (T1143). **P0**
 
-- [ ] **T1143** *(TODO)* T1142. Check visibility, the hybrid replay and the masked negative control, then require a measurable intervention on every visible path without assuming that one BF16 edit must change logits.
+- [x] **T1143** *(DONE)* T1142. Check visibility, the hybrid replay and the masked negative control, then require a measurable intervention on every visible path without assuming that one BF16 edit must change logits. — Both macOS builds and the Linux probe passed three checks each. [T1143](calibration/verification.md#t1143-results).
 
 ## P893 — Reconcile hosted follow-ups
 

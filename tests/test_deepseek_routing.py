@@ -262,6 +262,28 @@ def expert_boundary(route: Route, bias, row: int, last: int, first_out: int) -> 
   return (values[7] - values[8]).item()
 
 
+def scalar_expert_margin(row, weight, bias, last: int, first_out: int) -> float:
+  # Normal draws can differ across CPU builds even with the same seed.
+  inputs = row.tolist()
+
+  def score(i):
+    logit = math.sumprod(inputs, weight[i].tolist())
+    return 1 / (1 + math.exp(-logit)) + bias[i].item()
+
+  return score(last) - score(first_out)
+
+
+def scalar_v2_group_margin(row, weight) -> float:
+  if weight.size(0) != 160:
+    raise ValueError("expected 160 V2 experts")
+  inputs = row.tolist()
+  logits = [math.sumprod(inputs, w.tolist()) for w in weight]
+  peak = max(logits)
+  mass = [math.exp(v - peak) for v in logits]
+  winners = sorted((max(mass[i : i + 20]) for i in range(0, 160, 20)), reverse=True)
+  return (winners[2] - winners[3]) / math.fsum(mass)
+
+
 def test_full_router_isolated_casts(router_config):
   x, weight, bias = operands(791)
   original = reference(x, weight, bias)
@@ -277,7 +299,8 @@ def test_full_router_isolated_casts(router_config):
   assert inputs.experts[85].tolist() == [50, 110, 124, 176, 193, 199, 201, 209]
   assert original.experts[148].tolist() == [9, 12, 52, 66, 67, 72, 139, 149]
   assert params.experts[148].tolist() == [9, 12, 52, 67, 72, 139, 140, 149]
-  assert expert_boundary(original, bias, 148, 66, 140) == pytest.approx(1.15242444e-6, abs=1e-13)
+  gap = scalar_expert_margin(x[148], weight, bias, 66, 140)
+  assert expert_boundary(original, bias, 148, 66, 140) == pytest.approx(gap, abs=1e-13)
   for route in (original, inputs, params, both):
     strength = (route.logits[85].sigmoid() + bias).view(8, 32).sort(-1).values[:, -2:].sum(-1)
     values, order = strength.sort(descending=True)
@@ -613,11 +636,14 @@ def test_full_router_v2_export_faults(router_config):
 @pytest.mark.parametrize(("seed", "row"), [(792, 181), (795, 126)])
 def test_full_router_v2_batch_cutoffs(router_config, seed, row):
   x, weight = v2_operands(router_config, seed)
+  gap = scalar_v2_group_margin(x[row], weight)
+  assert 0 < gap <= 1e-6
   for size in (256, 32, 16, 8, 4, 2, 1):
     i = row % size
     block = x[row - i : row - i + size]
     original, rounded, live = measure_v2(router_config, block, weight, torch.float32)
     assert torch.equal(block[i], x[row])
+    assert original[1]["group"][i].item() == pytest.approx(gap, abs=1e-13)
     with pytest.raises(ValueError, match="original group"):
       compare_v2(original, rounded, live)
     issues = v2_ambiguities(original, rounded, live)
@@ -644,7 +670,6 @@ def test_full_router_v2_batch_cutoffs(router_config, seed, row):
       assert ref.groups[i].tolist() == [4, 5, 6]
       assert ref.experts[i].tolist() == [83, 91, 105, 115, 130, 133]
       assert changed(ref, observed) == ([], [])
-      assert original[1]["group"][i].item() == pytest.approx(9.86315515e-7, abs=1e-13)
 
 
 @pytest.mark.parametrize("path", ["original", "rounded", "live"])
@@ -875,7 +900,9 @@ def test_full_router_input_only_cutoffs(router_config, seed, row, last, out):
   rounded = inputs.double() @ weight.double().T
   # Check which stage crosses the cutoff. The two competing IDs may swap.
   gap = input_only_margin(rounded, bias, row, last, out)
-  assert gap == pytest.approx(4.502928057e-7 if seed == 792 else 1.605398605e-6, abs=1e-13)
+  expected = abs(scalar_expert_margin(inputs[row], weight, bias, last, out))
+  assert gap == pytest.approx(expected, abs=1e-13)
+  assert (gap <= 1e-6) == (seed == 792)
   if gap <= 1e-6:
     with pytest.raises(ValueError, match=rf"reference expert cutoff at \[{row}\]"):
       reference(inputs, weight, bias)
@@ -887,3 +914,30 @@ def test_full_router_input_only_cutoffs(router_config, seed, row, last, out):
       check_live(router_config, gate, inputs, trace.calls, output)
   else:
     check_live(router_config, gate, inputs, trace.calls, output)
+
+
+def test_full_router_scalar_margins():
+  x = torch.tensor([0.25, -0.5], dtype=torch.float64)
+  weight = torch.tensor([[2.0, 1.0], [1.0, 0.5]], dtype=torch.float64)
+  bias = torch.tensor([1.1e-6, 0.0], dtype=torch.float64)
+  margin = scalar_expert_margin(x, weight, bias, 0, 1)
+  assert margin == pytest.approx(1.1e-6, abs=1e-13)
+  assert scalar_expert_margin(x, weight, bias, 1, 0) == -margin
+  weight[1, 0] += 4e-6
+  edited = scalar_expert_margin(x, weight, bias, 0, 1)
+  assert 0 < edited < 1e-6 < margin
+  assert edited != pytest.approx(margin, abs=1e-13)
+  with pytest.raises(ValueError):
+    scalar_expert_margin(x[:1], weight, bias, 0, 1)
+
+  # The eight group maxima are distinct. Extra mass within a winning
+  # group must still affect the global denominator.
+  bank = torch.zeros(160, 2, dtype=x.dtype)
+  bank[::20, 0] = torch.arange(1, 9, dtype=x.dtype)
+  initial = scalar_v2_group_margin(x, bank)
+  bank[-1, 0] = 7.5
+  changed = scalar_v2_group_margin(x, bank)
+  assert changed < initial
+  assert changed == pytest.approx(v2_selection((bank @ x)[None])[1]["group"].item(), abs=1e-13)
+  with pytest.raises(ValueError, match="160"):
+    scalar_v2_group_margin(x, bank[:-1])

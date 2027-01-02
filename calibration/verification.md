@@ -37697,3 +37697,27 @@ values all failed. The restored bank passed. ID 89 is idle
 under the first correction buffer at seed 792, row 83.
 The test compares storage for both IDs regardless of
 selection. It does not execute a fused FP8 kernel.
+
+### T1125 results
+
+Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py -k 'full_router_scalar_margins or full_router_input_only_cutoffs or full_router_v2_batch_cutoffs or full_router_isolated_casts'`.
+The Ubuntu run in [T1124](#t1124-results) had four FP64
+margin failures. For seed 792 row 42 the observed input-only
+gap was 1.411912e-7 versus 4.502928e-7 locally. Both gaps
+fall below the 1e-6 cutoff. The four logged differences
+alone cannot identify whether the original tensors matched.
+
+Use Python scalar dot products on the original operands.
+In V3.2 subtract the competing sigmoid scores after adding
+the two correction values. In V2 divide the difference of
+the third and fourth largest group maxima by the total
+exponential mass of all 160 experts. Compare both V2 seeds
+at seven batch sizes against their respective scalar
+results. Keep the 1e-13 absolute error bound, exact candidate
+checks and the original side of the decision threshold.
+
+Both builds passed all six tests. Controls reverse the
+competing IDs, edit a weight to cross the cutoff, truncate
+the input or bank, and change the global normalization
+without changing a group winner. The other ambiguous
+ranking failures still require their own investigation.

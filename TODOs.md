@@ -3,6 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P883–P889](#p883p889-design-and-acceptance) — **0/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9047,3 +9048,58 @@ the FP64 bound, verify even and odd ties on both sides
 and rerun the native and exported rotary interventions.
 
 - [x] **T1133** *(DONE)* T1132. Check FP64 to binary16 rounding independently on rotary deltas and reconcile all affected test IDs. — Both macOS builds passed 515 tests each. The Linux CPU sample passed 65 of 90, including 25 of the 50 failures on main. [T1133 and next priorities](calibration/verification.md#t1133-results).
+
+## P883–P889 design and acceptance
+
+[T1133](calibration/verification.md#t1133-results) leaves 25 failures
+in the offline Linux sample at e802b61. The 12 warmups, five context
+checks, six indexed expert tests and two FP8 checks use synthetic CPU
+inputs. Recheck the inputs before attributing differences to arithmetic.
+Use the existing test fixtures and independent FP64 references. Keep
+the 1e-6 cutoff, reject unexpected ambiguities and check every committed
+result against a positive control and a single edit or missing observation.
+Do not select expectations by host, skip a decoder path, change production
+precision, download weights or promote this evidence to public coverage.
+Report strict rejections separately from complete paths.
+
+## P883 — Reproduce the query 819 cutoff
+
+**Progress** — **0/1 engine tasks complete** (T1134). **P0**
+
+- [ ] **T1134** *(TODO)* T1133. Verify the FP16 constructor and parameters policies separately on seed 789. Check the measured candidate IDs and strict rejection at query 819 against an independent projection. Require a full positive control.
+
+## P884 — Replay all layer one warmup rankings
+
+**Progress** — **0/1 engine tasks complete** (T1135). **P0**
+
+- [ ] **T1135** *(TODO)* T1134. Reconstruct both group and expert changes across seeds 789–791 from the captured inputs and independently checked weights. Preserve strict cutoffs, crossed effects, the terminal chunk, and rejection of missing or shifted rows.
+
+## P885 — Check the context reduction
+
+**Progress** — **0/1 engine tasks complete** (T1136). **P0**
+
+- [ ] **T1136** *(TODO)* T1135. Locate the first differing layer and coordinate in the eager probability × value product. Check native rounding against measured operands and independent arithmetic. Reject even an adjacent incorrect observation.
+
+## P886 — Reconcile context swaps and head errors
+
+**Progress** — **0/1 engine tasks complete** (T1137). **P0**
+
+- [ ] **T1137** *(TODO)* T1136. Compare equal-input head pairs, then replay both single-layer and joint substitutions through cache, support and logits. Retain wrong-source and missing-input controls.
+
+## P887 — Reproduce expert 3 projections
+
+**Progress** — **0/1 engine tasks complete** (T1138). **P0**
+
+- [ ] **T1138** *(TODO)* T1137. Compare the actual seed 791 group and batch products at channel 34 and replay the adjacent FP16 endpoints independently. Separate observed effects from explicit interventions through the reduction and logits.
+
+## P888 — Match the expert 208 FP8 operands
+
+**Progress** — **0/1 engine tasks complete** (T1139). **P0**
+
+- [ ] **T1139** *(TODO)* T1138. Check the input row and expert tensors before and after conversion on each host. Require adjacent BF16 endpoints with the original serial and split order, then replay the selected slot through the parent.
+
+## P889 — Reconcile the affected suites
+
+**Progress** — **0/1 engine tasks complete** (T1140). **P1**
+
+- [ ] **T1140** *(TODO)* T1139. Compare the new Linux results by test ID with T1133, run the affected cases in both macOS builds and record the separate hosted status. Reassess nine-expert FP8 work after the cross-host checks.

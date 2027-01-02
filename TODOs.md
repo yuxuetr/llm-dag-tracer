@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P912–P916](#p912p916-design-and-acceptance) — **4/5 tasks complete** (T1163–T1167).
+[P912–P916](#p912p916-design-and-acceptance) — **5/5 tasks complete** (T1163–T1167).
 [P909–P911](#p909p911-design-and-acceptance) — **3/3 tasks complete** (T1160–T1162).
 [P905–P908](#p905p908-design-and-acceptance) — **4/4 tasks complete** (T1156–T1159).
 [P901–P904](#p901p904-design-and-acceptance) — **4/4 tasks complete** (T1152–T1155).
@@ -9379,6 +9379,6 @@ bounds. The remote run at a84d2b2 predates T1160–T1162.
 
 ## P916 — Reconcile offline and hosted evidence
 
-**Progress** — **0/1 engine tasks complete** (T1167). **P1**
+**Progress** — **1/1 engine tasks complete** (T1167). **P1**
 
-- [ ] **T1167** *(TODO)* T1166. Rerun the affected configuration, FP8, expert and T1162 routing checks on the locked and source builds. Verify the pinned V3, R1 and V3.2 inventories and record which hosted IDs still need a fresh run.
+- [x] **T1167** *(DONE)* T1166. Rerun the affected configuration, FP8, expert and T1162 routing checks on the locked and source builds. Verify the pinned V3, R1 and V3.2 inventories and record which hosted IDs still need a fresh run. — Both builds passed 1,191 Python and 93 Rust tests. All 138 routing fields reproduced. Three IDs remain unconfirmed on the hosted worker. [T1167](calibration/verification.md#t1167-results).

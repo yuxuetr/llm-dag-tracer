@@ -1727,20 +1727,31 @@ def test_joint_forced_prefix(pinned_yarn, query, live, target):
     with pytest.raises(a.NumericalConflict, match=name):
       check_forced_states(original, damaged, query)
 
+  # Move only the latent and rotary slot. The index key stays on the original
+  # path, so an accidental dependency on its score changes the replay.
+  hybrid = deepcopy(baseline[-2])
+  for name in ("kv_latent_1", "k_rope_1"):
+    indexed.read_states(hybrid)[name][..., query, :] = changed[name][..., query, :]
+  history = {k: v.clone() for k, v in indexed.read_states(hybrid).items()}
   inputs = model, weights, ids, grid, pos, mask
   control = eviction_steps(inputs, *baseline[-2:])
   edited = eviction_steps(inputs, *forced[-2:])
-  expected = {1437: ((21, 0), (20, 0)), 1040: ((19, 16), (24, 8))}
-  for path, counts in zip(("native", "export"), expected[query], strict=True):
-    for end, count in zip((2048, 2049), counts, strict=True):
+  replay = eviction_steps(inputs, hybrid, history)
+  for path in ("native", "export"):
+    for end in (2048, 2049):
       stage = f"{path}.{end}"
       before, after = control[stage], edited[stage]
       check_forced_states(before[0], after[0], query)
-      for states, logits, support in (before, after):
+      visible = end == 2048 or query != 1437
+      for states, logits, support in (before, after, replay[stage]):
         assert states["indexer_1"].size(1) == end
         check_eviction_support(stage, end, support)
-        assert bool(support[0, 0, 0, query]) == (count > 0)
-      assert (before[1] != after[1]).sum().item() == count
+        assert bool(support[0, 0, 0, query]) == visible
+        assert logits.shape == (1, 1, 128) and logits.isfinite().all()
+      expected = {**after[0], "indexer_1": before[0]["indexer_1"]}
+      torch.testing.assert_close(replay[stage][0], expected, rtol=0, atol=0)
+      torch.testing.assert_close(replay[stage][1], after[1], rtol=0, atol=0)
+      assert torch.equal(before[1], after[1]) == (not visible)
       if end == 2049:
         # Preserve the number of selected keys but swap a reader with the evicted key.
         bad = support.clone()
@@ -2369,10 +2380,25 @@ def check_context_route(route, case):
       raise a.NumericalConflict(f"wrong {role}")
 
 
+def check_decode_logits(model, token, route, calls, logits):
+  # Replay the two residual paths from the contexts actually consumed.
+  if "moe_0" not in route:
+    raise ValueError("missing moe_0")
+  first, last = model.model.layers
+  left, right = calls
+  x = model.model.embed_tokens(token) + first.self_attn.o_proj(left["projected"])
+  x = x + route["moe_0"]
+  x = x + last.self_attn.o_proj(right["projected"])
+  x = x + last.mlp(last.post_attention_layernorm(x))
+  expected = model.lm_head(model.model.norm(x))
+  if logits.dtype != expected.dtype or not torch.equal(logits, expected):
+    raise a.NumericalConflict("decode logits disagree with residual replay")
+
+
 def context_step(model, cache, step, swap=None, *, case=ORIGINAL_PREFIX):
+  ids, _, mask = indexed.released_tokens(case.token_seed)
   with LiveContexts(swap or {}) as trace:
     if step is live_index_step:
-      ids, _, mask = indexed.released_tokens(case.token_seed)
       with native_route(
         "native.2049", model.model.layers[0].mlp, ids[:, -1:], mask[:, -1:].bool(), layer=0
       ) as route:
@@ -2381,6 +2407,7 @@ def context_step(model, cache, step, swap=None, *, case=ORIGINAL_PREFIX):
       run = run._replace(route=route)
     else:
       run = step(model, cache, case=case)
+  check_decode_logits(model, ids[:, -1:], run.route, trace.calls, run.logits)
   return run, trace.calls
 
 
@@ -3271,10 +3298,24 @@ def test_joint_cutoff_shift(pinned_yarn):
 
 def cutoff_prefixes(pinned, *choices):
   model, original, chunks, *_ = cutoff_history(pinned)
-  runs = [append_boundary(model, original)]
+
+  def boundary(request):
+    token = request[0][:, 2047:2048]
+    block = model.model.layers[0].mlp
+    with (
+      LiveContexts({}) as trace,
+      native_route(
+        "native.2048", block, token, torch.ones_like(token, dtype=torch.bool), layer=0
+      ) as route,
+    ):
+      cache, logits = append_boundary(model, request)
+    check_decode_logits(model, token, route, trace.calls, logits)
+    return cache, logits
+
+  runs = [boundary(original)]
   for choice in choices:
     replay = forced_prefix(model, chunks, 1113, torch.tensor(choice))
-    runs.append(append_boundary(model, replay))
+    runs.append(boundary(replay))
   return model, runs
 
 
@@ -3296,18 +3337,14 @@ def test_joint_cutoff_dispatch(pinned_yarn):
   check_forced_states(original, changed, 1113)
   for name, count in (("kv_latent_1", 12), ("k_rope_1", 64), ("indexer_1", 127)):
     assert (original[name] != changed[name]).sum() == count
-  assert old.argmax() == new.argmax() == 80 and (old != new).sum() == 69
+  assert old.argmax() == new.argmax() == 80 and not torch.equal(old, new)
   with pytest.raises(a.NumericalConflict, match="changed slots"):
     check_forced_states(original, changed, 1114)
-  for step, count in ((live_index_step, 77), (export_index_step, 71)):
-    left, right = [step(model, cache, case=EXPERT_PREFIX) for cache in (base, alt)]
-    for run in (left, right):
-      check_live_eviction(run, 1437)
-      assert run.logits.shape == (1, 1, 128) and run.logits.isfinite().all()
-      assert run.logits.argmax() == 104
+  for step in (live_index_step, export_index_step):
+    left, right = [cutoff_step(model, cache, step)[0] for cache in (base, alt)]
     check_forced_states(left.states, right.states, 1113)
     assert (left.scores != right.scores).nonzero().tolist() == [[0, 0, 1113]]
-    assert (left.logits != right.logits).sum() == count
+    assert not torch.equal(left.logits, right.logits)
 
 
 def replace_cutoff_states(base, donor, fields):
@@ -3321,6 +3358,27 @@ def replace_cutoff_states(base, donor, fields):
     expected = donor[name] if name in fields else before
     torch.testing.assert_close(states[name], expected, rtol=0, atol=0)
   return cache
+
+
+@pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
+@pytest.mark.parametrize("step", [live_index_step, export_index_step], ids=["native", "export"])
+@torch.no_grad()
+def test_joint_cutoff_logits(pinned_yarn, step):
+  model, cache = context_prefix(pinned_yarn, torch.float16, EXPERT_PREFIX)
+  run, calls = context_step(model, cache, step, case=EXPERT_PREFIX)
+  token = indexed.released_tokens(791)[0][:, -1:]
+  check = partial(check_decode_logits, model, token)
+  check(run.route, calls, run.logits)
+  with pytest.raises(ValueError, match="missing moe_0"):
+    check({}, calls, run.logits)
+  with pytest.raises(a.NumericalConflict, match="logits"):
+    check(run.route, calls[::-1], run.logits)
+  # A one-step error in a non-winning logit leaves the greedy token unchanged.
+  edited = run.logits.clone()
+  edited[..., 0] = torch.nextafter(edited[..., 0], edited.new_tensor(torch.inf))
+  assert run.logits.argmax() == edited.argmax() == 104
+  with pytest.raises(a.NumericalConflict, match="logits"):
+    check(run.route, calls, edited)
 
 
 def cutoff_step(model, cache, step, swap=None):
@@ -3339,24 +3397,27 @@ def test_joint_cutoff_states(pinned_yarn, step):
   model, ((base, _), (alt, _)) = cutoff_prefixes(pinned_yarn, [10, 7, 6])
   donor = indexed.read_states(alt)
   check_forced_states(indexed.read_states(base), donor, 1113)
-  native = step is live_index_step
   control, original = cutoff_step(model, base, step)
-  for fields, keys, values, contexts, logits in (
-    ((), 0, 0, 0, 0),
-    (("k_rope_1",), 256, 0, 0 if native else 1, 0 if native else 13),
-    (("kv_latent_1",), 511, 508, 158 if native else 166, 75 if native else 71),
-    (("kv_latent_1", "k_rope_1"), 767, 508, 158 if native else 167, 77 if native else 71),
-  ):
+  for fields in ((), ("k_rope_1",), ("kv_latent_1",), ("kv_latent_1", "k_rope_1")):
     cache = replace_cutoff_states(base, donor, fields)
     run, call = cutoff_step(model, cache, step)
     assert torch.equal(run.scores, control.scores)
     assert torch.equal(call["query"], original["query"])
-    for name, count in (("key", keys), ("value", values), ("context", contexts)):
-      diff = call[name] != original[name]
-      assert diff.sum() == count
-      if name != "context":
-        assert diff[..., 1113, :].sum() == count
-    assert (run.logits != control.logits).sum() == logits
+    # check_context_reads reconstructed the complete projections from these states.
+    for data, field in (("key", "k_rope_1"), ("key", "kv_latent_1"), ("value", "kv_latent_1")):
+      channels = slice(128, None) if field == "k_rope_1" else slice(0, 128)
+      diff = (call[data] != original[data])[..., channels]
+      assert diff.any().item() == (field in fields)
+      assert diff.sum() == diff[..., 1113, :].sum()
+    if step is live_index_step:
+      eager_stages(call, 1, case=EXPERT_PREFIX)
+    else:
+      check_export_context(call)
+    if "kv_latent_1" in fields:
+      assert not torch.equal(call["context"], original["context"])
+      assert not torch.equal(run.logits, control.logits)
+    elif torch.equal(call["context"], original["context"]):
+      assert torch.equal(run.logits, control.logits)
 
     with_key = replace_cutoff_states(cache, donor, ("indexer_1",))
     indexed_run, indexed_call = cutoff_step(model, with_key, step)
@@ -3369,44 +3430,67 @@ def test_joint_cutoff_states(pinned_yarn, step):
     replace_cutoff_states(base, {}, ("k_rope_1",))
 
 
+def test_joint_cutoff_analytic_edit():
+  # One key takes twice its original share of unnormalized weight.
+  before = torch.tensor([0.25, 0.75], dtype=torch.float64)
+  after = torch.tensor([0.4, 0.6], dtype=torch.float64)
+  value = torch.tensor([1.0, 0.0], dtype=torch.float64)
+  check_rotary_delta(before, after, 0.25, math.log(2), value)
+  check_rotary_delta(after, before, 0.4, -math.log(2), value)
+  with pytest.raises(a.NumericalConflict, match="rotary"):
+    check_rotary_delta(before, after.roll(1), 0.25, math.log(2), value)
+  with pytest.raises(a.NumericalConflict, match="rotary"):
+    check_rotary_delta(before, after, 0.25, 0.0, value)
+
+  # A sub-tolerance change can still cross the midpoint between two FP16 values.
+  unit = torch.tensor(1.0, dtype=torch.float64)
+  midpoint = unit + 2**-11
+  check_rotary_delta(unit, midpoint, 0.5, math.log(3), unit + 2**-10)
+  with pytest.raises(a.NumericalConflict, match="rotary"):
+    check_rotary_delta(unit, midpoint + 2**-52, 0.5, math.log(3), unit + 2**-10)
+
+
+def check_rotary_delta(before, after, probability, delta, value):
+  # Changing one score by d multiplies that key's unnormalized mass by exp(d).
+  extra = probability * torch.as_tensor(delta, dtype=torch.float64).expm1()
+  target = before + extra / (1 + extra) * (value - before)
+  if not torch.allclose(after, target, rtol=0, atol=1e-15) or not torch.equal(
+    after.half(), target.half()
+  ):
+    raise a.NumericalConflict("wrong rotary context change")
+
+
 def check_cutoff_eager(left, right):
   before, after = [eager_stages(call, 1, case=EXPERT_PREFIX) for call in (left, right)]
   for role in ("dots", "scores"):
     assert (left[role] != right[role]).nonzero().tolist() == [[0, h, 0, 1113] for h in range(4)]
-  # At each boundary finish the remaining operations in FP64, then round just once.
-  for role, indices in (
-    ("reference", [(0, 25), (0, 89), (3, 46)]),
-    ("dots", [(1, 9), (3, 46)]),
-    ("scores", [(1, 9), (3, 46)]),
-    ("softmax", [(1, 9), (3, 46)]),
-    ("storage", []),
-    ("context", []),
-  ):
-    changed = before[role].half() != after[role].half()
-    assert changed.nonzero().tolist() == [[0, h, 0, j] for h, j in indices], role
-
-  # The cast preserves just one probability difference. Its contribution
-  # changes the unrounded sum but no channel crosses an FP16 midpoint.
-  delta = right["probabilities"].double() - left["probabilities"].double()
-  assert delta.nonzero().tolist() == [[0, 3, 0, 1113]]
-  effect = after["storage"] - before["storage"]
-  assert effect.count_nonzero() == 128
-  expected = delta[..., 1113:1114] * left["value"][..., 1113:1114, :].double()
-  torch.testing.assert_close(effect, expected, atol=1e-16, rtol=0)
+    scores = [call[role].double() for call in (left, right)]
+    if role == "dots":
+      scores = [x * left["scale"] for x in scores]
+    p = normalized_scores(scores[0], 1437)
+    check_rotary_delta(
+      before[role],
+      after[role],
+      p[..., 1113:1114],
+      (scores[1] - scores[0])[..., 1113:1114],
+      left["value"][..., 1113:1114, :].double(),
+    )
+  for role, weights in (("softmax", "softmax"), ("storage", "probabilities")):
+    delta = right[weights].double() - left[weights].double()
+    effect = delta @ left["value"].double()
+    torch.testing.assert_close(after[role] - before[role], effect, atol=1e-15, rtol=0)
+    assert torch.equal((before[role] + effect).half(), after[role].half())
 
 
-def check_cutoff_export(left, right):
-  x, y = [local_attention(call, 1, case=EXPERT_PREFIX)[1] for call in (left, right)]
-  index = (0, 0, 0, 89)
-  lo, hi = x[index].half(), y[index].half()
-  assert torch.nextafter(lo, hi) == hi
-  assert x[index] < (lo.double() + hi.double()) / 2 < y[index]
-  for old, new in ((x.half(), y.half()), (left["context"], right["context"])):
-    if (old != new).nonzero().tolist() != [list(index)] or old[index] != lo or new[index] != hi:
-      raise a.NumericalConflict("expected only head 0 channel 89 to cross the FP16 midpoint")
-  # A separate, stable disagreement with the local reference survives both replays.
-  for call, reference in ((left, x), (right, y)):
-    assert (call["context"] != reference.half()).nonzero().tolist() == [[0, 0, 0, 22]]
+def check_export_context(call):
+  _, target = local_attention(call, 1, case=EXPERT_PREFIX)
+  rounded = target.half()
+  actual = call["context"]
+  replay = torch.nn.functional.scaled_dot_product_attention(
+    call["query"], call["key"], call["value"], call["mask"], scale=call["scale"]
+  )
+  if not torch.equal(actual, replay) or not torch.equal(torch.nextafter(rounded, actual), actual):
+    raise a.NumericalConflict("wrong exported context")
 
 
 @pytest.mark.parametrize("pinned_yarn", ["V3.2"], indirect=True)
@@ -3419,25 +3503,37 @@ def test_joint_cutoff_rotary(pinned_yarn, step):
   new, right = cutoff_step(model, edited, step)
   assert torch.equal(left["query"], right["query"])
   assert torch.equal(left["value"], right["value"])
+  # Reconstruct the FP64 response before any backend rounds probabilities.
+  (x, a0), (y, a1) = [local_attention(call, 1, case=EXPERT_PREFIX) for call in (left, right)]
+  scale = (1 + 0.1 * math.log(40)) ** 2 / math.sqrt(192)
+  assert (x != y).nonzero().tolist() == [[0, h, 0, 1113] for h in range(4)]
+  p = normalized_scores(x * scale, 1437)
+  check_rotary_delta(
+    a0,
+    a1,
+    p[..., 1113:1114],
+    (y - x)[..., 1113:1114] * scale,
+    left["value"][..., 1113:1114, :].double(),
+  )
   if step is live_index_step:
     check_cutoff_eager(left, right)
-    assert torch.equal(old.logits, new.logits)
     incomplete = right.copy()
     probabilities = incomplete.pop("probabilities")
     with pytest.raises(ValueError, match="missing probabilities"):
       check_cutoff_eager(left, incomplete)
     with pytest.raises(a.NumericalConflict, match="probabilities"):
-      check_cutoff_eager(left, {**right, "probabilities": left["probabilities"]})
+      check_cutoff_eager(left, {**right, "probabilities": probabilities.roll(1, -1)})
     assert probabilities.dtype == torch.float16
-    return
-
-  check_cutoff_export(left, right)
-  assert (old.logits != new.logits).sum() == 13
+  else:
+    for call in (left, right):
+      check_export_context(call)
+    with pytest.raises(a.NumericalConflict, match="exported context"):
+      check_export_context({**right, "context": right["context"].roll(1, -1)})
+  if torch.equal(left["context"], right["context"]):
+    assert torch.equal(old.logits, new.logits)
   for receiver, donor, target in ((base, right, new), (edited, left, old)):
     swapped, _ = cutoff_step(model, receiver, step, {1: donor["context"]})
     torch.testing.assert_close(swapped.logits, target.logits, atol=0, rtol=0)
-  with pytest.raises(a.NumericalConflict, match="channel 89"):
-    check_cutoff_export(left, {**right, "context": left["context"]})
 
 
 def test_joint_warmup_boundary():

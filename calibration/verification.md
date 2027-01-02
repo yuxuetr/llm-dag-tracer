@@ -37923,3 +37923,50 @@ matched across hosts. The original 433 and 186 failures
 above cleared with fixed draws, but the whole-model BF16
 case at seed 789 still failed. Keep all position lists and
 strict checks. T1131 inventories the Linux results.
+
+### T1130 results
+
+Use the [T1127](#t1127-results) setup with
+`-k 'joint_cutoff or joint_forced_prefix'`. After fixing
+parameter draws, replacing expert 8 with 6 at query 1,113
+still changed 69 of 128 logits after the next token on macOS
+and 38 on the Linux CPU probe. Both chose token 80. The
+rotary-only change affected six native context elements on
+Linux versus zero locally. The exported counts were zero and
+one respectively. These historical counts describe separate
+runs and cannot serve as a portable reference.
+
+For native token 2,048 and native and exported token 2,049,
+start at the token embedding. Add the first projected
+attention output, measured MoE branch and second projected
+output in order. Replay the second normalized dense branch,
+final norm and output head. Require all 128 logits to match
+exactly. The swapped projections, missing MoE and one-step
+non-winning logit edits fail even when the greedy token stays
+unchanged. Keep the original single-slot cache and score
+checks, explicit greedy IDs and reciprocal context transfers.
+
+For a single rotary key change with fixed values, let `p`
+be the original probability of that column, `d` the score
+increment and `z = p * expm1(d)`. Normalization gives
+`new = old + z / (1 + z) * (value - old)`. Verify the FP64
+context and its FP16 rounding across all heads, then the
+native rounded dots and scaled scores. Check probability
+storage effects against the probability difference times
+the unchanged value bank. Recompute exported SDPA exactly
+and require at most one adjacent FP16 step from the local
+FP64 result. The analytic control doubles a column's mass
+and reverses it. A 2^-52 edit across an FP16 midpoint fails
+despite falling inside the 1e-15 FP64 comparison bound.
+
+For BF16 queries 1,040 and 1,437, copy only the latent and
+rotary slot into the original cache. Retain the original
+index key. Require every cache field and all logits to
+match their respective source at both decode steps. The
+intervention changes logits only when the slot is read.
+The original rejection at query 1,113 remains mandatory.
+
+All 12 tests passed in each local build and in the Linux
+probe. The extra FP16 midpoint control within the analytic
+test was added after the Linux run and passed on both local
+builds. Other long warmups and context tests are separate.

@@ -2079,16 +2079,24 @@ to [inspect the rejection](calibration/verification.md#t1074-results).
 Forcing expert 6 in place of 8 at that token changed three
 cached states at a single position. [Replaying only the rotary
 key](calibration/verification.md#t1077-results) changed one
-exported context channel and 13 of 128 logits. The native
-context stayed fixed after rounding. These are synthetic
-sensitivity checks with a 12-expert router. They do not
-establish the precision of a released checkpoint.
+exported context channel and 13 of 128 logits on the original
+macOS run. The native context stayed fixed after rounding
+there. These counts depend on CPU arithmetic even with
+[matched initialization](calibration/verification.md#t1129-results).
+The [cross-host checks](calibration/verification.md#t1130-results)
+recompute all logits from the consumed projections and
+verify the change from a single key against the softmax
+formula. These synthetic tests use a 12-expert router and
+give no precision bound for a released checkpoint.
 
 Run `python tests/check_warnings.py -q tests/test_deepseek_routing.py`
 for the [full-size V3, R1 and V3.2 gates](calibration/verification.md#t1079-results).
 These tests use the published dimensions and synthetic inputs
-and parameters. They compare native and exported rankings and
-slot weights with an independent FP64 calculation. On the
+and parameters. [Fixed normal draws](calibration/verification.md#t1128-results)
+keep the FP16 operands comparable across CPU builds. Separate
+native draws still exercise the strict rejection boundary.
+The tests compare native and exported rankings and slot
+weights with an independent FP64 calculation. On the
 [six V3.2 seeds](calibration/verification.md#t1081-results),
 joint FP16 rounding changed expert sets on 3 of 1,536 rows
 and BF16 on 33. One BF16 row changed only the group mask.

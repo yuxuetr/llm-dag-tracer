@@ -3,7 +3,7 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
-[P883–P889](#p883p889-design-and-acceptance) — **5/7 tasks complete** (T1134–T1140).
+[P883–P889](#p883p889-design-and-acceptance) — **6/7 tasks complete** (T1134–T1140).
 [P882](#p882--check-direct-fp16-rounding) — **1/1 tasks complete** (T1133).
 [P881](#p881--separate-query-1383-rejections) — **1/1 tasks complete** (T1132).
 [P876–P880](#p876p880-design-and-acceptance) — **5/5 tasks complete** (T1127–T1131).
@@ -9094,9 +9094,9 @@ Report strict rejections separately from complete paths.
 
 ## P888 — Match the expert 208 FP8 operands
 
-**Progress** — **0/1 engine tasks complete** (T1139). **P0**
+**Progress** — **1/1 engine tasks complete** (T1139). **P0**
 
-- [ ] **T1139** *(TODO)* T1138. Check the input row and expert tensors before and after conversion on each host. Require adjacent BF16 endpoints with the original serial and split order, then replay the selected slot through the parent.
+- [x] **T1139** *(DONE)* T1138. Check the input row and expert tensors before and after conversion on each host. Require adjacent BF16 endpoints with the original serial and split order, then replay the selected slot through the parent. — All three environments passed 18 checks including both prior FP8 failures. [T1139](calibration/verification.md#t1139-results).
 
 ## P889 — Reconcile the affected suites
 

@@ -3,6 +3,8 @@
 **Current direction** — [Project rules](AGENTS.md). Prioritize accuracy of
 generative model verification, then completeness and breadth.
 
+[P876–P880](#p876p880-design-and-acceptance) — **0/5 tasks complete** (T1127–T1131).
+
 [P868–P872](#p868p872-design-and-acceptance) — **5/5 tasks complete** (T1119–T1123).
 [P873](#p873--match-single-row-shared-operands) — **1/1 tasks complete** (T1124, CI follow-up).
 [P874](#p874--recompute-fp64-routing-margins) — **1/1 tasks complete** (T1125, CI follow-up).
@@ -8965,3 +8967,49 @@ missing trace. Preserve the exception and every threshold.
 **Progress** — **1/1 engine tasks complete** (T1123). **P1**
 
 - [x] **T1123** *(DONE)* T1122. Reconcile both test collections and pinned fields, replay archived numerical evidence and prioritize the remaining verification gaps. — Each local build passed 7,668 Python and 93 Rust tests. The native rebuild and 410 profiles matched. The 50 Ubuntu failures on the previous revision remain separately tracked. [T1123](calibration/verification.md#t1123-results).
+
+
+## P876–P880 design and acceptance
+
+[The last comparison](calibration/verification.md#ubuntu-comparison-and-next-priorities)
+found seven full-gate and 37 indexed failures beyond the six
+shared-output and FP64 checks under retest. The local Linux
+x86_64 CPU probe already differs from macOS in both FP16 input
+and weight digests at seeds 795 and 796. Both bias digests
+match. Separate generated data, projections and selection
+before interpreting changed coordinates. Keep 1e-6 strict,
+require valid winners, and retain single-edit and missing
+evidence controls. Use fixed-operand replays on Linux and
+both local Transformers builds. Distinguish CPU emulation
+from the hosted Ubuntu job. No checkpoint downloads, new
+production dependencies or public schema changes.
+
+## P876 — Recompute query 1113 from the captured row
+
+**Progress** — **0/1 engine tasks complete** (T1127). **P0**
+
+- [ ] **T1127** *(TODO)* T1123. Check the live FP32 gap and both FP64 projections independently. Preserve the exact group and expert boundary, the strict rejection and the unrounded counterfactual.
+
+## P877 — Isolate full-width routing inputs
+
+**Progress** — **0/1 engine tasks complete** (T1128). **P0**
+
+- [ ] **T1128** *(TODO)* T1127. Compare seeded and fixed operands at rows 74 and 129. Separate strict rejection on the original batch from stable replay for normalization and parent checks. Exercise both sides of the boundary.
+
+## P878 — Locate the first warmup disagreement
+
+**Progress** — **0/1 engine tasks complete** (T1129). **P0**
+
+- [ ] **T1129** *(TODO)* T1128. Identify the first divergent layer, global query, competing IDs and margin across 64-token chunks, including strict ambiguities and a short last chunk. Reject missing and corrupted observations.
+
+## P879 — Recheck downstream effects on matched operands
+
+**Progress** — **0/1 engine tasks complete** (T1130). **P0**
+
+- [ ] **T1130** *(TODO)* T1129. Replay the query 1113 intervention through native and exported paths. Localize remaining host-dependent observations with matched controls and verify that adjacent cache slots stay unchanged.
+
+## P880 — Reconcile the cross-host evidence
+
+**Progress** — **0/1 engine tasks complete** (T1131). **P1**
+
+- [ ] **T1131** *(TODO)* T1130. Recheck affected suites, inventory remaining failures and distinguish local, Linux CPU and hosted results. Prioritize unresolved routing gaps before nine-expert FP8 reconstruction. Keep synthetic evidence separate from public field coverage.

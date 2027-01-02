@@ -1101,10 +1101,37 @@ def test_v2_expert_active_parent(active_parent):
 @pytest.mark.parametrize("router_config", ["V2", "V2-Lite"], indirect=True)
 @torch.no_grad()
 def test_v2_expert_single_parent(active_parent):
+  check_single_parent(active_parent)
+
+
+@pytest.mark.parametrize("router_config", ["V2-Lite"], indirect=True)
+@torch.no_grad()
+def test_v2_expert_shared_shape(active_parent):
+  parent, rows, *_ = active_parent
+  shared = parent.shared_experts
+  batch = shared(rows)
+  single = shared(rows[:1].unsqueeze(0))
+
+  # Model a backend with a different reduction kernel for one token.
+  def shift_one(_, args, output):
+    if output.numel() == rows.size(-1):
+      output = output.clone()
+      output[..., 0] = torch.nextafter(output[..., 0], output.new_tensor(torch.inf))
+    return output
+
+  with shared.register_forward_hook(shift_one):
+    assert torch.equal(shared(rows), batch)
+    assert (shared(rows[:1].unsqueeze(0)) != single).sum() == 1
+    check_single_parent(active_parent)
+  assert torch.equal(shared(rows[:1].unsqueeze(0)), single)
+
+
+def check_single_parent(active_parent):
   parent, rows, active, target, shared64 = active_parent
   _, weights, original = parent.gate(rows)
   local = torch.searchsorted(active, original)
-  shared = parent.shared_experts(rows)
+  # Match the parent's [batch, tokens, hidden] shape for each exact replay.
+  shared = torch.cat([parent.shared_experts(row.unsqueeze(0))[0] for row in rows.split(1)])
   for mode in ("batched_mm", "grouped_mm", "eager"):
     parent.experts.config._experts_implementation = mode
     down, _ = check_active(parent.experts, rows, original, weights, active, local, target)
@@ -1118,8 +1145,12 @@ def test_v2_expert_single_parent(active_parent):
       )
       dispatch, observed = capture_parent(parent, row, active)
       reference = (target[slot] * factors.double().unsqueeze(-1)).sum(1), shared64[slot]
-      check_parent(row, ids, factors, result, shared[slot], reference, dispatch, observed)
-      _, _, output = observed
+      check = partial(check_parent, row, ids, factors, result, shared[slot], reference, dispatch)
+      check(observed)
+      sparse, extra, output = observed
+      changed = torch.nextafter(extra, extra.new_tensor(torch.inf))
+      with pytest.raises(AssertionError, match="parent shared"):
+        check((sparse, changed, output))
       parts.append((factors, products, result, output[0]))
 
     scales, products, results, outputs = (torch.cat(v) for v in zip(*parts, strict=True))

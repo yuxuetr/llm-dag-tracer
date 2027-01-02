@@ -37595,3 +37595,25 @@ scale. The final intact call checked the restored dtype and
 the independent FP32 product. These checks require source
 operands. A released header alone cannot establish scale
 values or distinguish experts with identical grids.
+
+### T1124 results
+
+[Main run 53165949369](https://github.com/yuxuetr/llm-dag-tracer/actions/runs/53165949369)
+on Ubuntu failed at the exact shared branch comparison in
+both BF16 single-parent cases. The reference had sliced the
+result of a multi-token call. The parent had executed a
+single-token call. The two matrix multiplications can use
+different kernels.
+
+Run the T1119 command with
+`-k 'v2_expert_shared_shape or v2_expert_single_parent or v2_expert_active_parent'`.
+Move the first single-token shared output channel up by
+one representable step in V2-Lite while leaving the batch
+untouched. This reproduced the exact failure in FP16 and
+BF16 on both local builds. Compute each reference at
+[1, 1, hidden] and concatenate those outputs for the
+fixed-factor replay. Keep the batch test independent.
+The FP64 bounds are unchanged. A change to the captured
+shared result alone must still fail. Remove the hook
+and check restoration. This control does not establish
+what kernel the Ubuntu runner used.

@@ -38508,3 +38508,38 @@ channels was 0.011735 for each of the three implementations.
 Keep the T1114 bound of 0.03125 and reject a rotation or
 a missing row. These are synthetic BF16 forward calls after
 weight reconstruction.
+
+### T1146 results
+
+Use the T1145 command with
+`-k 'v3_expert_fp8_bank or v3_expert_fp8_hidden_projection or v3_expert_wide_parent or hidden_multiplier or v3_expert_fp8_parent'`.
+Both macOS builds passed 26 tests. Consecutive injection
+cases exposed a fixture leak. Pytest restored the instance
+dictionary, deleting a gate registered as a PyTorch child.
+Patch the child mapping to restore the original module.
+
+For the first live slot, evaluate a one-step BF16 increase
+at each down channel. Select a channel with a different
+FP32 product and identical rounded reduction. Change only
+that down value in one parent call and only its product
+in another. In both cases the existing dispatch, multiplier,
+routed, shared and parent comparisons passed. Compare the
+actual multiplicand and product from inside the parent with
+the isolated projection and its independently weighted
+value. Visit eager experts in original ID order, with
+slots before tokens. Each edit now fails its own check.
+Unedited calls still match exactly.
+
+The T1145 bank exercises two gate policies × three modes
+× eight slots × 7,168 channels = 344,064 down values and
+the same number of FP32 products. Also replay batch
+factors in the single-token slot order. Check grouped
+offsets, eager updates, the exact reduction and shared sum
+as in T1115. The following maximum absolute errors on the
+locked macOS build compare the parent with the FP64 routed
+sum plus the FP64 shared projection using the live weights.
+
+| Correction buffer | Batched | Grouped | Eager |
+| --- | ---: | ---: | ---: |
+| FP32 | 0.018845 | 0.018845 | 0.018845 |
+| BF16 | 0.021767 | 0.021767 | 0.024636 |

@@ -203,7 +203,10 @@ class SwapProduct(TorchFunctionMode):
 
   def __torch_function__(self, func, types, args=(), kwargs=None):
     out = func(*args, **(kwargs or {}))
-    if (
+    if self.name == "term":
+      if func is not torch.Tensor.mul or out.shape != self.baseline.shape:
+        return out
+    elif (
       func not in (torch.bmm, torch.ops.aten.bmm.default, getattr(torch, "_grouped_mm", None))
       or out.shape[:2] != self.baseline.shape
     ):
@@ -988,7 +991,7 @@ def test_v2_expert_shared_rounding(router_config, dtype):
     shared_rounding(active, weight, slices[::-1])
 
 
-def capture_parent(block, rows, active):
+def capture_parent(block, rows, active, *, projections=None):
   gate, dispatch, sparse, shared = [], [], [], []
 
   def rebase(experts, args):
@@ -1028,14 +1031,22 @@ def capture_parent(block, rows, active):
   _, weights, ids = selection
   # Dispatch hooks cannot see a substitution inside the expert implementation.
   consumed = [factor for _, factor, _ in products.terms]
-  if block.experts.config._experts_implementation == "eager":
+
+  def ordered(values):
+    if block.experts.config._experts_implementation != "eager":
+      return [values]
     # The sorted local bank preserves original ID order. Eager visits slots first.
-    expected = [weights.T[ids.T == expert].unsqueeze(-1) for expert in ids.unique(sorted=True)]
-  else:
-    expected = [weights.unsqueeze(-1)]
+    return [values.transpose(0, 1)[ids.T == expert] for expert in ids.unique(sorted=True)]
+
+  expected = ordered(weights.unsqueeze(-1))
   if len(consumed) != len(expected):
     raise ValueError("missing expert multiplication or extra product")
-  torch.testing.assert_close(consumed, expected, rtol=0, atol=0, msg="consumed multipliers")
+  exact = partial(torch.testing.assert_close, rtol=0, atol=0)
+  exact(consumed, expected, msg="consumed multipliers")
+  if projections is not None:
+    exact([p for p, _, _ in products.terms], ordered(projections), msg="consumed projections")
+    terms = torch.mul(projections, weights.unsqueeze(-1))
+    exact([t for _, _, t in products.terms], ordered(terms), msg="consumed terms")
   (routed,) = sparse
   ((residual, extra),) = shared
   torch.testing.assert_close(residual, rows.unsqueeze(0), rtol=0, atol=0, msg="shared input")
@@ -1658,7 +1669,16 @@ def test_v3_expert_bank_identity(v3_block):
 
 @torch.no_grad()
 def test_v3_expert_wide_parent(v3_wide):
-  parent, row, active, selections, ideal, isolated, shared64 = v3_wide
+  check_wide_parent(v3_wide)
+
+
+@torch.no_grad()
+def test_v3_expert_fp8_bank_parent(fp8_bank):
+  check_wide_parent(fp8_bank)
+
+
+def check_wide_parent(case):
+  parent, row, active, selections, ideal, isolated, shared64 = case
   shared = parent.shared_experts(row)
   outputs = {}
   for gate, batch_weights, batch_ids in selections:
@@ -1682,7 +1702,7 @@ def test_v3_expert_wide_parent(v3_wide):
       down, routed = check_active(parent.experts, row, ids, factors, active, local, target)
       exact = partial(torch.testing.assert_close, rtol=0, atol=0)
       exact(down, products[local], msg="isolated projections")
-      dispatch, observed = capture_parent(parent, row, active)
+      dispatch, observed = capture_parent(parent, row, active, projections=down)
       check = partial(check_parent, row, ids, factors, routed, shared, expected)
       check(dispatch, observed)
       with pytest.raises(AssertionError, match="dispatch weights"):
@@ -2056,7 +2076,8 @@ def test_v3_expert_fp8_parent(v3_wide, fp8_208, monkeypatch):
   monkeypatch.setattr(bank.config, "_experts_implementation", "batched_mm")
   index = (active == 208).nonzero().item()
   live, idle = (selection[0] for selection in selections)
-  monkeypatch.setattr(parent, "gate", idle)
+  # PyTorch registers submodules in _modules, outside the instance dictionary.
+  monkeypatch.setitem(parent._modules, "gate", idle)
   control = capture_parent(parent, row, active)
   assert 208 not in control[0][0][1]
   parent.gate = live
@@ -2210,3 +2231,36 @@ def test_v3_expert_fp8_bank(fp8_bank, fp8_208):
       check_isolated(active, ideal, products.roll(1, 0))
     with pytest.raises(ValueError, match="missing expert"):
       check_isolated(active, ideal, products[:-1])
+
+
+@pytest.mark.parametrize("fault", ["projections", "terms"])
+@torch.no_grad()
+def test_v3_expert_fp8_hidden_projection(fp8_bank, monkeypatch, fault):
+  parent, row, active, selections, _, isolated, _ = fp8_bank
+  monkeypatch.setitem(parent._modules, "gate", selections[0][0])
+  monkeypatch.setattr(parent.experts.config, "_experts_implementation", "batched_mm")
+  baseline = capture_parent(parent, row, active)
+  ((_, ids, weights),) = baseline[0]
+  down = isolated["batched_mm"][torch.searchsorted(active, ids)]
+  # Search channels together, then change just one BF16 operand inside the parent.
+  changed = down.clone()
+  changed[:, 0] = torch.nextafter(down[:, 0], down.new_tensor(math.inf))
+  terms = changed * weights.unsqueeze(-1)
+  same = terms.sum(1).to(row.dtype) == baseline[1][0]
+  hidden = same & (terms[:, 0] != down[:, 0] * weights[:, :1])
+  assert hidden.any()
+  channel = int(hidden.nonzero()[0, 1])
+  edited = down.clone()
+  edited[0, 0, channel] = changed[0, 0, channel]
+  if fault == "projections":
+    swap = SwapProduct("down", down[0], edited[0])
+  else:
+    swap = SwapProduct("term", down * weights.unsqueeze(-1), edited * weights.unsqueeze(-1))
+  with swap:
+    observed = capture_parent(parent, row, active)
+    torch.testing.assert_close(observed, baseline, rtol=0, atol=0)
+    with pytest.raises(AssertionError, match=f"consumed {fault}"):
+      capture_parent(parent, row, active, projections=down)
+  assert swap.hits == 2
+  restored = capture_parent(parent, row, active, projections=down)
+  torch.testing.assert_close(restored, baseline, rtol=0, atol=0)

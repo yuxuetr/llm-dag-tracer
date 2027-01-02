@@ -3722,9 +3722,14 @@ def scalar_choice(row, weight, bias):
   )
 
 
-def check_rejected_gate(chunk, weight, bias, query, role, pair):
-  if chunk.shape != (1, 64, 48) or chunk.dtype != torch.float16:
+def require_gate_chunk(chunk, query):
+  length = min(64, 2047 - query // 64 * 64)
+  if chunk.shape != (1, length, 48) or chunk.dtype != torch.float16:
     raise ValueError(f"missing FP16 chunk for query {query}")
+
+
+def check_rejected_gate(chunk, weight, bias, query, role, pair, *, error=None):
+  require_gate_chunk(chunk, query)
   row = query % 64
   choice = (chunk[0].float() @ weight.float().T).sigmoid()[row] + bias
   scalar = scalar_choice(chunk[0, row], weight, bias)
@@ -3738,10 +3743,21 @@ def check_rejected_gate(chunk, weight, bias, query, role, pair):
     pool = (winners[:, None] * 3 + torch.arange(3)).flatten()
     scores, slots = choice[pool].sort(descending=True)
     ids, k = pool[slots], 3
+  if isinstance(pair, set):
+    # The same two experts can straddle the boundary in either order.
+    pair = sorted(pair, key=lambda i: float(scalar[i]), reverse=True)
   if ids[k - 1 : k + 1].tolist() != pair:
     raise a.NumericalConflict(f"query {query}: wrong {role} pair")
-  if not 0 < scores[k - 1] - scores[k] <= 1e-6:
+  gap = float(scores[k - 1] - scores[k])
+  if not 0 < gap <= 1e-6:
     raise a.NumericalConflict(f"query {query}: unconfirmed {role} gap")
+  if error is not None:
+    end = query - row + chunk.size(1)
+    if str(error) != f"ambiguous warm.{end}.{role} cutoff at [{row}]":
+      raise error
+    note = f"warm.{role}_ids_1: query {query}, IDs {pair}, gap {gap}"
+    if note not in getattr(error, "__notes__", ()):
+      raise a.NumericalConflict(f"query {query}: missing or inconsistent boundary")
 
 
 def test_joint_warmup_reconstruction():
@@ -4022,6 +4038,62 @@ def test_joint_warmup_hosted_cutoff(query, role, pair):
     check(pair)
 
 
+def test_joint_warmup_reversed_boundary():
+  chunk = torch.zeros(1, 64, 48, dtype=torch.float16)
+  weight = torch.zeros(12, 48)
+  bias = torch.zeros(12)
+  bias[3], bias[4], bias[11], bias[9] = 0.04, 0.03, 0.01, 0.0099997
+  check = partial(check_rejected_gate, chunk, weight, bias, 1274, "expert", {9, 11})
+  error = ValueError("ambiguous warm.1280.expert cutoff at [58]")
+  with pytest.raises(a.NumericalConflict, match="boundary"):
+    check(error=error)
+  scores = (0.5 + bias).expand(64, 12)
+  error.add_note(warmup_boundary({"expert_scores": scores}, 1, "expert", 1216, 58))
+  check(error=error)
+  with pytest.raises(ValueError, match="group"):
+    check(error=ValueError("ambiguous warm.1280.group cutoff at [58]"))
+  bias[9], bias[11] = 0.01, 0.0099997
+  with pytest.raises(a.NumericalConflict, match="boundary"):
+    check(error=error)
+
+
+def test_joint_warmup_dual_819():
+  chunk = torch.zeros(1, 64, 48, dtype=torch.float16)
+  chunk[0, 51, 0] = 1
+  weight = torch.zeros(12, 48)
+  weight[9, 0] = 0.015629
+  bias = torch.zeros(12)
+  bias[3], bias[4], bias[9], bias[11] = 0.04, 0.03, 0.0060933, 0.01
+  raw = ambiguous_expert(chunk, weight, bias, 819, [3, 4, 9, 11])
+  cast = ambiguous_expert(chunk, weight.half().float(), bias, 819, [3, 4, 11, 9])
+  assert raw and cast
+  for constructor in (False, True):
+    assert rejected_819(chunk, weight, bias, constructor)
+  bias[9] -= 1e-4
+  with pytest.raises(a.NumericalConflict, match="candidates"):
+    rejected_819(chunk, weight, bias, True)
+
+
+def test_joint_warmup_last_chunk():
+  chunk = torch.zeros(1, 63, 48, dtype=torch.float16)
+  weight = torch.zeros(12, 48)
+  bias = torch.zeros(12)
+  bias[5], bias[8], bias[6], bias[3] = 0.04, 0.03, 0.01, 0.0099994
+  check = partial(check_rejected_gate, chunk, weight, bias, 2014, "expert")
+  check([6, 3])
+  with pytest.raises(a.NumericalConflict, match="pair"):
+    check([3, 6])
+  for length in (62, 64):
+    with pytest.raises(ValueError, match="2014"):
+      check_rejected_gate(torch.zeros(1, length, 48).half(), weight, bias, 2014, "expert", [6, 3])
+  crossed = partial(ambiguous_expert, chunk, weight.double(), query=2014, expected=[5, 8, 6, 3])
+  assert crossed(bias.double())
+  bias[3] -= 1e-5
+  assert not crossed(bias.double())
+  with pytest.raises(a.NumericalConflict, match="gap"):
+    check([6, 3])
+
+
 def test_joint_warmup_819_margin():
   chunk = torch.zeros(1, 64, 48, dtype=torch.float16)
   weight = torch.zeros(12, 48)
@@ -4055,9 +4127,16 @@ def test_joint_warmup_1383_margin():
     check(row, weight, bias.roll(1))
 
 
+def rejected_819(chunk, raw, bias, constructor):
+  # Either or both projections may fall inside the strict exclusion interval.
+  original = ambiguous_expert(chunk, raw, bias, 819, [3, 4, 9, 11])
+  cast = ambiguous_expert(chunk, raw.half().float(), bias, 819, [3, 4, 11, 9])
+  assert original or cast
+  return original if constructor else cast
+
+
 def ambiguous_expert(chunk, weight, bias, query, expected):
-  if chunk.shape != (1, 64, 48) or chunk.dtype != torch.float16:
-    raise ValueError(f"missing FP16 chunk for query {query}")
+  require_gate_chunk(chunk, query)
   # Project the entire chunk in the live case, retaining the original batch shape.
   scores = (chunk[0].to(weight) @ weight.T).sigmoid() + bias
   offset = query % 64
@@ -4124,17 +4203,20 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
         and str(error) == "ambiguous warm.1408.expert cutoff at [39]"
       ):
         assert len(chunks) == 21 and len(inputs) == 22
-      elif dtype == torch.float16 and (seed, policy) in ((789, "whole"), (790, "parameters")):
-        query, role, pair = (1274, "expert", [9, 11]) if seed == 789 else (1862, "group", [1, 3])
-        index, slot = divmod(query, 64)
-        if str(error) != f"ambiguous warm.{64 * (index + 1)}.{role} cutoff at [{slot}]":
+      else:
+        boundary = {
+          (789, "whole"): (1274, "expert", {9, 11}),
+          (790, "parameters"): (1862, "group", [1, 3]),
+          (790, "constructor"): (2014, "expert", [6, 3]),
+        }.get((seed, policy))
+        if dtype != torch.float16 or boundary is None:
           raise
+        query, role, pair = boundary
+        index = query // 64
         assert len(chunks) == index and len(inputs) == index + 1
         check_rejected_gate(
-          inputs[index], gate.weight, gate.e_score_correction_bias, query, role, pair
+          inputs[index], gate.weight, gate.e_score_correction_bias, query, role, pair, error=error
         )
-      else:
-        raise
       history = None
   if at_819:
     # Keep the rounded row fixed and change only the precision of the gate.
@@ -4142,10 +4224,7 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
     raw, cast = source.weight.float(), source.weight.half()
     constructor = policy == "constructor"
     torch.testing.assert_close(gate.weight, raw if constructor else cast, atol=0, rtol=0)
-    raw_rejected = ambiguous_expert(inputs[12], raw, bias, 819, [3, 4, 9, 11])
-    cast_rejected = ambiguous_expert(inputs[12], cast.float(), bias, 819, [3, 4, 11, 9])
-    assert raw_rejected != cast_rejected
-    assert (raw_rejected if constructor else cast_rejected) == (history is None)
+    assert rejected_819(inputs[12], raw, bias, constructor) == (history is None)
     if constructor:
       groups, experts = [513], [513, 819, 908, 937, 1274]
   if paired:
@@ -4177,12 +4256,14 @@ def check_warmup(model, weights, grid, seed, dtype, policy, groups, experts, *, 
   if policy == "parameters" and seed in (790, 791):
     excluded = (698, 1443) if seed == 790 and dtype == torch.bfloat16 else ()
     check = partial(gate_effects, weights, gate, reference_input, terms, excluded)
-    if paired and ambiguous_expert(
-      inputs[21], source.weight, source.e_score_correction_bias, 1383, [6, 7, 11, 9]
-    ):
-      with pytest.raises(ValueError, match=r"^ambiguous expert cutoff at \[0, 1383\]$"):
-        check(live, assignments)
-      return
+    if dtype == torch.float16:
+      query, candidates = (2014, [5, 8, 6, 3]) if seed == 790 else (1383, [6, 7, 11, 9])
+      if ambiguous_expert(
+        inputs[query // 64], source.weight, source.e_score_correction_bias, query, candidates
+      ):
+        with pytest.raises(ValueError, match=rf"^ambiguous expert cutoff at \[0, {query}\]$"):
+          check(live, assignments)
+        return
     effects = check(live, assignments)
     inputs_only = projected_ids(live, source.weight, source.e_score_correction_bias)
     for role, raw, both, rounded in zip(

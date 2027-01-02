@@ -38710,3 +38710,37 @@ cumulative and paired tests. All 20 passed in the three
 environments. Counting the last result per ID gives 533
 passes per environment across T1148–T1150. Ruff and both
 Pyright checks passed. The public field totals are unchanged.
+
+### T1152 results
+
+Use `python tests/check_warnings.py -q tests/test_indexed_routing.py -k joint_warmup`.
+Both macOS builds passed 30 tests. Keep the 1e-6 threshold.
+A synthetic query 819 with a unit input with a
+0.015629 weight reproduces opposite candidate orders and
+two ambiguous projections. The former exclusive-or condition
+failed. Verify both scalar gaps as before and compare the
+rejection with the live policy. At least one ambiguity is
+still required on this stress case.
+
+For query 1,274 rank experts 9 and 11 by the independent
+scalar scores. Both possible orders must agree with the
+actual scores and the live exception note. Reject a missing
+note, a changed order with the old note and a group rejection
+at the same offset. Retain the fixed group order at 1,862.
+Check the stage, offset, layer, ordered pair and exact
+reported gap on these cases and the 2,014 rejection.
+
+The final chunk runs from 1,984 through 2,046. The old
+64-row requirement rejected its 63 valid rows. Compare
+the native constructor at offset 30 against experts 6
+and 3. For the parameters policy check the separate
+FP64 projection with candidates 5, 8, 6, 3. If ambiguous,
+require the full input-only calculation to reject exactly
+query 2,014. Synthetic controls reject 62 or 64 rows, a
+wrong pair and a clear gap.
+
+On locked macOS the real row gave gaps of 1.728535e-6
+for the constructor and 1.682981e-6 for the crossed FP64
+case. Both remain above the threshold. The hosted failures
+are evidence of exclusions on that worker. No rejected
+path contributes a complete validation.
